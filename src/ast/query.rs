@@ -8,7 +8,8 @@
 //! command, or a `USE` clause.
 
 use crate::ast::clause::{
-    Create, Delete, Finish, Foreach, LoadCsv, Match, Merge, Remove, Return, Set, Unwind, With,
+    Create, Delete, Finish, Foreach, LoadCsv, Match, Merge, ProjectionItem, Remove, Return, Set,
+    Unwind, With,
 };
 use crate::ast::expr::Expression;
 use crate::ast::names::{SymbolicName, Variable};
@@ -104,43 +105,37 @@ impl SingleQuery {
         };
         match body {
             SinglePartBody::Return(ret) => Some(ret),
-            SinglePartBody::Updating { return_clause, .. } => return_clause.as_ref(),
-            SinglePartBody::Finish { .. } => None,
+            SinglePartBody::Finish(_) | SinglePartBody::None => None,
         }
     }
 }
 
-/// A query part that reads, optionally updates, and then returns or finishes.
+/// A query part that reads and updates, and then returns or finishes.
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize))]
 pub struct SinglePartQuery {
-    /// Zero or more reading clauses (`MATCH`, `UNWIND`, `CALL`, `LOAD CSV`).
-    pub reading_clauses: Vec<ReadingClause>,
-    /// The mandatory terminating body: `RETURN`, updating clauses, or `FINISH`.
+    /// The reading and updating clauses, in source order: Cypher 25 allows
+    /// them in any order.
+    pub clauses: Vec<QueryClause>,
+    /// How the part ends: `RETURN`, `FINISH`, or after its last clause.
     pub body: SinglePartBody,
 }
 
-/// The body that terminates a [`SinglePartQuery`].
+/// How a [`SinglePartQuery`] ends.
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize))]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "one per query part, and most parts end with RETURN"
+)]
 pub enum SinglePartBody {
     /// Ends with a `RETURN` clause.
     Return(Return),
-    /// Has updating clauses, optionally followed by `RETURN`.
-    Updating {
-        /// The ordered list of updating clauses.
-        updating: Vec<UpdatingClause>,
-        /// An optional trailing `RETURN`.
-        return_clause: Option<Return>,
-    },
-    /// Has zero or more updating clauses and ends with a `FINISH` clause
-    /// (GQL extension).
-    Finish {
-        /// The ordered list of updating clauses before `FINISH`.
-        updating: Vec<UpdatingClause>,
-        /// The `FINISH` clause.
-        finish: Finish,
-    },
+    /// Ends with a `FINISH` clause (GQL extension).
+    Finish(Finish),
+    /// Ends after its last clause, without `RETURN` or `FINISH`: an updating
+    /// clause, a unit `CALL { … }`, or the body of `EXISTS { … }`.
+    None,
 }
 
 /// A multi-part query: a sequence of WITH-separated parts plus a final part.
@@ -153,19 +148,26 @@ pub struct MultiPartQuery {
     pub final_part: SinglePartQuery,
 }
 
-/// One intermediate part of a multi-part query.
-///
-/// Consists of reading clauses, optional updating clauses, and the mandatory
-/// `WITH` projection that feeds results to the next part.
+/// One intermediate part of a multi-part query: reading and updating
+/// clauses, then the mandatory `WITH` projection that feeds results to the
+/// next part.
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize))]
 pub struct MultiPartQueryPart {
-    /// Reading clauses at the start of this part.
-    pub reading_clauses: Vec<ReadingClause>,
-    /// Updating clauses (if any) before the `WITH`.
-    pub updating_clauses: Vec<UpdatingClause>,
+    /// The reading and updating clauses before the `WITH`, in source order.
+    pub clauses: Vec<QueryClause>,
     /// The `WITH` clause that ends this part and begins the next scope.
     pub with: With,
+}
+
+/// A reading or updating clause of a query part.
+#[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize))]
+pub enum QueryClause {
+    /// `MATCH`, `UNWIND`, `CALL`, `LOAD CSV`.
+    Reading(ReadingClause),
+    /// `CREATE`, `MERGE`, `SET`, `REMOVE`, `DELETE`, `FOREACH`.
+    Updating(UpdatingClause),
 }
 
 /// A reading clause that introduces or filters graph data without writing.
@@ -195,7 +197,8 @@ pub struct CallSubquery {
     /// the subquery returns nothing.
     pub optional: bool,
     /// The variables the subquery imports (`CALL (a, b) { … }`), or `None`
-    /// for `CALL { … }`, which sees every variable in scope.
+    /// for `CALL { … }`, which imports only the variables its leading
+    /// importing `WITH` names (`CALL { WITH a … }`), or none.
     pub scope: Option<SubqueryScope>,
     /// The inner query body.
     pub query: NextStatement,
@@ -213,6 +216,92 @@ pub enum SubqueryScope {
     All,
     /// `CALL (a, b) { … }`: only these; `CALL () { … }` imports none.
     Variables(Vec<Variable>),
+}
+
+impl CallSubquery {
+    /// For a `CALL { … }` without a scope clause, the outer variables each
+    /// branch of its first query imports with a leading importing `WITH`, in
+    /// branch order; `None` with a scope clause.
+    ///
+    /// The Cypher 25 manual says: "Variables from the outer scope must be
+    /// explicitly imported into the inner scope of the CALL subquery, either
+    /// by using a variable scope clause or an importing WITH clause
+    /// (deprecated)". A branch without one imports nothing, and "Using the
+    /// scope clause disables the deprecated importing WITH clause".
+    pub(crate) fn importing_with_variables(&self) -> Option<Vec<Vec<&Variable>>> {
+        if self.scope.is_some() {
+            return None;
+        }
+        let imports = self.importing_withs().into_iter().map(|with| {
+            with.map_or_else(Vec::new, |w| {
+                w.items.iter().filter_map(direct_reference).collect()
+            })
+        });
+        Some(imports.collect())
+    }
+
+    /// The importing `WITH`s of this subquery that the manual forbids, with
+    /// the reason: an importing `WITH` "can consist only of direct references
+    /// to outside variables", and "It is not possible to follow an importing
+    /// WITH clause with any of the following clauses: DISTINCT, ORDER BY,
+    /// WHERE, SKIP, and LIMIT".
+    pub(crate) fn invalid_importing_withs(&self) -> Vec<(&'static str, Span)> {
+        if self.scope.is_some() {
+            return Vec::new();
+        }
+        let reason = |w: &With| {
+            if w.star || w.items.iter().any(|item| direct_reference(item).is_none()) {
+                Some("an importing WITH can consist only of direct references to outside variables")
+            } else if w.distinct
+                || w.order.is_some()
+                || w.where_clause.is_some()
+                || w.skip.is_some()
+                || w.limit.is_some()
+            {
+                Some(
+                    "an importing WITH cannot be followed by DISTINCT, ORDER BY, WHERE, SKIP or LIMIT",
+                )
+            } else {
+                None
+            }
+        };
+        self.importing_withs()
+            .into_iter()
+            .flatten()
+            .filter_map(|w| reason(w).map(|r| (r, w.span)))
+            .collect()
+    }
+
+    /// The importing `WITH` of each branch of the first query, if it has
+    /// one. It "must be the first clause of a subquery (or the second clause,
+    /// if directly following a USE clause)", and it imports when it names
+    /// a variable directly; the manual does not count `WITH *` as importing.
+    fn importing_withs(&self) -> Vec<Option<&With>> {
+        self.query.parts.first().map_or_else(Vec::new, |q| {
+            q.branches().into_iter().map(importing_with).collect()
+        })
+    }
+}
+
+/// The leading `WITH` of a query if it names a variable directly, which
+/// makes it an importing `WITH` in a `CALL { … }` without a scope clause.
+fn importing_with(query: &SingleQuery) -> Option<&With> {
+    let SingleQueryKind::MultiPart(mp) = &query.kind else {
+        return None;
+    };
+    mp.parts
+        .first()
+        .filter(|part| part.clauses.is_empty())
+        .map(|part| &part.with)
+        .filter(|w| w.items.iter().any(|item| direct_reference(item).is_some()))
+}
+
+/// The variable of a projection item that is a bare variable without `AS`.
+fn direct_reference(item: &ProjectionItem) -> Option<&Variable> {
+    match (&item.expression, &item.alias) {
+        (Expression::Variable(v), None) => Some(v),
+        _ => None,
+    }
 }
 
 /// `IN [[n] CONCURRENT] TRANSACTIONS [OF n ROWS] [ON ERROR …]

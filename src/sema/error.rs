@@ -26,19 +26,13 @@ pub enum SemaError {
         non_grouping: Vec<String>,
         span: Span,
     },
-    /// DISTINCT used outside of a projection body.
-    DistinctNotAllowed { span: Span },
     /// An aggregate called where aggregation is not allowed.
     AggregateNotAllowed { function: String, span: Span },
     /// `RETURN *` with no variables in scope.
     NoVariablesInScope { span: Span },
-    /// Invalid reference (e.g. in ORDER BY after WITH referencing
-    /// a variable not in the projection).
-    InvalidReference {
-        name: String,
-        reason: &'static str,
-        span: Span,
-    },
+    /// Clauses that cannot be combined, such as an importing `WITH` with
+    /// `WHERE`.
+    InvalidClauseComposition { reason: &'static str, span: Span },
 }
 
 impl SemaError {
@@ -57,15 +51,13 @@ impl SemaError {
             SemaError::AggregationMix { non_grouping, .. } => ErrorKind::AggregationMix {
                 non_grouping: non_grouping.clone(),
             },
-            SemaError::DistinctNotAllowed { .. } => ErrorKind::DistinctNotAllowed,
             SemaError::AggregateNotAllowed { function, .. } => ErrorKind::AggregateNotAllowed {
                 function: function.clone(),
             },
             SemaError::NoVariablesInScope { .. } => ErrorKind::NoVariablesInScope,
-            SemaError::InvalidReference { name, reason, .. } => ErrorKind::InvalidReference {
-                name: name.clone(),
-                reason,
-            },
+            SemaError::InvalidClauseComposition { reason, .. } => {
+                ErrorKind::InvalidClauseComposition { reason }
+            }
         }
     }
 
@@ -77,10 +69,9 @@ impl SemaError {
                 SemaError::UnresolvedVariable { span, .. } => *span,
                 SemaError::RedeclaredVariable { redecl_span, .. } => *redecl_span,
                 SemaError::AggregationMix { span, .. } => *span,
-                SemaError::DistinctNotAllowed { span } => *span,
                 SemaError::AggregateNotAllowed { span, .. } => *span,
                 SemaError::NoVariablesInScope { span } => *span,
-                SemaError::InvalidReference { span, .. } => *span,
+                SemaError::InvalidClauseComposition { span, .. } => *span,
             },
             source_label: None,
             notes: Vec::new(),
