@@ -8,6 +8,11 @@ are marked **Breaking** below.
 
 ## [Unreleased]
 
+## [0.4.2] - 2026-11-30
+
+One parser fix found by arqlet while supporting `trim(… FROM …)`: the trim
+spec is recognised before any character expression. No API changes.
+
 ### Fixed
 
 - In `trim(… FROM …)`, `BOTH`, `LEADING` and `TRAILING` are the spec
@@ -19,7 +24,7 @@ are marked **Breaking** below.
   `OR`, `XOR`, `IS`, `IN`, `STARTS`, `ENDS` or `CONTAINS` stays a variable
   (`trim(both.x FROM s)`, `trim(both * 2 FROM s)`). `+` and `-` can also
   start the character, so `trim(leading - 1 FROM s)` now reads `LEADING` as
-  the spec, as GQL and Neo4j do (#160).
+  the spec, as GQL and Neo4j do (#160, #161).
 
 ## [0.4.1] - 2026-11-27
 
@@ -599,7 +604,8 @@ versioning from here on, so there are no breaking changes within 0.2.x
 See the [GitHub releases](https://github.com/sunsided/decypher/releases) for
 0.2.0-alpha.6 and earlier.
 
-[Unreleased]: https://github.com/sunsided/decypher/compare/v0.4.1...HEAD
+[Unreleased]: https://github.com/sunsided/decypher/compare/v0.4.2...HEAD
+[0.4.2]: https://github.com/sunsided/decypher/compare/v0.4.1...v0.4.2
 [0.4.1]: https://github.com/sunsided/decypher/compare/v0.4.0...v0.4.1
 [0.4.0]: https://github.com/sunsided/decypher/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/sunsided/decypher/compare/v0.2.0...v0.3.0
