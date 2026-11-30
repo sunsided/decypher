@@ -3159,3 +3159,30 @@ const KEYWORD_NAMES: &[&str] = &[
     "FINISH",
     "FIELDTERMINATOR",
 ];
+
+/// Reading and updating clauses print in source order: Cypher 25 allows
+/// them in any order, and they used to be sorted, reads first.
+///
+/// Unit: `parse()` / `SinglePartQuery::clauses`, `MultiPartQueryPart::clauses`
+/// Precondition: Write clauses before later read clauses, in single parts,
+///               WITH-separated parts, the final part and subquery bodies.
+/// Expectation: The printed query keeps the source order and round-trips.
+#[test]
+fn rt_clause_order_is_kept() {
+    for query in [
+        "CREATE (a:A) MATCH (b) RETURN b;",
+        "MATCH (b) SET b.x = 1 MATCH (c) RETURN c;",
+        "MATCH (b) SET b.x = 1 CALL { MATCH (z) RETURN z } RETURN z;",
+        "MATCH (a) CREATE (b) UNWIND [1] AS x WITH * MERGE (c) MATCH (d) RETURN d;",
+        "MATCH (n) WITH n SET n.x = 1 MATCH (m) FINISH;",
+        "MATCH (n) CALL (n) { SET n.x = 1 MATCH (m) RETURN m } RETURN m;",
+        "MATCH (n) WHERE EXISTS { CREATE (a) MATCH (b) } RETURN n;",
+        "MATCH (n) CALL (n) { SET n.x = 1 };",
+        "MATCH (n) SET n.x = 1 CALL db.foo();",
+        "MATCH (n) WITH n SET n.x = 1 CALL db.foo();",
+    ] {
+        let printed = parse(query).unwrap().to_cypher();
+        check!(printed == query);
+        roundtrip(query);
+    }
+}

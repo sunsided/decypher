@@ -167,22 +167,15 @@ impl ToCypher for SingleQueryKind {
 
 impl ToCypher for SinglePartQuery {
     fn write_cypher(&self, w: &mut dyn fmt::Write) -> fmt::Result {
-        for (i, rc) in self.reading_clauses.iter().enumerate() {
+        for (i, clause) in self.clauses.iter().enumerate() {
             if i > 0 {
                 write!(w, " ")?;
             }
-            rc.write_cypher(w)?;
+            clause.write_cypher(w)?;
         }
-        // A subquery-expression part may end without RETURN or updates
-        // (`EXISTS { MATCH (n)-->(m) }`), leaving nothing to separate.
-        let empty_body = matches!(
-            &self.body,
-            SinglePartBody::Updating {
-                updating,
-                return_clause: None,
-            } if updating.is_empty()
-        );
-        if !self.reading_clauses.is_empty() && !empty_body {
+        // A part may end after its last clause (`CREATE (n)`,
+        // `EXISTS { MATCH (n)-->(m) }`), leaving nothing to separate.
+        if !self.clauses.is_empty() && !matches!(self.body, SinglePartBody::None) {
             write!(w, " ")?;
         }
         self.body.write_cypher(w)
@@ -193,31 +186,17 @@ impl ToCypher for SinglePartBody {
     fn write_cypher(&self, w: &mut dyn fmt::Write) -> fmt::Result {
         match self {
             SinglePartBody::Return(r) => r.write_cypher(w),
-            SinglePartBody::Updating {
-                updating,
-                return_clause,
-            } => {
-                for (i, uc) in updating.iter().enumerate() {
-                    if i > 0 {
-                        write!(w, " ")?;
-                    }
-                    uc.write_cypher(w)?;
-                }
-                if let Some(rc) = return_clause {
-                    if !updating.is_empty() {
-                        write!(w, " ")?;
-                    }
-                    rc.write_cypher(w)?;
-                }
-                Ok(())
-            }
-            SinglePartBody::Finish { updating, finish } => {
-                for uc in updating {
-                    uc.write_cypher(w)?;
-                    write!(w, " ")?;
-                }
-                finish.write_cypher(w)
-            }
+            SinglePartBody::Finish(f) => f.write_cypher(w),
+            SinglePartBody::None => Ok(()),
+        }
+    }
+}
+
+impl ToCypher for QueryClause {
+    fn write_cypher(&self, w: &mut dyn fmt::Write) -> fmt::Result {
+        match self {
+            QueryClause::Reading(c) => c.write_cypher(w),
+            QueryClause::Updating(c) => c.write_cypher(w),
         }
     }
 }
@@ -237,12 +216,8 @@ impl ToCypher for MultiPartQuery {
 
 impl ToCypher for MultiPartQueryPart {
     fn write_cypher(&self, w: &mut dyn fmt::Write) -> fmt::Result {
-        for rc in &self.reading_clauses {
-            rc.write_cypher(w)?;
-            write!(w, " ")?;
-        }
-        for uc in &self.updating_clauses {
-            uc.write_cypher(w)?;
+        for clause in &self.clauses {
+            clause.write_cypher(w)?;
             write!(w, " ")?;
         }
         self.with.write_cypher(w)

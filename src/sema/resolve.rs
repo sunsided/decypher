@@ -13,7 +13,8 @@ use crate::ast::expr::*;
 use crate::ast::pattern::*;
 use crate::ast::query::*;
 use crate::ast::visit::{
-    Visit, walk_create, walk_expression, walk_match, walk_merge, walk_single_query,
+    Visit, walk_create, walk_expression, walk_match, walk_merge, walk_query_clauses,
+    walk_single_query,
 };
 use crate::error::CypherError;
 use crate::sema::Catalog;
@@ -61,6 +62,10 @@ struct NameResolver<'a> {
     /// aggregates or is `DISTINCT`: its printed item expressions, which stand
     /// for their columns there (`RETURN n.a, count(*) ORDER BY n.a`).
     projected: Vec<String>,
+    /// While entering the body of a `CALL { … }` without a scope clause: the
+    /// scope each branch of its first query starts with, holding what its
+    /// importing `WITH` imports.
+    branch_scopes: Option<Vec<ScopeStack>>,
 }
 
 impl<'a> NameResolver<'a> {
@@ -71,6 +76,7 @@ impl<'a> NameResolver<'a> {
             scopes: ScopeStack::new(),
             catalog,
             projected: Vec::new(),
+            branch_scopes: None,
         }
     }
 
@@ -162,62 +168,12 @@ impl<'ast> Visit<'ast> for NameResolver<'_> {
         match &node.kind {
             SingleQueryKind::MultiPart(mp) => {
                 for part in &mp.parts {
-                    // Visit reading clauses
-                    for rc in &part.reading_clauses {
-                        match rc {
-                            ReadingClause::Match(m) => self.visit_match(m),
-                            ReadingClause::Unwind(u) => self.visit_unwind(u),
-                            ReadingClause::InQueryCall(i) => self.visit_in_query_call(i),
-                            ReadingClause::CallSubquery(c) => self.visit_call_subquery(c),
-                            ReadingClause::LoadCsv(l) => self.visit_load_csv(l),
-                        }
-                    }
-                    // Visit updating clauses
-                    for uc in &part.updating_clauses {
-                        match uc {
-                            UpdatingClause::Create(c) => self.visit_create(c),
-                            UpdatingClause::Merge(m) => self.visit_merge(m),
-                            UpdatingClause::Delete(d) => self.visit_delete(d),
-                            UpdatingClause::Set(s) => self.visit_set(s),
-                            UpdatingClause::Remove(r) => self.visit_remove(r),
-                            UpdatingClause::Foreach(f) => self.visit_foreach(f),
-                        }
-                    }
+                    walk_query_clauses(self, &part.clauses);
                     self.visit_with(&part.with);
                 }
-                // Visit final part (reading clauses + body)
-                for rc in &mp.final_part.reading_clauses {
-                    match rc {
-                        ReadingClause::Match(m) => self.visit_match(m),
-                        ReadingClause::Unwind(u) => self.visit_unwind(u),
-                        ReadingClause::InQueryCall(i) => self.visit_in_query_call(i),
-                        ReadingClause::CallSubquery(c) => self.visit_call_subquery(c),
-                        ReadingClause::LoadCsv(l) => self.visit_load_csv(l),
-                    }
-                }
-                match &mp.final_part.body {
-                    SinglePartBody::Return(r) => self.visit_return(r),
-                    SinglePartBody::Updating {
-                        updating,
-                        return_clause,
-                    } => {
-                        for uc in updating {
-                            match uc {
-                                UpdatingClause::Create(c) => self.visit_create(c),
-                                UpdatingClause::Merge(m) => self.visit_merge(m),
-                                UpdatingClause::Delete(d) => self.visit_delete(d),
-                                UpdatingClause::Set(s) => self.visit_set(s),
-                                UpdatingClause::Remove(r) => self.visit_remove(r),
-                                UpdatingClause::Foreach(f) => self.visit_foreach(f),
-                            }
-                        }
-                        if let Some(ret) = return_clause {
-                            self.visit_return(ret);
-                        }
-                    }
-                    SinglePartBody::Finish { updating, .. } => {
-                        crate::ast::visit::walk_updating_clauses(self, updating);
-                    }
+                walk_query_clauses(self, &mp.final_part.clauses);
+                if let SinglePartBody::Return(r) = &mp.final_part.body {
+                    self.visit_return(r);
                 }
             }
             SingleQueryKind::SinglePart(_) | SingleQueryKind::Block(_) => {
@@ -451,25 +407,38 @@ impl<'ast> Visit<'ast> for NameResolver<'_> {
     }
 
     fn visit_call_subquery(&mut self, node: &'ast CallSubquery) {
-        // The subquery sees the outer variables (its leading `WITH` imports
-        // them and then replaces the scope), but nothing it binds leaks out
-        // except the columns it returns.
+        // The subquery sees only the outer variables it imports, and nothing
+        // it binds leaks out except the columns it returns.
         let outer = self.scopes.clone();
-        // `CALL (a, b) { … }` sees only `a` and `b`; `CALL () { … }` nothing.
-        if let Some(SubqueryScope::Variables(vars)) = &node.scope {
-            let mut scope = ScopeStack::new();
-            for var in vars {
-                match outer.resolve(&var.name.name) {
-                    Some((entry, _)) => {
-                        let _ = scope.bind(&var.name.name, entry.kind, var.name.span);
+        match &node.scope {
+            // `CALL (a, b) { … }` sees only `a` and `b`; `CALL () { … }` nothing.
+            Some(SubqueryScope::Variables(vars)) => {
+                for var in vars {
+                    if outer.resolve(&var.name.name).is_none() {
+                        self.emit(SemaError::UnresolvedVariable {
+                            name: var.name.name.clone(),
+                            span: var.name.span,
+                        });
                     }
-                    None => self.emit(SemaError::UnresolvedVariable {
-                        name: var.name.name.clone(),
-                        span: var.name.span,
-                    }),
                 }
+                self.scopes = imported_scope(&outer, vars.iter());
             }
-            self.scopes = scope;
+            // `CALL (*) { … }` sees every variable in scope.
+            Some(SubqueryScope::All) => {}
+            // `CALL { … }`: each branch sees what its importing `WITH`
+            // imports, or nothing.
+            None => {
+                for (reason, span) in node.invalid_importing_withs() {
+                    self.emit(SemaError::InvalidClauseComposition { reason, span });
+                }
+                let imports = node.importing_with_variables().unwrap_or_default();
+                let scopes = imports
+                    .into_iter()
+                    .map(|vars| imported_scope(&outer, vars.into_iter()))
+                    .collect();
+                self.branch_scopes = Some(scopes);
+                self.scopes = ScopeStack::new();
+            }
         }
         self.visit_next_statement(&node.query);
         self.scopes = outer;
@@ -537,6 +506,7 @@ impl<'ast> Visit<'ast> for NameResolver<'_> {
         }
         // The body sees its parameters and nothing of the enclosing query.
         let outer = std::mem::take(&mut self.scopes);
+        let branch_scopes = self.branch_scopes.take();
         for parameter in node.parameters() {
             let name = &parameter.name.name;
             if let Err(first_span) = self
@@ -562,19 +532,25 @@ impl<'ast> Visit<'ast> for NameResolver<'_> {
             }
         }
         self.scopes = outer;
+        self.branch_scopes = branch_scopes;
     }
 
     fn visit_regular_query(&mut self, node: &'ast RegularQuery) {
         // Every UNION or WHEN branch, and every WHEN condition, starts from
         // the scope the query was entered with.
+        // In the body of `CALL { … }`, a branch sees what it imports instead.
         let entry = self.scopes.clone();
+        let branch_scopes = self.branch_scopes.take().unwrap_or_default();
         if let RegularQuery::When(when) = node {
             for branch in &when.branches {
                 self.visit_expression(&branch.condition);
             }
         }
-        for branch in node.branches() {
-            self.scopes = entry.clone();
+        for (i, branch) in node.branches().into_iter().enumerate() {
+            self.scopes = branch_scopes
+                .get(i)
+                .cloned()
+                .unwrap_or_else(|| entry.clone());
             self.visit_single_query(branch);
         }
     }
@@ -950,4 +926,19 @@ fn derive_projection_name(expr: &Expression) -> Option<(String, crate::error::Sp
         Expression::Variable(v) => Some((v.name.name.clone(), v.name.span)),
         _ => None, // Property lookups, literals, function calls, etc. need `AS`
     }
+}
+
+/// A scope holding those of `vars` that resolve in `outer`, as they are
+/// bound there.
+fn imported_scope<'v>(
+    outer: &ScopeStack,
+    vars: impl Iterator<Item = &'v crate::ast::names::Variable>,
+) -> ScopeStack {
+    let mut scope = ScopeStack::new();
+    for var in vars {
+        if let Some((entry, _)) = outer.resolve(&var.name.name) {
+            let _ = scope.bind(&var.name.name, entry.kind, var.name.span);
+        }
+    }
+    scope
 }

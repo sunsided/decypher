@@ -30,8 +30,8 @@ use crate::ast::pattern::{
 use crate::ast::procedure::{InQueryCall, ProcedureInvocation, YieldSpec};
 use crate::ast::query::{
     CallSubquery, DisjointBy, LocalDefinition, LocalFunction, LocalFunctionBody, MultiPartQuery,
-    NextStatement, OnErrorBehavior, Query, QueryBody, ReadingClause, RegularQuery, SinglePartBody,
-    SinglePartQuery, SingleQuery, SingleQueryKind, SubqueryScope, UpdatingClause,
+    NextStatement, OnErrorBehavior, Query, QueryBody, QueryClause, ReadingClause, RegularQuery,
+    SinglePartBody, SinglePartQuery, SingleQuery, SingleQueryKind, SubqueryScope, UpdatingClause,
 };
 use crate::ast::visit::Visit;
 use crate::error::{Diagnostics, Span};
@@ -162,6 +162,10 @@ struct LoweringContext<'cfg> {
     /// Whether a `NEXT` follows the query being lowered, so that its final
     /// `RETURN` feeds the next query like a `WITH`.
     feeds_next: bool,
+    /// While entering the body of a `CALL { … }` without a scope clause: the
+    /// variables each `UNION` branch of its first query imports with its
+    /// importing `WITH`.
+    branch_imports: Option<Vec<Vec<Variable>>>,
 }
 
 /// Tracks variable bindings in a stack of scope frames during lowering.
@@ -342,6 +346,7 @@ impl<'cfg> LoweringContext<'cfg> {
             path_variables: Vec::new(),
             creating: false,
             feeds_next: false,
+            branch_imports: None,
         }
     }
 
@@ -448,6 +453,7 @@ impl<'cfg> LoweringContext<'cfg> {
     }
 
     fn lower_regular_query(&mut self, rq: &RegularQuery) -> Vec<QueryPart> {
+        let branch_imports = self.branch_imports.take();
         let union = match rq {
             RegularQuery::Union(union) => union,
             RegularQuery::When(when) => {
@@ -464,12 +470,17 @@ impl<'cfg> LoweringContext<'cfg> {
             return self.lower_single_query(&union.single_query);
         }
         // Each branch is a query of its own over the scope the union starts
-        // from, so it gets its own arenas like a subquery.
+        // from, so it gets its own arenas like a subquery. In the body of
+        // `CALL { … }`, a branch sees only what it imports.
         let branches = rq
             .branches()
             .into_iter()
-            .map(|branch| {
-                let (mut inner, _) = self.subquery_context(None);
+            .enumerate()
+            .map(|(i, branch)| {
+                let only = branch_imports
+                    .as_ref()
+                    .map(|imports| imports.get(i).map_or(&[][..], Vec::as_slice));
+                let (mut inner, _) = self.subquery_context(only);
                 let parts = inner.lower_single_query(branch);
                 self.finish_subquery(inner, parts)
             })
@@ -517,9 +528,7 @@ impl<'cfg> LoweringContext<'cfg> {
         let mark = self.scope_stack.mark();
         let in_scope = self.scope_stack.push_scope(&mut self.arenas);
 
-        for rc in &sp.reading_clauses {
-            self.lower_reading_clause(rc);
-        }
+        self.lower_query_clauses(&sp.clauses);
         let out_scope = self.lower_single_part_body(&sp.body);
 
         let part = QueryPart {
@@ -537,12 +546,7 @@ impl<'cfg> LoweringContext<'cfg> {
         let mut in_scope = self.scope_stack.push_scope(&mut self.arenas);
 
         for part in &mp.parts {
-            for rc in &part.reading_clauses {
-                self.lower_reading_clause(rc);
-            }
-            for uc in &part.updating_clauses {
-                self.lower_updating_clause(uc);
-            }
+            self.lower_query_clauses(&part.clauses);
             // The next part sees only the columns of the WITH.
             let out_scope = self.lower_with(&part.with);
             parts.push(QueryPart {
@@ -553,9 +557,7 @@ impl<'cfg> LoweringContext<'cfg> {
             in_scope = out_scope;
         }
 
-        for rc in &mp.final_part.reading_clauses {
-            self.lower_reading_clause(rc);
-        }
+        self.lower_query_clauses(&mp.final_part.clauses);
         let out_scope = self.lower_single_part_body(&mp.final_part.body);
         parts.push(QueryPart {
             input_scope: in_scope,
@@ -567,27 +569,23 @@ impl<'cfg> LoweringContext<'cfg> {
         parts
     }
 
-    /// Lowers the updating clauses and `RETURN` ending a query, returning the
-    /// scope of its result columns.
+    /// Lowers the reading and updating clauses of a query part, in order.
+    fn lower_query_clauses(&mut self, clauses: &[QueryClause]) {
+        for clause in clauses {
+            match clause {
+                QueryClause::Reading(rc) => self.lower_reading_clause(rc),
+                QueryClause::Updating(uc) => self.lower_updating_clause(uc),
+            }
+        }
+    }
+
+    /// Lowers the `RETURN` ending a query, if any, returning the scope of
+    /// its result columns.
     fn lower_single_part_body(&mut self, body: &SinglePartBody) -> ScopeId {
         let feeds_next = std::mem::take(&mut self.feeds_next);
         let ret = match body {
             SinglePartBody::Return(ret) => Some(ret),
-            SinglePartBody::Updating {
-                updating,
-                return_clause,
-            } => {
-                for uc in updating {
-                    self.lower_updating_clause(uc);
-                }
-                return_clause.as_ref()
-            }
-            SinglePartBody::Finish { updating, .. } => {
-                for uc in updating {
-                    self.lower_updating_clause(uc);
-                }
-                None
-            }
+            SinglePartBody::Finish(_) | SinglePartBody::None => None,
         };
         match ret {
             // `RETURN … NEXT` passes its columns on like a `WITH`.
@@ -774,13 +772,13 @@ impl<'cfg> LoweringContext<'cfg> {
         }
     }
 
-    /// Lowers the body of a `CALL`, `EXISTS`, `COUNT` or `COLLECT` subquery.
+    /// Lowers the body of an `EXISTS`, `COUNT` or `COLLECT` subquery.
     ///
     /// The subquery gets its own arenas, but the outer variables visible at
     /// the call site are seeded into its root scope, so correlated references
-    /// such as `CALL { WITH x … }` resolve. Diagnostics from the subquery are
-    /// reported on the enclosing query instead of being dropped. Returns the
-    /// lowered subquery and the outer bindings visible to it.
+    /// resolve. Diagnostics from the subquery are reported on the enclosing
+    /// query instead of being dropped. Returns the lowered subquery and the
+    /// outer bindings visible to it.
     fn lower_subquery(
         &mut self,
         query: &NextStatement,
@@ -792,20 +790,41 @@ impl<'cfg> LoweringContext<'cfg> {
     }
 
     fn lower_call_subquery(&mut self, c: &CallSubquery) {
-        // `CALL (a, b) { … }` imports only `a` and `b`.
+        // `CALL (a, b) { … }` imports only `a` and `b`, `CALL (*) { … }`
+        // everything, and `CALL { … }` what the importing `WITH` of each
+        // branch imports.
+        let branch_imports: Option<Vec<Vec<Variable>>> =
+            c.importing_with_variables().map(|imports| {
+                imports
+                    .into_iter()
+                    .map(|vars| vars.into_iter().cloned().collect())
+                    .collect()
+            });
+        let all_imports: Vec<Variable> =
+            branch_imports.iter().flatten().flatten().cloned().collect();
         let only = match &c.scope {
             Some(SubqueryScope::Variables(vars)) => Some(vars.as_slice()),
-            Some(SubqueryScope::All) | None => None,
+            Some(SubqueryScope::All) => None,
+            None => Some(all_imports.as_slice()),
         };
-        for var in only.unwrap_or_default() {
-            if self.scope_stack.resolve(&var.name.name).is_none() {
-                self.diagnostics.push(HirDiagnostic::UnknownVariable {
-                    name: var.name.name.clone(),
-                    span: var.name.span,
-                });
+        if let Some(SubqueryScope::Variables(vars)) = &c.scope {
+            for var in vars {
+                if self.scope_stack.resolve(&var.name.name).is_none() {
+                    self.diagnostics.push(HirDiagnostic::UnknownVariable {
+                        name: var.name.name.clone(),
+                        span: var.name.span,
+                    });
+                }
             }
         }
-        let (query, imported) = self.lower_subquery(&c.query, only);
+        for (reason, span) in c.invalid_importing_withs() {
+            self.diagnostics
+                .push(HirDiagnostic::InvalidClauseComposition { reason, span });
+        }
+        let (mut inner, imported) = self.subquery_context(only);
+        inner.branch_imports = branch_imports;
+        let parts = inner.lower_next_statement(&c.query);
+        let query = self.finish_subquery(inner, parts);
         // The subquery's returned columns become variables of the outer query.
         let exported = c
             .query

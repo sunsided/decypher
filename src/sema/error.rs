@@ -30,6 +30,9 @@ pub enum SemaError {
     AggregateNotAllowed { function: String, span: Span },
     /// `RETURN *` with no variables in scope.
     NoVariablesInScope { span: Span },
+    /// Clauses that cannot be combined, such as an importing `WITH` with
+    /// `WHERE`.
+    InvalidClauseComposition { reason: &'static str, span: Span },
 }
 
 impl SemaError {
@@ -52,6 +55,9 @@ impl SemaError {
                 function: function.clone(),
             },
             SemaError::NoVariablesInScope { .. } => ErrorKind::NoVariablesInScope,
+            SemaError::InvalidClauseComposition { reason, .. } => {
+                ErrorKind::InvalidClauseComposition { reason }
+            }
         }
     }
 
@@ -65,6 +71,7 @@ impl SemaError {
                 SemaError::AggregationMix { span, .. } => *span,
                 SemaError::AggregateNotAllowed { span, .. } => *span,
                 SemaError::NoVariablesInScope { span } => *span,
+                SemaError::InvalidClauseComposition { span, .. } => *span,
             },
             source_label: None,
             notes: Vec::new(),

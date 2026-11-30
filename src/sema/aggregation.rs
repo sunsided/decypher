@@ -121,8 +121,7 @@ impl AggregationChecker<'_> {
     fn check_body(&mut self, body: &SinglePartBody) {
         let ret = match body {
             SinglePartBody::Return(ret) => Some(ret),
-            SinglePartBody::Updating { return_clause, .. } => return_clause.as_ref(),
-            SinglePartBody::Finish { .. } => None,
+            SinglePartBody::Finish(_) | SinglePartBody::None => None,
         };
         if let Some(ret) = ret {
             self.check_projection(&ret.items, ret.star, ret.order.as_ref(), ret.span);

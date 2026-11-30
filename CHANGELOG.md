@@ -176,6 +176,18 @@ are marked **Breaking** below.
 
 ### Changed
 
+- **Breaking:** a query part keeps its reading and updating clauses in
+  source order, as Cypher 25 allows them in any order: `CREATE (a) MATCH (b)
+  RETURN b` printed as `MATCH (b) CREATE (a) RETURN b`, and lowered its
+  operations in that order, too. `SinglePartQuery` and `MultiPartQueryPart`
+  now have one `clauses: Vec<QueryClause>` (new enum, `Reading` or
+  `Updating`) instead of `reading_clauses` and `updating_clauses`/the
+  updating clauses of the body; `SinglePartBody` is `Return`, `Finish` or
+  `None` (the part ends after its last clause). The serialised JSON of the
+  wasm/npm package changes the same way. A part without `RETURN` must now
+  end with an updating clause, a unit `CALL { … }`, or a procedure call
+  after an update: `CREATE (a) MATCH (b)` is an error.
+
 - **Breaking:** the built-in function catalog follows the Neo4j 5 and
   Cypher 25 function lists (checked against the Cypher 25 manual):
   - Cypher 25's aggregate names `collect_list`, `percentile_cont`,
@@ -258,6 +270,20 @@ are marked **Breaking** below.
 
 ### Fixed
 
+- **Breaking:** `CALL { … }` without a scope clause sees only the outer
+  variables its leading importing `WITH` names, as the Cypher 25 and
+  Cypher 5 manuals require ("Variables from the outer scope must be
+  explicitly imported"); it used to see all of them. `MATCH (a) CALL {
+  RETURN a.x AS z } RETURN z` is now an unresolved-variable error, and in
+  `MATCH (a) CALL { MATCH (a)-->(b) RETURN b } RETURN b` the inner `a` is a
+  new variable. Each `UNION` branch imports on its own; `WITH *` imports
+  nothing. An importing `WITH` that mixes in other items (`WITH n, 1 AS x`)
+  or has `DISTINCT`, `ORDER BY`, `WHERE`, `SKIP` or `LIMIT` is an
+  `InvalidClauseComposition` error. `EXISTS`, `COUNT` and `COLLECT`
+  subqueries still see outer variables. New variant:
+  `sema::SemaError::InvalidClauseComposition`.
+- A clause after `RETURN` (`MATCH (n) RETURN n CREATE (m)`) is an
+  `InvalidClauseComposition` error; it used to be moved before the `RETURN`.
 - A nested `FOREACH` is lowered into the `FOREACH` around it instead of
   ahead of it, and a `MERGE` inside `FOREACH` keeps its `ON CREATE` and
   `ON MATCH` actions (#231).

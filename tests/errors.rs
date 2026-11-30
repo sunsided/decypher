@@ -831,6 +831,34 @@ fn test_malformed_local_definitions() {
     }
 }
 
+/// A clause after `RETURN` is an error: it used to be moved before the
+/// `RETURN`, changing what the query means.
+///
+/// Unit: `parse()` / clause composition
+/// Precondition: A reading or updating clause after the final `RETURN`.
+/// Expectation: `InvalidClauseComposition` pointing at that clause; two
+///              `RETURN`s are still a `DuplicateClause`.
+#[test]
+fn test_clause_after_return() {
+    for (query, at) in [
+        ("RETURN 1 AS x MATCH (n)", 14),
+        ("MATCH (n) RETURN n CREATE (m)", 19),
+        ("MATCH (n) WITH n RETURN n SET n.x = 1", 26),
+    ] {
+        let err = parse(query).unwrap_err();
+        check!(
+            matches!(err.kind, ErrorKind::InvalidClauseComposition { reason } if reason.starts_with("RETURN")),
+            "query: {query}\nerror: {err}"
+        );
+        check!(err.span.start == at, "query: {query}");
+    }
+    let err = parse("RETURN 1 RETURN 2").unwrap_err();
+    check!(matches!(
+        err.kind,
+        ErrorKind::DuplicateClause { clause: "RETURN" }
+    ));
+}
+
 /// `count(DISTINCT *)` is not Cypher.
 ///
 /// Unit: `parse()`
