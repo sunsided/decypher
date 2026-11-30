@@ -887,3 +887,18 @@ fn test_skip_limit_non_integer_literal() {
         );
     }
 }
+
+/// A `reduce` without its accumulator name reports the missing variable.
+///
+/// Unit: `parse()` (`reduce` accumulator)
+/// Precondition: `reduce(= 0, …)` has no name before `=`; it parsed as an
+/// empty name before.
+/// Expectation: Returns an error that expects a variable.
+#[test]
+fn test_reduce_without_accumulator_name() {
+    let err = parse("RETURN reduce(= 0, x IN [1] | x)").expect_err("must not parse");
+    check!(
+        err.to_string().contains("expected variable"),
+        "error: {err}"
+    );
+}
