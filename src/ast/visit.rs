@@ -1557,6 +1557,13 @@ pub fn walk_expression<'ast, V: Visit<'ast>>(v: &mut V, node: &'ast Expression) 
         Expression::CountSubquery(count) => v.visit_count_subquery_expression(count),
         Expression::CollectSubquery(collect) => v.visit_collect_subquery_expression(collect),
         Expression::MapProjection(mp) => v.visit_map_projection(mp),
+        Expression::InterpolatedString(s) => {
+            for part in &s.parts {
+                if let InterpolatedPart::Expression(e) = part {
+                    v.visit_expression(e);
+                }
+            }
+        }
     }
 }
 
@@ -2217,6 +2224,13 @@ pub fn walk_expression_mut<V: VisitMut>(v: &mut V, node: &mut Expression) {
         Expression::CountSubquery(count) => v.visit_count_subquery_expression(count),
         Expression::CollectSubquery(collect) => v.visit_collect_subquery_expression(collect),
         Expression::MapProjection(mp) => v.visit_map_projection_mut(mp),
+        Expression::InterpolatedString(s) => {
+            for part in &mut s.parts {
+                if let InterpolatedPart::Expression(e) = part {
+                    v.visit_expression(e);
+                }
+            }
+        }
     }
 }
 

@@ -197,6 +197,24 @@ pub enum ExprKind {
         /// The projected items.
         items: Vec<MapProjectionItem>,
     },
+
+    /// An interpolated string `s'Hello {name}!'`. Neo4j converts each
+    /// embedded value with `toString()` but does not document what a null
+    /// value does to the result, so it is kept as written rather than
+    /// lowered to a concatenation with null semantics of its own.
+    InterpolatedString {
+        /// The text runs and embedded expressions, in source order.
+        parts: Vec<InterpolatedPart>,
+    },
+}
+
+/// One part of an [`ExprKind::InterpolatedString`].
+#[derive(Debug, Clone)]
+pub enum InterpolatedPart {
+    /// Literal text, escapes decoded.
+    Text(String),
+    /// An embedded expression, converted to a string.
+    Expr(ExprId),
 }
 
 /// A literal value in the HIR.

@@ -1027,6 +1027,42 @@ fn is_count_star(p: &Parser) -> bool {
     }
 }
 
+/// Parses `s'text {expr} text'` (Neo4j's `interpolatedStringLiteral`) into
+/// an `INTERPOLATED_STRING` node holding the lexer's tokens, with each
+/// expression in an `INTERPOLATION` node between its `{` and `}`.
+fn parse_interpolated_string(p: &mut Parser) {
+    p.start_node(SyntaxKind::INTERPOLATED_STRING);
+    p.bump(); // s' or s"
+    loop {
+        match p.current_kind() {
+            SyntaxKind::INTERPOLATED_TEXT => p.bump(),
+            SyntaxKind::INTERPOLATED_EXPR_START => {
+                p.bump();
+                p.start_node(SyntaxKind::INTERPOLATION);
+                p.skip_trivia();
+                expr_bp(p, Prec::MIN);
+                p.skip_trivia();
+                p.builder.finish_node();
+                p.expect(SyntaxKind::R_BRACE);
+            }
+            // A `}` in the text that no `{` opened (the lexer's only error
+            // token in a text mode): it must be escaped as `\}`.
+            SyntaxKind::ERROR if p.current_len() > 0 => {
+                p.error_here_with_help(
+                    &[Expected::Category(Cow::Borrowed("string text"))],
+                    "escape a literal `}` as `\\}`",
+                );
+                p.start_node(SyntaxKind::ERROR);
+                p.bump();
+                p.builder.finish_node();
+            }
+            _ => break,
+        }
+    }
+    p.expect(SyntaxKind::INTERPOLATED_END);
+    p.builder.finish_node();
+}
+
 fn parse_atom(p: &mut Parser) {
     match p.current_kind() {
         SyntaxKind::INTEGER | SyntaxKind::FLOAT => {
@@ -1039,6 +1075,7 @@ fn parse_atom(p: &mut Parser) {
             p.bump();
             p.builder.finish_node();
         }
+        SyntaxKind::INTERPOLATED_START => parse_interpolated_string(p),
         SyntaxKind::TRUE_KW | SyntaxKind::FALSE_KW => {
             p.start_node(SyntaxKind::BOOLEAN_LITERAL);
             p.bump();

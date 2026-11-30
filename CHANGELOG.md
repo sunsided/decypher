@@ -10,6 +10,15 @@ are marked **Breaking** below.
 
 ### Added
 
+- **Breaking:** Cypher 25's interpolated strings, `s'Hello {name}!'` and
+  `S"sum: {1 + 2}"`, with nesting and `\{` / `\}` escapes; `s` right before
+  a quote starts one, so `s + 'x'` stays a variable. The lexer gains modes
+  for them. New variants: `SyntaxKind::INTERPOLATED_*` and `INTERPOLATION`,
+  `Expression::InterpolatedString` (with `InterpolatedPart` text or
+  expression parts, printed as written) and the HIR's
+  `ExprKind::InterpolatedString`, typed `STRING`. A map, list, node,
+  relationship or path inside `{…}` is a type error, as `toString()` does
+  not take one (#183).
 - **Breaking:** planner hints after a `MATCH` pattern (Neo4j's `hint`):
   `USING [TEXT | RANGE | POINT | BTREE] INDEX [SEEK] n:A(x, …)`,
   `USING JOIN ON n, …`, `USING SCAN n:A` and `USING EXPAND …`. `Match`

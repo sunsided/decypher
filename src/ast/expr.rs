@@ -292,6 +292,36 @@ pub enum Expression {
     CollectSubquery(Box<CollectSubqueryExpression>),
     /// `variable { … }` map projection expression.
     MapProjection(Box<MapProjection>),
+    /// `s'Hello {name}!'`: a Cypher 25 interpolated string.
+    InterpolatedString(InterpolatedString),
+}
+
+/// `s'text {expr} text'` or `s"…"`: a string literal with embedded
+/// expressions, each converted to a string (Cypher 25).
+#[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize))]
+pub struct InterpolatedString {
+    /// The text runs and interpolated expressions, in source order.
+    pub parts: Vec<InterpolatedPart>,
+    /// `true` for `s"…"`, `false` for `s'…'`.
+    pub double_quoted: bool,
+    /// Byte-offset span from the `s` to the closing quote.
+    pub span: Span,
+}
+
+/// One part of an [`InterpolatedString`].
+#[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize))]
+pub enum InterpolatedPart {
+    /// A run of literal text.
+    Text {
+        /// The text as written, escapes included.
+        raw: String,
+        /// The text with its escapes decoded.
+        value: String,
+    },
+    /// The expression of one `{…}`.
+    Expression(Expression),
 }
 
 /// Which end `trim(… FROM …)` trims.
@@ -661,6 +691,7 @@ impl Expression {
             Expression::CountSubquery(c) => c.span,
             Expression::CollectSubquery(c) => c.span,
             Expression::MapProjection(mp) => mp.span,
+            Expression::InterpolatedString(s) => s.span,
         }
     }
 

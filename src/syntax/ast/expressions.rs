@@ -326,6 +326,8 @@ pub enum Atom {
     Null(NullLiteral),
     /// The empty operand of an extended `WHEN` (`CASE x WHEN > 0 …`).
     CaseOperand(CaseOperand),
+    /// An interpolated string, `s'Hello {name}!'`.
+    InterpolatedString(InterpolatedString),
 }
 
 impl AstNode for Atom {
@@ -355,6 +357,7 @@ impl AstNode for Atom {
                 | SyntaxKind::IMPLICIT_PROCEDURE_INVOCATION
                 | SyntaxKind::PROPERTY_LOOKUP
                 | SyntaxKind::CASE_OPERAND
+                | SyntaxKind::INTERPOLATED_STRING
         )
     }
 
@@ -399,6 +402,9 @@ impl AstNode for Atom {
             }
             SyntaxKind::PROPERTY_LOOKUP => PropertyLookup::cast(syntax).map(Atom::PropertyLookup),
             SyntaxKind::CASE_OPERAND => CaseOperand::cast(syntax).map(Atom::CaseOperand),
+            SyntaxKind::INTERPOLATED_STRING => {
+                InterpolatedString::cast(syntax).map(Atom::InterpolatedString)
+            }
             _ => None,
         }
     }
@@ -425,7 +431,94 @@ impl AstNode for Atom {
             Atom::CaseOperand(it) => it.syntax(),
             Atom::PropertyLookup(it) => it.syntax(),
             Atom::Null(it) => it.syntax(),
+            Atom::InterpolatedString(it) => it.syntax(),
         }
+    }
+}
+
+// ============================================================
+// InterpolatedString
+// ============================================================
+
+/// `s'text {expr} text'`: the `INTERPOLATED_STRING` node.
+#[derive(Clone, Debug)]
+pub struct InterpolatedString(SyntaxNode);
+
+impl AstNode for InterpolatedString {
+    fn can_cast(kind: SyntaxKind) -> bool {
+        kind == SyntaxKind::INTERPOLATED_STRING
+    }
+
+    fn cast(syntax: SyntaxNode) -> Option<Self> {
+        if Self::can_cast(syntax.kind()) {
+            Some(InterpolatedString(syntax))
+        } else {
+            None
+        }
+    }
+
+    fn syntax(&self) -> &SyntaxNode {
+        &self.0
+    }
+}
+
+/// One element of an [`InterpolatedString`], in source order.
+#[derive(Clone, Debug)]
+pub enum InterpolatedElement {
+    /// An `INTERPOLATED_TEXT` token, escapes as written.
+    Text(SyntaxToken),
+    /// The `INTERPOLATION` node of one `{…}`.
+    Interpolation(Interpolation),
+}
+
+impl InterpolatedString {
+    /// The opening `s'` / `s"` token.
+    pub fn start_token(&self) -> Option<SyntaxToken> {
+        child_token(&self.0, SyntaxKind::INTERPOLATED_START)
+    }
+
+    /// The text runs and interpolations, in source order.
+    pub fn elements(&self) -> impl Iterator<Item = InterpolatedElement> + '_ {
+        self.0.children_with_tokens().filter_map(|el| match el {
+            rowan::NodeOrToken::Token(t) if t.kind() == SyntaxKind::INTERPOLATED_TEXT => {
+                Some(InterpolatedElement::Text(t))
+            }
+            rowan::NodeOrToken::Node(n) => {
+                Interpolation::cast(n).map(InterpolatedElement::Interpolation)
+            }
+            rowan::NodeOrToken::Token(_) => None,
+        })
+    }
+}
+
+/// The `INTERPOLATION` node: the expression inside one `{…}` of an
+/// interpolated string.
+#[derive(Clone, Debug)]
+pub struct Interpolation(SyntaxNode);
+
+impl AstNode for Interpolation {
+    fn can_cast(kind: SyntaxKind) -> bool {
+        kind == SyntaxKind::INTERPOLATION
+    }
+
+    fn cast(syntax: SyntaxNode) -> Option<Self> {
+        if Self::can_cast(syntax.kind()) {
+            Some(Interpolation(syntax))
+        } else {
+            None
+        }
+    }
+
+    fn syntax(&self) -> &SyntaxNode {
+        &self.0
+    }
+}
+
+impl Interpolation {
+    /// The interpolated expression: the last expression child, as in the
+    /// flat CST the root of an operator chain comes last.
+    pub fn expr(&self) -> Option<Expression> {
+        self.0.children().filter_map(Expression::cast).last()
     }
 }
 

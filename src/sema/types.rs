@@ -426,7 +426,9 @@ impl<'a> TypeChecker<'a> {
                 if list.top == T::LIST { list } else { Ty::ANY }
             }
             Expression::FunctionCall(call) => self.result_of(call),
-            Expression::Trim { .. } | Expression::Normalize { .. } => Ty::of(T::STRING),
+            Expression::Trim { .. }
+            | Expression::Normalize { .. }
+            | Expression::InterpolatedString(_) => Ty::of(T::STRING),
             Expression::CountStar { .. } | Expression::CountSubquery(_) => Ty::of(T::INTEGER),
             Expression::ListComprehension(lc) if lc.map.is_none() => {
                 Ty::list_of(self.type_of(&lc.collection).element().top)
@@ -538,6 +540,24 @@ impl<'a> TypeChecker<'a> {
             }
             Expression::Normalize { source, .. } => {
                 self.expect(source, T::STRING, Cow::Borrowed("normalize()"));
+            }
+            // Each value goes through `toString()`, which rejects maps,
+            // lists, nodes, relationships and paths.
+            Expression::InterpolatedString(s) => {
+                for part in &s.parts {
+                    if let InterpolatedPart::Expression(e) = part {
+                        self.expect(
+                            e,
+                            T::BOOLEAN
+                                | T::NUMBER
+                                | T::STRING
+                                | T::POINT
+                                | T::TEMPORAL
+                                | T::DURATION,
+                            Cow::Borrowed("string interpolation"),
+                        );
+                    }
+                }
             }
             _ => {}
         }
