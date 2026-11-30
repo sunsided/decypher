@@ -8,6 +8,17 @@ are marked **Breaking** below.
 
 ## [Unreleased]
 
+### Fixed
+
+- In `trim(… FROM …)`, `BOTH`, `LEADING` and `TRAILING` are the spec
+  whenever the call has a `FROM` of its own and the next token can start the
+  character. Before, only a string, a parameter or a name counted, so
+  `trim(LEADING NULL FROM s)` and `trim(BOTH 1 FROM s)` were syntax errors,
+  and `trim(TRAILING ('x') FROM s)` called a function `TRAILING`. A word
+  followed by `.`, `:`, `{` or a binary operator other than `+` or `-` stays
+  a variable (`trim(both.x FROM s)`); `trim(leading - 1 FROM s)` now reads
+  `LEADING` as the spec, as GQL and Neo4j do (#160).
+
 ## [0.4.1] - 2026-11-27
 
 Three fixes found by arqlet while moving to 0.4.0: column names of items

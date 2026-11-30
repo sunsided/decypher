@@ -168,22 +168,16 @@ fn parse_infix_tail(p: &mut Parser, bp: Prec) {
 
 /// `trim([BOTH | LEADING | TRAILING] [character] FROM source)`, or the
 /// plain `trim(source)` arguments. `BOTH`, `LEADING` and `TRAILING` are not
-/// reserved: they only start a `TRIM_SPEC` when an operand or `FROM` follows,
-/// so `trim(both)` still trims the variable `both`.
+/// reserved: they only start a `TRIM_SPEC` when `FROM` follows, or when the
+/// call has a `FROM` of its own and the next token can start the character
+/// (`trim(LEADING null FROM s)`, `trim(BOTH 1 FROM s)`). So `trim(both)`
+/// still trims the variable `both`, and `trim(both.x FROM s)` trims by its
+/// property.
 fn parse_trim_arguments(p: &mut Parser) {
     let is_spec = ["BOTH", "LEADING", "TRAILING"]
         .iter()
         .any(|spec| current_text(p).eq_ignore_ascii_case(spec))
-        && matches!(
-            p.peek_next_non_trivia(),
-            Some(
-                SyntaxKind::KW_FROM
-                    | SyntaxKind::STRING
-                    | SyntaxKind::DOLLAR
-                    | SyntaxKind::IDENT
-                    | SyntaxKind::ESCAPED_IDENT
-            )
-        );
+        && trim_spec_follows(p);
     if is_spec {
         p.start_node(SyntaxKind::TRIM_SPEC);
         p.bump();
@@ -215,6 +209,60 @@ fn parse_trim_arguments(p: &mut Parser) {
         expr_bp(p, Prec::MIN);
         p.skip_trivia();
     }
+}
+
+/// Whether the word at the current position, one of `BOTH`, `LEADING` and
+/// `TRAILING`, is the spec of `trim(… FROM …)`: `FROM` comes next, or the
+/// next token can start an expression (it does not only continue one, as
+/// `.`, `:`, `{` or a binary operator does) and a `FROM` follows outside any
+/// bracket before the call's `)`.
+fn trim_spec_follows(p: &Parser) -> bool {
+    use SyntaxKind as K;
+    let mut lx = p.lexer.clone();
+    let mut next = None;
+    let mut depth = 0usize;
+    while let Some(tok) = lx.advance() {
+        match tok.kind {
+            K::WHITESPACE | K::COMMENT => continue,
+            K::KW_FROM if depth == 0 => {
+                return !matches!(
+                    next,
+                    Some(
+                        K::DOT
+                            | K::COLON
+                            | K::L_BRACE
+                            | K::EQ
+                            | K::NE
+                            | K::LT
+                            | K::GT
+                            | K::LE
+                            | K::GE
+                            | K::TILDE_EQ
+                            | K::PIPE_PIPE
+                            | K::STAR
+                            | K::SLASH
+                            | K::PERCENT
+                            | K::POW
+                            | K::KW_AND
+                            | K::KW_OR
+                            | K::KW_XOR
+                            | K::KW_IS
+                            | K::KW_IN
+                            | K::KW_STARTS
+                            | K::KW_ENDS
+                            | K::KW_CONTAINS
+                    )
+                );
+            }
+            K::L_PAREN | K::L_BRACKET | K::L_BRACE => depth += 1,
+            K::R_PAREN | K::R_BRACKET | K::R_BRACE if depth == 0 => return false,
+            K::R_PAREN | K::R_BRACKET | K::R_BRACE => depth -= 1,
+            K::COMMA | K::SEMICOLON if depth == 0 => return false,
+            _ => {}
+        }
+        next.get_or_insert(tok.kind);
+    }
+    false
 }
 
 fn parse_property_lookup(p: &mut Parser) {
