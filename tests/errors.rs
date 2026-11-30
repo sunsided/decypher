@@ -830,3 +830,150 @@ fn test_malformed_local_definitions() {
         }
     }
 }
+
+/// Every diagnostic of a multi-error `parse_all` renders, also when the
+/// input holds non-ASCII text or a byte order mark.
+///
+/// Unit: `parse_all()`, `Diagnostics`' `Display`
+/// Precondition: Inputs with several broken statements, some with `ü`, `€`
+///               or `\u{feff}` before the later errors.
+/// Expectation: Rendering never panics, and each later error points into the
+///              full input rather than into the re-parsed rest.
+#[test]
+fn test_parse_all_diagnostics_render() {
+    for query in [
+        "RETURN ); RETURN )",
+        "RETURN ); RETURN ); RETURN )",
+        "\u{feff}RETURN ); \u{feff}RETURN ) ; RETURN ü)",
+        "RETURN 'ü€' + ); MATCH (n:€) RETURN )",
+        "RETURN );\nRETURN ü +;\nRETURN €)",
+    ] {
+        let (_, diags) = decypher::parse_all(query);
+        check!(diags.len() >= 2, "query: {query}");
+        for err in &diags {
+            check!(err.span.end <= query.len(), "query: {query}");
+            let _ = err.to_string();
+        }
+        let _ = diags.to_string();
+    }
+    let (_, diags) = decypher::parse_all("RETURN ); RETURN )");
+    check!(diags.errors[1].span == decypher::error::Span::new(17, 18));
+    check!(
+        diags
+            .to_string()
+            .contains(" 1 | RETURN ); RETURN )\n   |                  ^")
+    );
+}
+
+/// A span that does not fit its source renders without panicking.
+///
+/// Unit: `Span::snippet_line()`, `render_diagnostic()`
+/// Precondition: Spans past the end of a short non-ASCII source and spans
+///               that end inside a multi-byte character.
+/// Expectation: Both return clamped text instead of panicking.
+#[test]
+fn test_mismatched_span_renders() {
+    use decypher::error::{Span, render_diagnostic};
+
+    let mut err = parse("RETURN;").unwrap_err();
+    for span in [
+        Span::new(17, 18),
+        Span::new(1, 2),
+        Span::new(2, 40),
+        Span::new(9, 3),
+    ] {
+        err.span = span;
+        let _ = span.snippet_line("ü€x");
+        let _ = render_diagnostic(&err, "ü€x");
+        let _ = render_diagnostic(&err, "");
+    }
+}
+
+/// A block comment without `*/` is an error rather than hiding the rest.
+///
+/// Unit: `parse()`
+/// Precondition: `RETURN 1 /* MATCH (n) DELETE n`, and a lone `/*/`.
+/// Expectation: `UnterminatedComment` at the `/*`; closed comments still
+///              parse.
+#[test]
+fn test_unterminated_block_comment() {
+    let err = parse("RETURN 1 /* MATCH (n) DELETE n").unwrap_err();
+    check!(err.kind == ErrorKind::UnterminatedComment);
+    check!(err.span == decypher::error::Span::new(9, 11));
+    let err = parse("RETURN 1 /*/").unwrap_err();
+    check!(err.kind == ErrorKind::UnterminatedComment);
+    check!(parse("RETURN 1 /**/").is_ok());
+    check!(parse("RETURN 1 /* a */ AS x").is_ok());
+}
+
+/// `\u` takes exactly 4 hex digits and `\U` exactly 8.
+///
+/// Unit: `parse()`
+/// Precondition: String literals with `\u` and `\U` escapes of several
+///               lengths.
+/// Expectation: `'\u000A0041'` is a newline then `0041`; too few digits are
+///              an `InvalidEscape` error, never a panic.
+#[test]
+fn test_unicode_escape_lengths() {
+    // The decoded value shows in the AST's debug output.
+    let decodes_to = |query: &str, value: &str| {
+        let q = parse(query).unwrap_or_else(|e| panic!("{query}: {e}"));
+        format!("{q:?}").contains(&format!("value: {value:?}"))
+    };
+    check!(decodes_to(r"RETURN '\u000A0041' AS s", "\n0041"));
+    check!(decodes_to(r"RETURN 'A' AS s", "A"));
+    check!(decodes_to(r"RETURN '\U0001F600x' AS s", "\u{1F600}x"));
+    check!(decodes_to(r"RETURN '\U000000410' AS s", "A0"));
+    for query in [
+        r"RETURN '\u12' AS s",
+        r"RETURN '\u' AS s",
+        r"RETURN '\U0041' AS s",
+        r"RETURN '\uD800' AS s",
+        r"RETURN '\U00110000' AS s",
+    ] {
+        let err = parse(query).unwrap_err();
+        check!(
+            matches!(err.kind, ErrorKind::InvalidEscape { .. }),
+            "query: {query}"
+        );
+    }
+}
+
+/// Statement recovery skips `;` and clause keywords inside quoted names,
+/// interpolated strings and strings, and finds keywords in any case.
+///
+/// Unit: `parse_all()`
+/// Precondition: A broken first statement followed by a valid one, with a
+///               `;` or `RETURN` inside a quoted name or string in between.
+/// Expectation: One diagnostic (the first statement's) and a parsed query.
+#[test]
+fn test_recovery_skips_quoted_text() {
+    for query in [
+        "RETURN ) AS `a;b`; RETURN 2 AS y",
+        "RETURN ) + s'a{';'}b'; RETURN 2 AS y",
+        "RETURN ) 'RETURN 5 AS q' MATCH (n) RETURN n",
+        "RETURN ) match (n) return n",
+    ] {
+        let (query_ast, diags) = decypher::parse_all(query);
+        check!(diags.len() == 1, "query: {query}\n{diags}");
+        check!(query_ast.is_some(), "query: {query}");
+    }
+}
+
+/// The parser stops recording errors at a fixed number.
+///
+/// Unit: `parse_cst()`
+/// Precondition: 30 000 repetitions of a broken statement.
+/// Expectation: At most 64 errors, the last noting that later ones are
+///              dropped.
+#[test]
+fn test_error_count_is_capped() {
+    let parse = decypher::parse_cst("RETURN 1 ) ".repeat(30_000).as_str());
+    check!(parse.errors.len() == 64);
+    let last = parse.errors.last().unwrap();
+    check!(
+        last.notes
+            .iter()
+            .any(|n| n.message.contains("too many errors"))
+    );
+}

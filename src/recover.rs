@@ -7,6 +7,7 @@
 //! boundary (`;` or a clause keyword) and restarting the parser there.
 
 use crate::error::{CypherError, Diagnostics, Span};
+use crate::parser::lexer::Lexer;
 use crate::{Query, parse_with_label};
 use std::sync::Arc;
 
@@ -91,6 +92,12 @@ pub fn parse_with_options(input: &str, opts: ParseOptions) -> (Option<Query>, Di
                 let err_end = err.span.end;
                 let mut adjusted_err = err;
                 adjusted_err.span = Span::new(err_start + offset, err_end + offset);
+                // A `0..0` note span means "no location", so it stays put.
+                for note in &mut adjusted_err.notes {
+                    if note.span != Span::new(0, 0) {
+                        note.span = Span::new(note.span.start + offset, note.span.end + offset);
+                    }
+                }
                 all_errors.push(adjusted_err);
 
                 if all_errors.len() >= max_errors {
@@ -110,10 +117,10 @@ pub fn parse_with_options(input: &str, opts: ParseOptions) -> (Option<Query>, Di
     if all_errors.is_empty() {
         (merged_query, Diagnostics { errors: Vec::new() })
     } else {
+        // Spans now index the whole input, not the re-parsed suffix.
+        let source: Arc<str> = Arc::from(input);
         for err in &mut all_errors {
-            if err.source.is_none() {
-                err.source = Some(Arc::from(input));
-            }
+            err.source = Some(source.clone());
         }
         (merged_query, Diagnostics { errors: all_errors })
     }
@@ -122,92 +129,58 @@ pub fn parse_with_options(input: &str, opts: ParseOptions) -> (Option<Query>, Di
 /// Find the next statement boundary after the given position.
 /// Returns the position as an offset from the START of `input` (not from_pos).
 ///
-/// The scan respects strings, line/block comments, and bracket nesting so
-/// that a semicolon inside any of those contexts is not treated as a
-/// statement terminator.
+/// The scan runs the real lexer, so a `;` or clause keyword inside a string,
+/// interpolated string, quoted name or comment does not count. A `;` also
+/// does not count inside brackets. Without a `;`, the boundary is the first
+/// clause keyword (in any case) after `from_pos`.
 fn find_next_statement_boundary_relative(input: &str, from_pos: usize) -> usize {
-    let after = &input[from_pos..];
-    let bytes = after.as_bytes();
-    let mut i = 0;
-    let mut depth: u32 = 0;
+    use crate::syntax::SyntaxKind as K;
 
-    while i < bytes.len() {
-        match bytes[i] {
-            b'/' if i + 1 < bytes.len() => {
-                if bytes[i + 1] == b'/' {
-                    // Line comment: skip to newline
-                    i += 2;
-                    while i < bytes.len() && bytes[i] != b'\n' {
-                        i += 1;
-                    }
-                    continue;
-                } else if bytes[i + 1] == b'*' {
-                    // Block comment: skip to */
-                    i += 2;
-                    while i + 1 < bytes.len() {
-                        if bytes[i] == b'*' && bytes[i + 1] == b'/' {
-                            i += 2;
-                            break;
-                        }
-                        i += 1;
-                    }
-                    continue;
-                }
+    // Lex from the start, so an error inside an interpolated string resumes
+    // in the right lexer mode, but count brackets only from `from_pos`.
+    let mut lexer = Lexer::new(input);
+    let mut depth: u32 = 0;
+    let mut first_keyword = None;
+    while let Some(tok) = lexer.advance() {
+        let start = lexer.position() - tok.text_len;
+        if start < from_pos {
+            continue;
+        }
+        match tok.kind {
+            K::L_PAREN
+            | K::L_BRACKET
+            | K::L_BRACE
+            | K::INTERPOLATED_START
+            | K::INTERPOLATED_EXPR_START => depth += 1,
+            K::R_PAREN | K::R_BRACKET | K::R_BRACE | K::INTERPOLATED_END => {
+                depth = depth.saturating_sub(1);
             }
-            b'\'' | b'"' => {
-                let quote = bytes[i];
-                i += 1;
-                while i < bytes.len() {
-                    if bytes[i] == b'\\' {
-                        i = i.saturating_add(2).min(bytes.len());
-                    } else if bytes[i] == quote {
-                        i += 1;
-                        break;
-                    } else {
-                        i += 1;
-                    }
-                }
-                continue;
+            K::SEMICOLON if depth == 0 => {
+                let after_semi = &input[start + 1..];
+                return input.len() - after_semi.trim_start().len();
             }
-            b'(' | b'[' | b'{' => depth += 1,
-            b')' | b']' | b'}' => depth = depth.saturating_sub(1),
-            b';' if depth == 0 => {
-                let semi_pos = from_pos + i + 1;
-                let after_semi = &input[semi_pos.min(input.len())..];
-                let trimmed = after_semi.trim_start();
-                return semi_pos + (after_semi.len() - trimmed.len());
+            K::KW_MATCH
+            | K::KW_OPTIONAL
+            | K::KW_CREATE
+            | K::KW_MERGE
+            | K::KW_DELETE
+            | K::KW_DETACH
+            | K::KW_REMOVE
+            | K::KW_SET
+            | K::KW_RETURN
+            | K::KW_WITH
+            | K::KW_UNWIND
+            | K::KW_CALL
+            | K::KW_FOREACH
+            | K::KW_SHOW
+            | K::KW_USE
+                if start > from_pos && first_keyword.is_none() =>
+            {
+                first_keyword = Some(start);
             }
             _ => {}
         }
-        i += 1;
     }
 
-    const CLAUSE_KEYWORDS: &[&str] = &[
-        "MATCH", "OPTIONAL", "CREATE", "MERGE", "DELETE", "DETACH", "REMOVE", "SET", "RETURN",
-        "WITH", "UNWIND", "CALL", "FOREACH", "SHOW", "USE",
-    ];
-
-    let mut earliest = input.len();
-    for kw in CLAUSE_KEYWORDS {
-        for (j, _) in after.match_indices(kw) {
-            let abs = from_pos + j;
-            if abs <= from_pos {
-                continue;
-            }
-            let at_start = !input
-                .as_bytes()
-                .get(abs - 1)
-                .is_some_and(|&b| b.is_ascii_alphanumeric() || b == b'_');
-            let at_end = abs + kw.len() >= input.len()
-                || !input
-                    .as_bytes()
-                    .get(abs + kw.len())
-                    .is_some_and(|&b| b.is_ascii_alphanumeric() || b == b'_');
-            if at_start && at_end && abs < earliest {
-                earliest = abs;
-            }
-        }
-    }
-
-    earliest
+    first_keyword.unwrap_or(input.len())
 }
