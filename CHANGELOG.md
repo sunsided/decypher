@@ -47,6 +47,10 @@ are marked **Breaking** below.
 - Underscore digit separators in number literals: `1_000`, `1_000.5`,
   `0xFF_FF`, `0o7_7`; a `_` counts only between two digits. Values print
   without them (#179).
+- Every keyword, `TRUE`, `FALSE`, `NULL` and `WHERE` included, as a
+  property key, label or relationship type (Neo4j's `symbolicNameString`):
+  `n.null`, `(n:Where)`, `[r:NULL]`, `WHERE n:Null`, `SET n:Null`. Such
+  names print escaped (`` n.`null` ``) (#180).
 - **Breaking:** extended `WHEN` in a simple `CASE` (Neo4j's
   `extendedCaseAlternative`): `CASE x WHEN > 0 THEN …`, `WHEN 1, 2`,
   `WHEN IS [NOT] NULL`, `WHEN STARTS WITH 'a'`, `WHEN :: INTEGER`,

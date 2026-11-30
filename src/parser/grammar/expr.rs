@@ -280,7 +280,7 @@ fn parse_property_lookup(p: &mut Parser) {
 /// keywords included (`n.count`); a missing one is reported here rather than
 /// leaving an empty lookup behind.
 fn parse_property_lookup_key(p: &mut Parser) {
-    if p.at(SyntaxKind::IDENT) || p.at(SyntaxKind::ESCAPED_IDENT) || is_keyword_as_name(p) {
+    if p.at(SyntaxKind::IDENT) || p.at(SyntaxKind::ESCAPED_IDENT) || at_any_keyword(p) {
         p.start_node(SyntaxKind::PROPERTY_KEY_NAME);
         p.start_node(SyntaxKind::SYMBOLIC_NAME);
         p.bump();
@@ -630,8 +630,15 @@ fn is_label_check_follow(p: &Parser) -> bool {
             | SyntaxKind::BANG
             | SyntaxKind::PERCENT,
         ) => true,
-        // A keyword label such as `m:TYPE`.
-        Some(kind) => keyword_can_be_name(kind) && kind != SyntaxKind::KW_WHERE,
+        // A keyword label such as `m:TYPE`, `m:Null`.
+        Some(kind) => {
+            (keyword_can_be_name(kind)
+                || matches!(
+                    kind,
+                    SyntaxKind::TRUE_KW | SyntaxKind::FALSE_KW | SyntaxKind::NULL_KW
+                ))
+                && kind != SyntaxKind::KW_WHERE
+        }
         None => false,
     }
 }
@@ -827,10 +834,7 @@ fn parse_label_atom(
         p.skip_trivia();
         p.expect(SyntaxKind::R_PAREN);
         p.builder.finish_node();
-    } else if p.at(SyntaxKind::IDENT)
-        || p.at(SyntaxKind::ESCAPED_IDENT)
-        || (is_keyword_as_name(p) && !p.at(SyntaxKind::KW_WHERE))
-    {
+    } else if p.at(SyntaxKind::IDENT) || p.at(SyntaxKind::ESCAPED_IDENT) || at_any_keyword(p) {
         p.start_node(static_kind);
         if name_kind != static_kind {
             p.start_node(name_kind);
@@ -2526,7 +2530,7 @@ fn parse_set_or_remove_label(p: &mut Parser) {
         p.skip_trivia();
         p.expect(SyntaxKind::R_PAREN);
         p.builder.finish_node();
-    } else if p.at(SyntaxKind::IDENT) || p.at(SyntaxKind::ESCAPED_IDENT) || is_keyword_as_name(p) {
+    } else if p.at(SyntaxKind::IDENT) || p.at(SyntaxKind::ESCAPED_IDENT) || at_any_keyword(p) {
         p.start_node(SyntaxKind::NODE_LABEL);
         p.start_node(SyntaxKind::LABEL_NAME);
         p.start_node(SyntaxKind::SYMBOLIC_NAME);
@@ -4336,6 +4340,18 @@ fn parse_finish_clause(p: &mut Parser) {
 
 fn is_keyword_as_name(p: &Parser) -> bool {
     keyword_can_be_name(p.current_kind())
+}
+
+/// Whether the current token is any keyword, the literals `TRUE`, `FALSE`
+/// and `NULL` included. Neo4j's `symbolicNameString` admits all of them as
+/// a label, relationship type or property key, where the position leaves no
+/// other reading (`n.null`, `:Where`, `:TRUE`).
+fn at_any_keyword(p: &Parser) -> bool {
+    is_keyword_as_name(p)
+        || matches!(
+            p.current_kind(),
+            SyntaxKind::TRUE_KW | SyntaxKind::FALSE_KW | SyntaxKind::NULL_KW | SyntaxKind::KW_WHERE
+        )
 }
 
 /// Whether the non-reserved keyword `kind` may be used as a name (variable,

@@ -2022,10 +2022,17 @@ fn rt_set_remove_is() {
         check!(emitted == printed, "query: {query}");
         roundtrip(printed);
     }
-    // `IS` predicates are no labels: each of these is a syntax error.
+    // `SET n IS NULL` sets the label `NULL` (any keyword names a label
+    // there, as in Neo4j's `nodeLabelsIs`).
+    check!(
+        decypher::parse("MATCH (n) SET n IS NULL")
+            .unwrap()
+            .to_cypher()
+            == "MATCH (n) SET n:`NULL`;"
+    );
+    // Other `IS` predicates are no labels: each of these is a syntax error.
     for query in [
         "MATCH (n) SET n IS A IS B",
-        "MATCH (n) SET n IS NULL",
         "MATCH (n) SET n IS NOT NULL",
         "MATCH (n) SET n IS :: INTEGER",
         "MATCH (n) REMOVE n IS A IS B",
@@ -2104,4 +2111,48 @@ fn rt_digit_separators() {
         check!(decypher::parse(query).is_err(), "query: {query}");
     }
     roundtrip("WITH 1 AS _x RETURN _x;");
+}
+
+/// Round-trip `rt keyword names`: keywords, `TRUE`, `FALSE` and `NULL`
+/// included, as property keys, labels and relationship types (#180).
+///
+/// Unit: `ToCypher::to_cypher` / `parse`
+/// Precondition: Such names after `.`, after `:` in patterns, label
+///               predicates and `SET`/`REMOVE`.
+/// Expectation: They parse as names and print escaped; `WHERE` after a
+///              label still starts a predicate.
+#[test]
+fn rt_keyword_names() {
+    for (query, printed) in [
+        (
+            "MATCH (n) RETURN n.true AS a, n.null AS b, n.where AS c;",
+            "MATCH (n) RETURN n.`true` AS a, n.`null` AS b, n.`where` AS c;",
+        ),
+        ("MATCH (n:Null) RETURN n;", "MATCH (n:`Null`) RETURN n;"),
+        ("MATCH (n:Where) RETURN n;", "MATCH (n:`Where`) RETURN n;"),
+        (
+            "MATCH (n:TRUE:FALSE) RETURN n;",
+            "MATCH (n:`TRUE`:`FALSE`) RETURN n;",
+        ),
+        (
+            "MATCH ()-[r:NULL]->() RETURN r;",
+            "MATCH ()-[r:`NULL`]->() RETURN r;",
+        ),
+        (
+            "MATCH (n) WHERE n:Null RETURN n;",
+            "MATCH (n) WHERE n:`Null` RETURN n;",
+        ),
+        (
+            "MATCH (n) SET n:Null RETURN n;",
+            "MATCH (n) SET n:`Null` RETURN n;",
+        ),
+        (
+            "MATCH (n:A WHERE n.x > 1) RETURN n;",
+            "MATCH (n:A WHERE n.x > 1) RETURN n;",
+        ),
+    ] {
+        let emitted = decypher::parse(query).unwrap().to_cypher();
+        check!(emitted == printed, "query: {query}");
+        roundtrip(printed);
+    }
 }
