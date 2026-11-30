@@ -1770,6 +1770,15 @@ fn rt_use_graph() {
             "USE graph MATCH (n) RETURN n;",
             "USE graph MATCH (n) RETURN n;",
         ),
+        // A keyword names a graph too, unless it starts the next clause.
+        (
+            "USE GRAPH index MATCH (n) RETURN n;",
+            "USE index MATCH (n) RETURN n;",
+        ),
+        (
+            "USE GRAPH graph MATCH (n) RETURN n;",
+            "USE graph MATCH (n) RETURN n;",
+        ),
     ] {
         let emitted = decypher::parse(query).unwrap().to_cypher();
         check!(emitted == printed, "query: {query}");
