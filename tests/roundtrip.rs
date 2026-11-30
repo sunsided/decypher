@@ -22,6 +22,16 @@ fn roundtrip(input: &str) {
     );
 }
 
+/// Asserts that `input`, written with bare keyword names, prints as
+/// `printed`, with backticks, and that `printed` round-trips.
+fn check_printed(input: &str, printed: &str) {
+    let emitted = parse(input)
+        .unwrap_or_else(|e| panic!("{input}: {e}"))
+        .to_cypher();
+    check!(emitted == printed, "input: {input}");
+    roundtrip(printed);
+}
+
 /// Round-trip `rt match return`: parse → serialise → re-parse must yield equal ASTs.
 ///
 /// Unit: `ToCypher::to_cypher` / `parse`
@@ -260,6 +270,7 @@ fn rt_list_literal() {
 #[test]
 fn rt_map_literal() {
     roundtrip("RETURN {name: 'value'};");
+    check_printed("RETURN {key: 'value'} AS m;", "RETURN {`key`: 'value'} AS m;");
 }
 
 /// Round-trip `rt optional match`: parse → serialise → re-parse must yield equal ASTs.
@@ -973,6 +984,10 @@ fn rt_use_clauses() {
         roundtrip(query);
         check!(parse(query).unwrap().to_cypher() == query);
     }
+    check_printed(
+        "WITH 1 AS graph RETURN graph;",
+        "WITH 1 AS `graph` RETURN `graph`;",
+    );
 }
 
 /// `IF EXISTS` follows the name in `DROP INDEX` / `DROP CONSTRAINT`; printing
@@ -1249,6 +1264,19 @@ fn rt_trim_operands() {
         roundtrip(&query);
         let emitted = decypher::parse(&query).unwrap().to_cypher();
         check!(emitted.contains(call), "query: {query}, emitted: {emitted}");
+    }
+    // `from` is a keyword: bare as a name, it prints with backticks.
+    for (call, printed) in [
+        ("trim(FROM from)", "trim(FROM `from`)"),
+        ("trim(from FROM 'xa')", "trim(`from` FROM 'xa')"),
+        ("trim(BOTH from FROM 'xa')", "trim(BOTH `from` FROM 'xa')"),
+        ("trim(BOTH FROM from.name)", "trim(BOTH FROM `from`.name)"),
+        ("trim(from FROM `IS`)", "trim(`from` FROM `IS`)"),
+    ] {
+        check_printed(
+            &format!("RETURN {call} AS t;"),
+            &format!("RETURN {printed} AS t;"),
+        );
     }
 }
 
@@ -2010,6 +2038,10 @@ fn rt_dynamic_any_all() {
         let emitted = decypher::parse(query).unwrap().to_cypher();
         check!(emitted == query, "query: {query}");
     }
+    check_printed(
+        "WITH 'A' AS any MATCH (a:$(any)) RETURN a;",
+        "WITH 'A' AS `any` MATCH (a:$(`any`)) RETURN a;",
+    );
 }
 
 /// Round-trip `rt set remove is`: `SET n IS A` and `REMOVE n IS A` mean
@@ -2318,6 +2350,10 @@ fn rt_show_return_star() {
         };
         check!(star, "query: {query}");
     }
+    check_printed(
+        "SHOW INDEXES YIELD name, type, labelsOrTypes, properties RETURN *;",
+        "SHOW INDEXES YIELD name, `type`, labelsOrTypes, properties RETURN *;",
+    );
 }
 
 /// Cypher 25's `FILTER`, `LET`, `FOR`, `RETURN ALL` and `GROUP BY` parse
@@ -2558,6 +2594,27 @@ fn rt_drop_and_show_names() {
         let emitted = decypher::parse(query).unwrap().to_cypher();
         check!(emitted == query, "query: {query}");
         roundtrip(query);
+    }
+    // Keywords name indexes, constraints and variables bare, and print with
+    // backticks.
+    for (input, printed) in [
+        ("DROP INDEX node;", "DROP INDEX `node`;"),
+        ("DROP INDEX index;", "DROP INDEX `index`;"),
+        ("DROP INDEX node IF EXISTS;", "DROP INDEX `node` IF EXISTS;"),
+        (
+            "DROP CONSTRAINT constraint;",
+            "DROP CONSTRAINT `constraint`;",
+        ),
+        (
+            "DROP CONSTRAINT constraint IF EXISTS;",
+            "DROP CONSTRAINT `constraint` IF EXISTS;",
+        ),
+        (
+            "FOREACH (node IN [1] | CREATE ());",
+            "FOREACH (`node` IN [1] | CREATE ());",
+        ),
+    ] {
+        check_printed(input, printed);
     }
 }
 
@@ -3261,7 +3318,8 @@ fn reserved_words() -> Vec<String> {
 /// case, written with backticks as a variable, path variable, alias, label,
 /// relationship type, property key, map key, parameter, function name,
 /// namespace, procedure name, `YIELD` field, index and constraint name,
-/// dropped index and constraint name, and graph name.
+/// dropped index and constraint name, graph name, a parameter naming an
+/// index, a database or pattern properties, and a standalone procedure.
 /// Expectation: Each query prints to one that parses to the same AST and
 /// prints the same again.
 #[cfg(feature = "serde")]
@@ -3287,6 +3345,14 @@ fn rt_reserved_words_as_names() {
         "DROP INDEX {w}",
         "DROP CONSTRAINT {w} IF EXISTS",
         "USE {w} MATCH (n) RETURN n",
+        "DROP INDEX ${w}",
+        "CREATE INDEX ${w} FOR (n:A) ON (n.x)",
+        "SHOW DATABASE ${w}",
+        "MATCH (n ${w}) RETURN n",
+        "CALL {w}()",
+        "CALL {w}() YIELD a RETURN a",
+        "CALL p.{w}",
+        "CALL {w}",
     ];
     let mut failures = Vec::new();
     for word in reserved_words() {
