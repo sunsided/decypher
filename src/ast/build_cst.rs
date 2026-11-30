@@ -2357,6 +2357,35 @@ fn build_function_invocation(f: FunctionInvocation) -> Result<ast_c::Expression>
     let args: Result<Vec<_>> = f.arguments().map(build_expression).collect();
     let mut args = args?;
 
+    // Cypher 25's `vector(v, n, INT8)`, `vector_distance(a, b, EUCLIDEAN)`,
+    // `vector_norm(v, EUCLIDEAN)` and `property_exists(n, key)` take a keyword
+    // or a property key, not an expression: it becomes a string that prints
+    // as written.
+    let keyword_argument = match name_parts.as_slice() {
+        [name] => match name.name.to_ascii_lowercase().as_str() {
+            "vector" | "vector_distance" => Some(2),
+            "vector_norm" | "property_exists" => Some(1),
+            _ => None,
+        },
+        _ => None,
+    };
+    // A keyword is never escaped; a property key may be (`` `my key` ``).
+    let key_argument = matches!(name_parts.as_slice(), [name] if name.name.eq_ignore_ascii_case("property_exists"));
+    if let Some(index) = keyword_argument
+        && let Some(ast_c::Expression::Variable(variable)) = args.get(index)
+        && let Some(token) = f
+            .arguments()
+            .nth(index)
+            .and_then(|a| a.syntax().first_token())
+            .filter(|t| key_argument || t.kind() != SyntaxKind::ESCAPED_IDENT)
+    {
+        args[index] = ast_c::Expression::Literal(ast_c::Literal::String(ast_c::StringLiteral {
+            value: variable.name.name.clone(),
+            span: token_span(&token),
+            raw: Some(token.text().to_owned()),
+        }));
+    }
+
     // Only `trim` takes `FROM`; elsewhere the parser reports it.
     if let (Some(_), [name]) = (f.from_token(), name_parts.as_slice())
         && name.name.eq_ignore_ascii_case("trim")

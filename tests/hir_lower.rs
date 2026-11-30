@@ -919,6 +919,47 @@ fn analyze_insert_and_nodetach() {
     );
 }
 
+/// The catalog follows the Neo4j 5 and Cypher 25 function lists (#182).
+///
+/// Unit: `analyze_with_config()` with a strict catalog
+/// Precondition: Cypher 25's aggregate aliases and new functions; the
+///               removed `distance`, `var`, `length(string)`; a one-argument
+///               `date.truncate`; the keyword arguments of the vector
+///               functions and `property_exists`.
+/// Expectation: Known functions analyze, aliases nest like their originals,
+///              removed ones are reported.
+#[test]
+fn analyze_function_catalog() {
+    use decypher::sema::Catalog;
+    let mut catalog = Catalog::default();
+    catalog.set_strict(true);
+    let config = decypher::hir::LowerConfig { catalog };
+    let ok = |q: &str| decypher::analyze_with_config(q, &config).is_ok();
+    for query in [
+        "MATCH (n) RETURN percentile_cont(n.x, 0.5) AS x, n.y AS y",
+        "MATCH (n) RETURN collect_list(n.x) AS l, stdev_samp(n.x) AS s",
+        "RETURN date.truncate('day') AS d",
+        "RETURN coll.sort([3, 1]) AS s, ln(1) AS l, ceiling(1.2) AS c",
+        "RETURN string.join(['a'], ',') AS j, uuid() AS u, format(date()) AS f",
+        "RETURN zoned_datetime() AS z, duration_between(date(), date()) AS d",
+        "MATCH p = ()-->() RETURN path_length(p) AS pl, cardinality([1]) AS c",
+        "RETURN vector([1, 2, 3], 3, INT8) AS v, vector_norm([1], MANHATTAN) AS n",
+        "RETURN vector_distance([1], [2], EUCLIDEAN) AS d",
+        "MATCH (n) RETURN property_exists(n, name) AS e",
+        "MATCH (n) RETURN property_exists(n, `my key`) AS e, property_exists(n, row) AS r",
+    ] {
+        check!(ok(query), "query: {query}");
+    }
+    for query in [
+        "MATCH (n) RETURN collect_list(collect_list(n.x)) AS x",
+        "RETURN length('abc') AS x",
+        "RETURN distance(point({x: 1, y: 1}), point({x: 2, y: 2})) AS d",
+        "MATCH (n) RETURN var(n.x) AS x",
+    ] {
+        check!(!ok(query), "query: {query}");
+    }
+}
+
 /// `MATCH (n) SET n[$key] = $value RETURN n` lowers to a SetDynamicProperty item.
 ///
 /// Unit: `analyze()`
