@@ -320,7 +320,8 @@ pub enum ErrorKind {
     /// An aggregate function called where aggregation is not allowed, such
     /// as `MATCH … WHERE count(n) > 1` (semantic).
     AggregateNotAllowed { function: String },
-    /// `UNION` branches return different columns (semantic).
+    /// `UNION` or `WHEN` branches return different columns, or only some of
+    /// them return (semantic).
     UnionColumnMismatch,
     /// Clauses that cannot be combined, such as `UNION` with `UNION ALL`
     /// (semantic).
@@ -464,7 +465,10 @@ impl fmt::Display for ErrorKind {
                 write!(f, "aggregate function `{function}` is not allowed here")
             }
             ErrorKind::UnionColumnMismatch => {
-                write!(f, "all parts of a UNION must return the same columns")
+                write!(
+                    f,
+                    "all parts of a UNION or WHEN must return the same columns"
+                )
             }
             ErrorKind::InvalidClauseComposition { reason }
             | ErrorKind::InvalidPattern { reason }

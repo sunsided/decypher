@@ -29,6 +29,10 @@ are marked **Breaking** below.
     read as variables (#182).
 ### Fixed
 
+- A conditional query whose branches do not all return, such as
+  `WHEN $p THEN RETURN 1 AS x ELSE CREATE ()`, is a `UnionColumnMismatch`, as
+  Neo4j requires the same number and names of columns in every `WHEN`/`ELSE`
+  part; it was accepted (#222).
 - **Breaking:** an index, constraint or database name in a command may be a
   keyword or a parameter, as Neo4j's `commandNameExpression` allows:
   `DROP INDEX node`, `DROP CONSTRAINT $c IF EXISTS`, `CREATE INDEX $n FOR …`,

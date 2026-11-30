@@ -179,9 +179,10 @@ pub enum HirDiagnostic {
         /// Source location of the unsupported construct.
         span: Span,
     },
-    /// Two `UNION` branches return different columns.
+    /// Two `UNION` or `WHEN` branches return different columns, or only one
+    /// of them returns.
     UnionColumnMismatch {
-        /// Source location of the mismatched `UNION`.
+        /// Source location of the mismatched branch.
         span: Span,
     },
 }
