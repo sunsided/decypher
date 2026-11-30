@@ -295,7 +295,8 @@ fn parse_list_index(p: &mut Parser) {
     p.start_node(SyntaxKind::LIST_OP_EXPR);
     p.bump(); // L_BRACKET
     p.skip_trivia();
-    if !p.at(SyntaxKind::DOT_DOT) && !p.at(SyntaxKind::R_BRACKET) {
+    let has_start = !p.at(SyntaxKind::DOT_DOT) && !p.at(SyntaxKind::R_BRACKET);
+    if has_start {
         expr_bp(p, Prec::MIN);
         p.skip_trivia();
     }
@@ -306,6 +307,13 @@ fn parse_list_index(p: &mut Parser) {
             expr_bp(p, Prec::MIN);
             p.skip_trivia();
         }
+    } else if !has_start {
+        // `l[]`: an index needs an expression; only a slice may omit both
+        // bounds (`l[..]`).
+        p.error_here(&[
+            Expected::Category(Cow::Borrowed("expression")),
+            Expected::Symbol(Cow::Borrowed("..")),
+        ]);
     }
     p.expect(SyntaxKind::R_BRACKET);
     p.builder.finish_node();
