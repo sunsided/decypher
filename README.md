@@ -38,7 +38,7 @@ println!("{:#?}", query);
 - **Bounded nesting** — Untrusted input cannot overflow the stack. Brackets, function calls, `NOT`, patterns and list comprehensions nest at most 127 levels, `CALL { … }` subqueries and braced queries `{ … }` 15, `EXISTS { … }` 14 and label expressions 30; operator chains such as `a + b + …` hold at most 255 operators and label alternatives such as `:A|B|…` 256. Anything deeper is rejected with `ErrorKind::NestingTooDeep`. Within these limits parsing and analysis fit a 2 MB thread stack even in debug builds.
 - **Ergonomic errors** — `CypherError` with syntax, AST build, and unsupported-production variants; it implements `std::error::Error`. `parse_all` collects every syntax error instead of stopping at the first, and the optional `miette` feature renders them as rich diagnostics.
 - **Cypher emission** — The `ToCypher` trait renders any AST node back into valid openCypher text, enabling round-trips (`parse → ast → to_cypher → parse`).
-- **`serde` support** — Optional `serde` feature for `Serialize` derives on all AST nodes and spans.
+- **`serde` support** — Optional `serde` feature for `Serialize` derives on all AST nodes and spans. The `js-safe-integers` feature (used by the wasm bindings) serialises AST integers beyond ±(2^53 − 1) as decimal strings, so JavaScript loses no precision.
 - **Typed CST (unstable)** — A rust-analyzer-style typed wrapper layer over a lossless rowan CST, available under `decypher::cst`. Each CST node (`SourceFile`, `MatchClause`, `Expression`, …) exposes typed accessor methods instead of raw `SyntaxKind` matches. This is what the public `parse()` function uses internally.
 
 ### Typed CST example
@@ -118,7 +118,7 @@ From 0.2.0 on, the public API follows semantic versioning: there are no breaking
 - **The nesting limits** (see *Bounded nesting* above) may be raised, but not lowered.
 - **The typed CST (`decypher::cst`) stays unstable** and may change in any release.
 
-Grammar completeness is tracked against the openCypher EBNF. Unsupported grammar productions return `CypherError::Unsupported` rather than panicking.
+Grammar completeness is tracked against the openCypher EBNF. Unsupported grammar productions return a `CypherError` of kind `ErrorKind::Unsupported` rather than panicking.
 
 ## JavaScript / WebAssembly
 
