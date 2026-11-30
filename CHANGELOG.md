@@ -8,6 +8,12 @@ are marked **Breaking** below.
 
 ## [Unreleased]
 
+### Fixed
+
+- The removed parameter syntax `{name}` is a syntax error (expected `:`)
+  with a hint to write `$name`; it was an internal error, "missing value".
+  A map entry without `:` is the same syntax error (#184).
+
 ### Added
 
 - **Breaking:** extended `WHEN` in a simple `CASE` (Neo4j's

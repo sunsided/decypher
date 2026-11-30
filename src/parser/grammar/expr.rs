@@ -1967,6 +1967,14 @@ fn parse_map_entry(p: &mut Parser) {
         if p.eat(SyntaxKind::COLON) {
             p.skip_trivia();
             expr_bp(p, Prec::MIN);
+        } else if p.at(SyntaxKind::R_BRACE) {
+            // `{name}` alone: the parameter syntax that Neo4j 4 removed.
+            p.error_here_with_help(
+                &[Expected::Symbol(Cow::Borrowed(":"))],
+                "parameters are written `$name`; the `{name}` form was removed in Neo4j 4",
+            );
+        } else {
+            p.error_here(&[Expected::Symbol(Cow::Borrowed(":"))]);
         }
     }
     p.builder.finish_node();

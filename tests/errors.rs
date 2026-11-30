@@ -658,3 +658,28 @@ fn test_clause_after_finish() {
         check!(&query[err.span.start..err.span.end] == clause);
     }
 }
+
+/// The removed `{param}` syntax is a syntax error with a hint to `$param`,
+/// not an internal error (#184).
+///
+/// Unit: `parse()`
+/// Precondition: `{name}` as an expression and as a property value; a map
+///               entry without `:`.
+/// Expectation: `UnexpectedToken` expecting `:`; the `{name}` forms carry a
+///              help note naming `$name`.
+#[test]
+fn test_legacy_parameter_syntax() {
+    for query in ["RETURN {param}", "MATCH (n {name: {name}}) RETURN n"] {
+        let err = parse(query).unwrap_err();
+        check!(
+            matches!(err.kind, ErrorKind::UnexpectedToken { .. }),
+            "query: {query}, error: {err}"
+        );
+        check!(
+            err.notes.iter().any(|n| n.message.contains("$name")),
+            "query: {query}"
+        );
+    }
+    let err = parse("RETURN {a 1}").unwrap_err();
+    check!(matches!(err.kind, ErrorKind::UnexpectedToken { .. }));
+}
