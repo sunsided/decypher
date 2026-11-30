@@ -1834,3 +1834,76 @@ fn rt_query_hints() {
         decypher::parse("MATCH (a)-[r]->(b) USING EXPAND INTO ALL FROM a TO b RETURN a").is_err()
     );
 }
+
+/// Cypher 25's `IS [NOT] [LABELED]` label predicate prints as `n:A` or
+/// `NOT n:A`, and a pattern may start with `WHERE` (#183).
+///
+/// Unit: `ToCypher::to_cypher` / `parse`
+/// Precondition: `IS NOT A`, `IS LABELED A`, `IS NOT LABELED A|B`, a label
+///               named `LABELED`, the other `IS NOT` predicates, `(WHERE …)`
+///               and `[WHERE …]`, and a variable named `where`.
+/// Expectation: Label predicates print in colon form, negated with `NOT`;
+///              `IS NOT NULL` and friends keep their meaning; a pattern
+///              `WHERE` prints right after the bracket; `where` stays a name.
+#[test]
+fn rt_is_labeled_and_pattern_where() {
+    for (query, printed) in [
+        (
+            "MATCH (n) WHERE n IS NOT A RETURN n;",
+            "MATCH (n) WHERE NOT n:A RETURN n;",
+        ),
+        (
+            "MATCH (n) WHERE n IS LABELED A RETURN n;",
+            "MATCH (n) WHERE n:A RETURN n;",
+        ),
+        (
+            "MATCH (n) WHERE n IS NOT LABELED A|B RETURN n;",
+            "MATCH (n) WHERE NOT n:A|B RETURN n;",
+        ),
+        (
+            "MATCH (n) WHERE n IS LABELED RETURN n;",
+            "MATCH (n) WHERE n:LABELED RETURN n;",
+        ),
+        (
+            "MATCH (n) WHERE n.x = 1 AND n IS NOT A OR true RETURN n;",
+            "MATCH (n) WHERE n.x = 1 AND NOT n:A OR true RETURN n;",
+        ),
+        (
+            "MATCH (n) WHERE n IS NOT NULL RETURN n;",
+            "MATCH (n) WHERE n IS NOT NULL RETURN n;",
+        ),
+        (
+            "MATCH (n) WHERE n IS NOT TYPED INTEGER RETURN n;",
+            "MATCH (n) WHERE n IS NOT :: INTEGER RETURN n;",
+        ),
+        // `WHERE` right after the bracket is the keyword (Cypher 25).
+        (
+            "MATCH (WHERE true) RETURN 1 AS x;",
+            "MATCH (WHERE true) RETURN 1 AS x;",
+        ),
+        (
+            "MATCH ()-[WHERE true]->() RETURN 1 AS x;",
+            "MATCH ()-[WHERE true]->() RETURN 1 AS x;",
+        ),
+        (
+            "MATCH (n) WHERE (n)-->(WHERE true) RETURN n;",
+            "MATCH (n) WHERE (n)-->(WHERE true) RETURN n;",
+        ),
+        (
+            "MATCH (where) RETURN where;",
+            "MATCH (`where`) RETURN `where`;",
+        ),
+        (
+            "MATCH (where:A WHERE where.x = 1) RETURN where;",
+            "MATCH (`where`:A WHERE `where`.x = 1) RETURN `where`;",
+        ),
+        (
+            "MATCH (a)-[where]->(b) RETURN where;",
+            "MATCH (a)-[`where`]->(b) RETURN `where`;",
+        ),
+    ] {
+        let emitted = decypher::parse(query).unwrap().to_cypher();
+        check!(emitted == printed, "query: {query}");
+        roundtrip(printed);
+    }
+}

@@ -10,6 +10,10 @@ are marked **Breaking** below.
 
 ### Added
 
+- Cypher 25's `n IS [NOT] [LABELED] A` (printed as `n:A` or `NOT n:A`), and
+  node and relationship patterns that start with `WHERE`: `(WHERE n.x > 1)`
+  and `-[WHERE r.w > 0]->`. A variable named `where` still works where
+  nothing but the rest of a pattern follows it (#183).
 - **Breaking:** planner hints after a `MATCH` pattern (Neo4j's `hint`):
   `USING [TEXT | RANGE | POINT | BTREE] INDEX [SEEK] n:A(x, …)`,
   `USING JOIN ON n, …`, `USING SCAN n:A` and `USING EXPAND …`. `Match`
