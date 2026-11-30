@@ -7,6 +7,7 @@
 use assert2::check;
 use decypher::CypherError;
 use decypher::ErrorKind;
+use decypher::ast::ToCypher;
 use decypher::parse;
 
 /// An empty string produces an `EmptyInput` error.
@@ -621,12 +622,11 @@ fn test_incomplete_clauses_are_rejected() {
 ///              error, instead of a different command.
 #[test]
 fn test_schema_commands_that_would_lose_meaning() {
+    // `SHOW TRANSACTIONS` & co. are administration commands, kept as
+    // written (#188), not `SHOW INDEXES`.
     for query in ["SHOW TRANSACTIONS", "SHOW SETTINGS", "SHOW USERS"] {
-        let err = parse(query).unwrap_err();
-        check!(
-            matches!(err.kind, ErrorKind::Unsupported { .. }),
-            "query: {query}, error: {err}"
-        );
+        let printed = parse(query).unwrap().to_cypher();
+        check!(printed == format!("{query};"), "query: {query}");
     }
     let err = parse("CREATE INDEX i FOR (n:A) ON EACH [n.x]").unwrap_err();
     check!(matches!(

@@ -1760,3 +1760,44 @@ fn rt_optional_call() {
         check!(emitted == query, "query: {query}");
     }
 }
+
+/// Round-trip `rt administration commands`: commands without an AST are kept
+/// as written instead of being misread or refused (#188).
+///
+/// Unit: `ToCypher::to_cypher` / `parse`
+/// Precondition: `SHOW` kinds and filters, `TERMINATE`, database, user,
+///               role, privilege and alias commands, next to a query.
+/// Expectation: Each prints as written; the modelled commands keep their
+///              AST; an unparsed tail after a schema command is an error.
+#[test]
+fn rt_administration_commands() {
+    use decypher::ast::QueryBody;
+    use decypher::ast::schema::SchemaCommand;
+    for query in [
+        "SHOW TRANSACTIONS;",
+        "SHOW SETTINGS YIELD name;",
+        "SHOW RANGE INDEXES;",
+        "SHOW UNIQUE CONSTRAINTS;",
+        "TERMINATE TRANSACTIONS 'neo4j-transaction-1';",
+        "CREATE DATABASE foo IF NOT EXISTS;",
+        "DROP DATABASE foo IF EXISTS;",
+        "CREATE USER bob SET PASSWORD 'x';",
+        "GRANT ROLE admin TO bob;",
+        "ALTER DATABASE foo SET ACCESS READ ONLY;",
+        "START DATABASE foo;",
+        "CREATE ALIAS a FOR DATABASE foo;",
+    ] {
+        let parsed = decypher::parse(query).unwrap();
+        check!(
+            matches!(
+                parsed.statements.as_slice(),
+                [QueryBody::SchemaCommand(SchemaCommand::Administration(_))]
+            ),
+            "query: {query}"
+        );
+        check!(parsed.to_cypher() == query, "query: {query}");
+    }
+    roundtrip("SHOW INDEXES;");
+    roundtrip("DROP INDEX idx IF EXISTS;");
+    check!(decypher::parse("DROP INDEX idx garbage").is_err());
+}

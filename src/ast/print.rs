@@ -1691,6 +1691,7 @@ impl ToCypher for SchemaCommand {
             SchemaCommand::DropIndex(di) => di.write_cypher(w),
             SchemaCommand::CreateConstraint(cc) => cc.write_cypher(w),
             SchemaCommand::DropConstraint(dc) => dc.write_cypher(w),
+            SchemaCommand::Administration(a) => write!(w, "{}", a.text),
         }
     }
 }

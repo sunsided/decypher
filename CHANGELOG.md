@@ -10,6 +10,21 @@ are marked **Breaking** below.
 
 ### Added
 
+- **Breaking:** administration commands that decypher has no AST for are
+  kept as written in the new `SchemaCommand::Administration { text, span }`:
+  users, roles, privileges (`GRANT`/`DENY`/`REVOKE`), databases (`CREATE`,
+  `DROP`, `ALTER`, `START`, `STOP`), aliases, servers, `TERMINATE
+  TRANSACTIONS`, and `SHOW` kinds other than the plain `INDEXES`,
+  `CONSTRAINTS`, `FUNCTIONS`, `PROCEDURES` and `DATABASES` (`SHOW
+  TRANSACTIONS`, `SHOW RANGE INDEXES`, …). They print back unchanged. Before,
+  most were syntax errors, `SHOW TRANSACTIONS` & co. were `Unsupported`, and
+  `CREATE DATABASE foo` failed with "empty input" (#188).
+- The statement loop no longer skips the rest of a schema command up to the
+  next `;`: an unparsed tail (`DROP INDEX idx garbage`) is a syntax error
+  (#188).
+
+### Added
+
 - **Breaking:** extended `WHEN` in a simple `CASE` (Neo4j's
   `extendedCaseAlternative`): `CASE x WHEN > 0 THEN …`, `WHEN 1, 2`,
   `WHEN IS [NOT] NULL`, `WHEN STARTS WITH 'a'`, `WHEN :: INTEGER`,
