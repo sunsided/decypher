@@ -172,7 +172,24 @@ fn clause_keyword(c: &Clause) -> &'static str {
 fn ends_in_unit_subquery(reading: &[ast_c::ReadingClause]) -> bool {
     matches!(
         reading.last(),
-        Some(ast_c::ReadingClause::CallSubquery(call)) if call.query.returned_columns().is_empty()
+        Some(ast_c::ReadingClause::CallSubquery(call)) if !returns_rows(&call.query)
+    )
+}
+
+/// Whether a subquery ends in a `RETURN` (`RETURN *` and unaliased items
+/// included): it then returns rows, and is no unit subquery.
+fn returns_rows(query: &ast_c::RegularQuery) -> bool {
+    let body = match &query.single_query.kind {
+        ast_c::SingleQueryKind::SinglePart(sp) => &sp.body,
+        ast_c::SingleQueryKind::MultiPart(mp) => &mp.final_part.body,
+    };
+    matches!(
+        body,
+        ast_c::SinglePartBody::Return(_)
+            | ast_c::SinglePartBody::Updating {
+                return_clause: Some(_),
+                ..
+            }
     )
 }
 

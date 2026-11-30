@@ -1565,5 +1565,11 @@ fn rt_unit_subquery_at_end() {
         let emitted = decypher::parse(query).unwrap().to_cypher();
         check!(emitted == query, "query: {query}");
     }
-    check!(decypher::parse("MATCH (n) CALL { WITH n RETURN n.x AS x }").is_err());
+    for query in [
+        "MATCH (n) CALL { WITH n RETURN n.x AS x }",
+        "MATCH (n) CALL { WITH n RETURN * }",
+        "MATCH (n) CALL { WITH n RETURN n.name }",
+    ] {
+        check!(decypher::parse(query).is_err(), "query: {query}");
+    }
 }
