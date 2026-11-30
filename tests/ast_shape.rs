@@ -1,11 +1,11 @@
 //! Integration tests that verify the structural shape of the parsed AST.
 //!
 //! These tests exercise the typed AST node hierarchy by inspecting fields
-//! such as `statements`, `reading_clauses`, `body`, etc. to confirm that
+//! such as `statements`, `clauses`, `body`, etc. to confirm that
 //! the parser constructs the correct AST variants for various query shapes.
 
 use assert2::check;
-use decypher::ast::query::{QueryBody, RegularQuery, SinglePartBody};
+use decypher::ast::query::{QueryBody, QueryClause, RegularQuery, SinglePartBody};
 use decypher::parse;
 
 /// A `MATCH … RETURN n` query produces a `SinglePartBody::Return` with one
@@ -31,26 +31,23 @@ fn test_match_return_has_return_body() {
     }
 }
 
-/// A `MATCH … CREATE …` query produces a `SinglePartBody::Updating` with one
-/// updating clause and no RETURN.
+/// A `MATCH … CREATE …` query keeps both clauses in order and ends with a
+/// `SinglePartBody::None`, without RETURN.
 ///
 /// Unit: `parse()` / AST `SinglePartBody`
 /// Precondition: `MATCH (a) CREATE (a)-[:KNOWS]->(b);`.
-/// Expectation: `updating.len() == 1` and `return_clause.is_none()`.
+/// Expectation: Two clauses, the second one updating, and no RETURN.
 #[test]
 fn test_match_create_has_updating_body() {
     let query = parse("MATCH (a) CREATE (a)-[:KNOWS]->(b);").unwrap();
     match &query.statements[0] {
         QueryBody::SingleQuery(sq) => match &sq.kind {
             decypher::ast::query::SingleQueryKind::SinglePart(spq) => match &spq.body {
-                SinglePartBody::Updating {
-                    updating,
-                    return_clause,
-                } => {
-                    check!(updating.len() == 1);
-                    check!(return_clause.is_none());
+                SinglePartBody::None => {
+                    check!(spq.clauses.len() == 2);
+                    check!(let QueryClause::Updating(_) = &spq.clauses[1]);
                 }
-                _ => panic!("expected Updating body"),
+                _ => panic!("expected an empty body"),
             },
             _ => panic!("expected SinglePart query"),
         },
@@ -68,14 +65,12 @@ fn test_optional_match_flag() {
     let query = parse("OPTIONAL MATCH (n) RETURN n;").unwrap();
     match &query.statements[0] {
         QueryBody::SingleQuery(sq) => match &sq.kind {
-            decypher::ast::query::SingleQueryKind::SinglePart(spq) => {
-                match &spq.reading_clauses[0] {
-                    decypher::ast::query::ReadingClause::Match(m) => {
-                        check!(m.optional);
-                    }
-                    _ => panic!("expected Match clause"),
+            decypher::ast::query::SingleQueryKind::SinglePart(spq) => match &spq.clauses[0] {
+                QueryClause::Reading(decypher::ast::query::ReadingClause::Match(m)) => {
+                    check!(m.optional);
                 }
-            }
+                _ => panic!("expected Match clause"),
+            },
             _ => panic!("expected SinglePart query"),
         },
         _ => panic!("expected SingleQuery"),
@@ -92,14 +87,12 @@ fn test_unwind_has_expression_and_variable() {
     let query = parse("UNWIND [1, 2, 3] AS x RETURN x;").unwrap();
     match &query.statements[0] {
         QueryBody::SingleQuery(sq) => match &sq.kind {
-            decypher::ast::query::SingleQueryKind::SinglePart(spq) => {
-                match &spq.reading_clauses[0] {
-                    decypher::ast::query::ReadingClause::Unwind(u) => {
-                        check!(u.variable.name.name == "x");
-                    }
-                    _ => panic!("expected Unwind clause"),
+            decypher::ast::query::SingleQueryKind::SinglePart(spq) => match &spq.clauses[0] {
+                QueryClause::Reading(decypher::ast::query::ReadingClause::Unwind(u)) => {
+                    check!(u.variable.name.name == "x");
                 }
-            }
+                _ => panic!("expected Unwind clause"),
+            },
             _ => panic!("expected SinglePart query"),
         },
         _ => panic!("expected SingleQuery"),
@@ -119,8 +112,8 @@ fn test_pattern_has_node() {
         QueryBody::SingleQuery(sq) => {
             match &sq.kind {
                 decypher::ast::query::SingleQueryKind::SinglePart(spq) => {
-                    match &spq.reading_clauses[0] {
-                        decypher::ast::query::ReadingClause::Match(m) => {
+                    match &spq.clauses[0] {
+                        QueryClause::Reading(decypher::ast::query::ReadingClause::Match(m)) => {
                             check!(m.pattern.parts.len() == 1);
                             let part = &m.pattern.parts[0];
                             // The node variable is inside the anonymous pattern part

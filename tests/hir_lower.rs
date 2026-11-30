@@ -1629,6 +1629,46 @@ fn analyze_local_calls() {
     check!(decypher::sema::analyze(&ast).is_ok());
 }
 
+/// Operations follow the source order of reading and updating clauses.
+///
+/// Unit: `analyze()` / clause lowering order
+/// Precondition: Write clauses before later read clauses, in a single part
+///               and in the final part of a multi-part query.
+/// Expectation: The operations come in source order, not reads first.
+#[test]
+fn analyze_keeps_clause_order() {
+    let names = |query: &str| -> Vec<&'static str> {
+        analyze(query)
+            .unwrap()
+            .parts
+            .iter()
+            .flat_map(|part| &part.operations)
+            .map(|op| match op {
+                Operation::Match(_) => "Match",
+                Operation::Create(_) => "Create",
+                Operation::Set(_) => "Set",
+                Operation::CallSubquery(_) => "Call",
+                Operation::Project(_) => "Project",
+                Operation::Return(_) => "Return",
+                _ => "Other",
+            })
+            .collect()
+    };
+    check!(names("CREATE (a:A) MATCH (b) RETURN b") == ["Create", "Match", "Project", "Return"]);
+    check!(
+        names("MATCH (b) SET b.x = 1 MATCH (c) RETURN c")
+            == ["Match", "Set", "Match", "Project", "Return"]
+    );
+    check!(
+        names("MATCH (b) SET b.x = 1 CALL { MATCH (z) RETURN z } RETURN z")
+            == ["Match", "Set", "Call", "Project", "Return"]
+    );
+    check!(
+        names("MATCH (b) WITH b SET b.x = 1 MATCH (c) RETURN c")
+            == ["Match", "Project", "Set", "Match", "Project", "Return"]
+    );
+}
+
 /// `MATCH (n) SET n[$key] = $value RETURN n` lowers to a SetDynamicProperty item.
 ///
 /// Unit: `analyze()`

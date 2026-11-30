@@ -79,43 +79,37 @@ impl SingleQuery {
         };
         match body {
             SinglePartBody::Return(ret) => Some(ret),
-            SinglePartBody::Updating { return_clause, .. } => return_clause.as_ref(),
-            SinglePartBody::Finish { .. } => None,
+            SinglePartBody::Finish(_) | SinglePartBody::None => None,
         }
     }
 }
 
-/// A query part that reads, optionally updates, and then returns or finishes.
+/// A query part that reads and updates, and then returns or finishes.
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize))]
 pub struct SinglePartQuery {
-    /// Zero or more reading clauses (`MATCH`, `UNWIND`, `CALL`, `LOAD CSV`).
-    pub reading_clauses: Vec<ReadingClause>,
-    /// The mandatory terminating body: `RETURN`, updating clauses, or `FINISH`.
+    /// The reading and updating clauses, in source order: Cypher 25 allows
+    /// them in any order.
+    pub clauses: Vec<QueryClause>,
+    /// How the part ends: `RETURN`, `FINISH`, or after its last clause.
     pub body: SinglePartBody,
 }
 
-/// The body that terminates a [`SinglePartQuery`].
+/// How a [`SinglePartQuery`] ends.
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize))]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "one per query part, and most parts end with RETURN"
+)]
 pub enum SinglePartBody {
     /// Ends with a `RETURN` clause.
     Return(Return),
-    /// Has updating clauses, optionally followed by `RETURN`.
-    Updating {
-        /// The ordered list of updating clauses.
-        updating: Vec<UpdatingClause>,
-        /// An optional trailing `RETURN`.
-        return_clause: Option<Return>,
-    },
-    /// Has zero or more updating clauses and ends with a `FINISH` clause
-    /// (GQL extension).
-    Finish {
-        /// The ordered list of updating clauses before `FINISH`.
-        updating: Vec<UpdatingClause>,
-        /// The `FINISH` clause.
-        finish: Finish,
-    },
+    /// Ends with a `FINISH` clause (GQL extension).
+    Finish(Finish),
+    /// Ends after its last clause, without `RETURN` or `FINISH`: an updating
+    /// clause, a unit `CALL { … }`, or the body of `EXISTS { … }`.
+    None,
 }
 
 /// A multi-part query: a sequence of WITH-separated parts plus a final part.
@@ -128,19 +122,26 @@ pub struct MultiPartQuery {
     pub final_part: SinglePartQuery,
 }
 
-/// One intermediate part of a multi-part query.
-///
-/// Consists of reading clauses, optional updating clauses, and the mandatory
-/// `WITH` projection that feeds results to the next part.
+/// One intermediate part of a multi-part query: reading and updating
+/// clauses, then the mandatory `WITH` projection that feeds results to the
+/// next part.
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize))]
 pub struct MultiPartQueryPart {
-    /// Reading clauses at the start of this part.
-    pub reading_clauses: Vec<ReadingClause>,
-    /// Updating clauses (if any) before the `WITH`.
-    pub updating_clauses: Vec<UpdatingClause>,
+    /// The reading and updating clauses before the `WITH`, in source order.
+    pub clauses: Vec<QueryClause>,
     /// The `WITH` clause that ends this part and begins the next scope.
     pub with: With,
+}
+
+/// A reading or updating clause of a query part.
+#[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize))]
+pub enum QueryClause {
+    /// `MATCH`, `UNWIND`, `CALL`, `LOAD CSV`.
+    Reading(ReadingClause),
+    /// `CREATE`, `MERGE`, `SET`, `REMOVE`, `DELETE`, `FOREACH`.
+    Updating(UpdatingClause),
 }
 
 /// A reading clause that introduces or filters graph data without writing.

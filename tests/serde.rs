@@ -9,7 +9,7 @@ fn ast_serialises_to_json_with_spans() {
 
     assert_eq!(value["span"], json!({ "start": 0, "end": 25 }));
     let single = &value["statements"][0]["SingleQuery"]["kind"]["SinglePart"];
-    let pattern = &single["reading_clauses"][0]["Match"]["pattern"]["parts"][0];
+    let pattern = &single["clauses"][0]["Reading"]["Match"]["pattern"]["parts"][0];
     let node = &pattern["anonymous"]["element"]["Path"]["start"];
     assert_eq!(node["variable"]["name"]["name"], "n");
     assert_eq!(node["labels"][0]["Static"]["name"], "Person");

@@ -10,6 +10,19 @@ are marked **Breaking** below.
 
 ### Changed
 
+- **Breaking:** a query part keeps its reading and updating clauses in
+  source order, as Cypher 25 allows them in any order: `CREATE (a) MATCH (b)
+  RETURN b` printed as `MATCH (b) CREATE (a) RETURN b`, and lowered its
+  operations in that order, too. `SinglePartQuery` and `MultiPartQueryPart`
+  now have one `clauses: Vec<QueryClause>` (new enum, `Reading` or
+  `Updating`) instead of `reading_clauses` and `updating_clauses`/the
+  updating clauses of the body; `SinglePartBody` is `Return`, `Finish` or
+  `None` (the part ends after its last clause). The serialised JSON of the
+  wasm/npm package changes the same way. A part without `RETURN` must now
+  end with an updating clause or a unit `CALL { … }`: `CREATE (a) MATCH (b)`
+  is an error, as in Neo4j. `VisitMut` now visits the final part of a
+  multi-part query in place; it used to visit a copy.
+
 - **Breaking:** the built-in function catalog follows the Neo4j 5 and
   Cypher 25 function lists (checked against the Cypher 25 manual):
   - Cypher 25's aggregate names `collect_list`, `percentile_cont`,
@@ -29,6 +42,9 @@ are marked **Breaking** below.
     read as variables (#182).
 
 ### Fixed
+
+- A clause after `RETURN` (`MATCH (n) RETURN n CREATE (m)`) is an
+  `InvalidClauseComposition` error; it used to be moved before the `RETURN`.
 
 - **Breaking:** a local function or procedure name may be defined only once
   per query, as in Neo4j: a second `DEFINE FUNCTION` or `DEFINE PROCEDURE`

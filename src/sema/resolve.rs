@@ -13,7 +13,8 @@ use crate::ast::expr::*;
 use crate::ast::pattern::*;
 use crate::ast::query::*;
 use crate::ast::visit::{
-    Visit, walk_create, walk_expression, walk_match, walk_merge, walk_single_query,
+    Visit, walk_create, walk_expression, walk_match, walk_merge, walk_query_clauses,
+    walk_single_query,
 };
 use crate::error::CypherError;
 use crate::sema::Catalog;
@@ -175,62 +176,12 @@ impl<'ast> Visit<'ast> for NameResolver<'_> {
         match &node.kind {
             SingleQueryKind::MultiPart(mp) => {
                 for part in &mp.parts {
-                    // Visit reading clauses
-                    for rc in &part.reading_clauses {
-                        match rc {
-                            ReadingClause::Match(m) => self.visit_match(m),
-                            ReadingClause::Unwind(u) => self.visit_unwind(u),
-                            ReadingClause::InQueryCall(i) => self.visit_in_query_call(i),
-                            ReadingClause::CallSubquery(c) => self.visit_call_subquery(c),
-                            ReadingClause::LoadCsv(l) => self.visit_load_csv(l),
-                        }
-                    }
-                    // Visit updating clauses
-                    for uc in &part.updating_clauses {
-                        match uc {
-                            UpdatingClause::Create(c) => self.visit_create(c),
-                            UpdatingClause::Merge(m) => self.visit_merge(m),
-                            UpdatingClause::Delete(d) => self.visit_delete(d),
-                            UpdatingClause::Set(s) => self.visit_set(s),
-                            UpdatingClause::Remove(r) => self.visit_remove(r),
-                            UpdatingClause::Foreach(f) => self.visit_foreach(f),
-                        }
-                    }
+                    walk_query_clauses(self, &part.clauses);
                     self.visit_with(&part.with);
                 }
-                // Visit final part (reading clauses + body)
-                for rc in &mp.final_part.reading_clauses {
-                    match rc {
-                        ReadingClause::Match(m) => self.visit_match(m),
-                        ReadingClause::Unwind(u) => self.visit_unwind(u),
-                        ReadingClause::InQueryCall(i) => self.visit_in_query_call(i),
-                        ReadingClause::CallSubquery(c) => self.visit_call_subquery(c),
-                        ReadingClause::LoadCsv(l) => self.visit_load_csv(l),
-                    }
-                }
-                match &mp.final_part.body {
-                    SinglePartBody::Return(r) => self.visit_return(r),
-                    SinglePartBody::Updating {
-                        updating,
-                        return_clause,
-                    } => {
-                        for uc in updating {
-                            match uc {
-                                UpdatingClause::Create(c) => self.visit_create(c),
-                                UpdatingClause::Merge(m) => self.visit_merge(m),
-                                UpdatingClause::Delete(d) => self.visit_delete(d),
-                                UpdatingClause::Set(s) => self.visit_set(s),
-                                UpdatingClause::Remove(r) => self.visit_remove(r),
-                                UpdatingClause::Foreach(f) => self.visit_foreach(f),
-                            }
-                        }
-                        if let Some(ret) = return_clause {
-                            self.visit_return(ret);
-                        }
-                    }
-                    SinglePartBody::Finish { updating, .. } => {
-                        crate::ast::visit::walk_updating_clauses(self, updating);
-                    }
+                walk_query_clauses(self, &mp.final_part.clauses);
+                if let SinglePartBody::Return(r) = &mp.final_part.body {
+                    self.visit_return(r);
                 }
             }
             SingleQueryKind::SinglePart(_) | SingleQueryKind::Block(_) => {

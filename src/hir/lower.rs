@@ -30,8 +30,8 @@ use crate::ast::pattern::{
 use crate::ast::procedure::{InQueryCall, ProcedureInvocation, YieldSpec};
 use crate::ast::query::{
     CallSubquery, DisjointBy, LocalDefinition, LocalFunction, LocalFunctionBody, MultiPartQuery,
-    NextStatement, OnErrorBehavior, Query, QueryBody, ReadingClause, RegularQuery, SinglePartBody,
-    SinglePartQuery, SingleQuery, SingleQueryKind, SubqueryScope, UpdatingClause,
+    NextStatement, OnErrorBehavior, Query, QueryBody, QueryClause, ReadingClause, RegularQuery,
+    SinglePartBody, SinglePartQuery, SingleQuery, SingleQueryKind, SubqueryScope, UpdatingClause,
 };
 use crate::ast::visit::Visit;
 use crate::error::{Diagnostics, Span};
@@ -518,9 +518,7 @@ impl<'cfg> LoweringContext<'cfg> {
         let mark = self.scope_stack.mark();
         let in_scope = self.scope_stack.push_scope(&mut self.arenas);
 
-        for rc in &sp.reading_clauses {
-            self.lower_reading_clause(rc);
-        }
+        self.lower_query_clauses(&sp.clauses);
         let out_scope = self.lower_single_part_body(&sp.body);
 
         let part = QueryPart {
@@ -538,12 +536,7 @@ impl<'cfg> LoweringContext<'cfg> {
         let mut in_scope = self.scope_stack.push_scope(&mut self.arenas);
 
         for part in &mp.parts {
-            for rc in &part.reading_clauses {
-                self.lower_reading_clause(rc);
-            }
-            for uc in &part.updating_clauses {
-                self.lower_updating_clause(uc);
-            }
+            self.lower_query_clauses(&part.clauses);
             // The next part sees only the columns of the WITH.
             let out_scope = self.lower_with(&part.with);
             parts.push(QueryPart {
@@ -554,9 +547,7 @@ impl<'cfg> LoweringContext<'cfg> {
             in_scope = out_scope;
         }
 
-        for rc in &mp.final_part.reading_clauses {
-            self.lower_reading_clause(rc);
-        }
+        self.lower_query_clauses(&mp.final_part.clauses);
         let out_scope = self.lower_single_part_body(&mp.final_part.body);
         parts.push(QueryPart {
             input_scope: in_scope,
@@ -568,27 +559,23 @@ impl<'cfg> LoweringContext<'cfg> {
         parts
     }
 
-    /// Lowers the updating clauses and `RETURN` ending a query, returning the
-    /// scope of its result columns.
+    /// Lowers the reading and updating clauses of a query part, in order.
+    fn lower_query_clauses(&mut self, clauses: &[QueryClause]) {
+        for clause in clauses {
+            match clause {
+                QueryClause::Reading(rc) => self.lower_reading_clause(rc),
+                QueryClause::Updating(uc) => self.lower_updating_clause(uc),
+            }
+        }
+    }
+
+    /// Lowers the `RETURN` ending a query, if any, returning the scope of
+    /// its result columns.
     fn lower_single_part_body(&mut self, body: &SinglePartBody) -> ScopeId {
         let feeds_next = std::mem::take(&mut self.feeds_next);
         let ret = match body {
             SinglePartBody::Return(ret) => Some(ret),
-            SinglePartBody::Updating {
-                updating,
-                return_clause,
-            } => {
-                for uc in updating {
-                    self.lower_updating_clause(uc);
-                }
-                return_clause.as_ref()
-            }
-            SinglePartBody::Finish { updating, .. } => {
-                for uc in updating {
-                    self.lower_updating_clause(uc);
-                }
-                None
-            }
+            SinglePartBody::Finish(_) | SinglePartBody::None => None,
         };
         match ret {
             // `RETURN … NEXT` passes its columns on like a `WITH`.

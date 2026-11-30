@@ -104,23 +104,32 @@ fn duplicate_return(r: &ReturnClause) -> CypherError {
     }
 }
 
-/// `FINISH` ends a query: a clause after it would be dropped from the AST, so
-/// it is reported instead.
-fn finish_is_last(clauses: &[Clause]) -> Result<()> {
-    let Some(at) = clauses.iter().position(|c| matches!(c, Clause::Finish(_))) else {
+/// `RETURN` and `FINISH` end a query: a clause after them would be moved
+/// before them or dropped from the AST, so it is reported instead. A second
+/// `RETURN` is left to [`duplicate_return`].
+fn end_is_last(clauses: &[Clause]) -> Result<()> {
+    let Some(at) = clauses
+        .iter()
+        .position(|c| matches!(c, Clause::Return(_) | Clause::Finish(_)))
+    else {
         return Ok(());
     };
+    let is_return = matches!(clauses[at], Clause::Return(_));
+    let reason = if is_return {
+        "RETURN must be the last clause of a query"
+    } else {
+        "FINISH must be the last clause of a query"
+    };
     match clauses.get(at + 1) {
+        None => Ok(()),
+        Some(Clause::Return(_)) if is_return => Ok(()),
         Some(next) => Err(CypherError {
-            kind: ErrorKind::InvalidClauseComposition {
-                reason: "FINISH must be the last clause of a query",
-            },
+            kind: ErrorKind::InvalidClauseComposition { reason },
             span: span_of(next.syntax()),
             source_label: None,
             notes: Vec::new(),
             source: None,
         }),
-        None => Ok(()),
     }
 }
 
@@ -164,46 +173,16 @@ fn clause_keyword(c: &Clause) -> &'static str {
     }
 }
 
-/// Builds the body of a single-part query (or the final part of a
-/// multi-part query) from its updating clauses and optional `RETURN`.
-/// Returns `None` when there is neither.
-/// Whether a query part may end with its reading clauses: its last one is a
-/// unit subquery, a `CALL { … }` that returns nothing (Neo4j's "a query
-/// cannot conclude with CALL" check allows exactly that).
-fn ends_in_unit_subquery(reading: &[ast_c::ReadingClause]) -> bool {
-    matches!(
-        reading.last(),
-        Some(ast_c::ReadingClause::CallSubquery(call)) if call.query.final_return().is_none()
-    )
-}
-
-/// The body of a query part, or `None` if it needs a `RETURN`: a part that
-/// ends in a unit subquery has an empty `Updating` body.
-fn single_part_body_after(
-    reading: &[ast_c::ReadingClause],
-    updating: Vec<ast_c::UpdatingClause>,
-    ret: Option<ast_c::Return>,
-) -> Option<ast_c::SinglePartBody> {
-    if updating.is_empty() && ret.is_none() && ends_in_unit_subquery(reading) {
-        return Some(ast_c::SinglePartBody::Updating {
-            updating,
-            return_clause: None,
-        });
-    }
-    single_part_body(updating, ret)
-}
-
-fn single_part_body(
-    updating: Vec<ast_c::UpdatingClause>,
-    ret: Option<ast_c::Return>,
-) -> Option<ast_c::SinglePartBody> {
-    if !updating.is_empty() {
-        Some(ast_c::SinglePartBody::Updating {
-            updating,
-            return_clause: ret,
-        })
-    } else {
-        ret.map(ast_c::SinglePartBody::Return)
+/// Whether a query part may end without `RETURN`: its last clause updates,
+/// or is a unit subquery, a `CALL { … }` that returns nothing (Neo4j's "a
+/// query cannot conclude with CALL" check allows exactly that).
+fn may_end_without_return(clauses: &[ast_c::QueryClause]) -> bool {
+    match clauses.last() {
+        Some(ast_c::QueryClause::Updating(_)) => true,
+        Some(ast_c::QueryClause::Reading(ast_c::ReadingClause::CallSubquery(call))) => {
+            call.query.final_return().is_none()
+        }
+        _ => false,
     }
 }
 
@@ -579,162 +558,86 @@ fn with_use_clause(
 }
 
 fn build_single_query_parts(clauses: Vec<Clause>) -> Result<ast_c::SingleQuery> {
-    finish_is_last(&clauses)?;
+    build_query_parts(clauses, false)
+}
+
+/// Builds a single query from its clauses, splitting it into parts at each
+/// `WITH` and keeping the reading and updating clauses of a part in source
+/// order. A part that is not `lenient` must end with `RETURN`, `FINISH` or
+/// a clause that may end a query (see [`may_end_without_return`]).
+fn build_query_parts(clauses: Vec<Clause>, lenient: bool) -> Result<ast_c::SingleQuery> {
+    end_is_last(&clauses)?;
     let missing = missing_return(clauses.last());
-    let with_indices: Vec<_> = clauses
-        .iter()
-        .enumerate()
-        .filter(|(_, c)| matches!(c, Clause::With(_)))
-        .map(|(i, _)| i)
-        .collect();
+    let last = clauses.len().saturating_sub(1);
+    let mut parts = Vec::new();
+    let mut current = Vec::new();
+    let mut body = None;
 
-    let total = clauses.len();
-    let is_multipart_with = |idx: usize| -> bool { idx < total - 1 };
-
-    if with_indices.is_empty() {
-        let mut reading = Vec::new();
-        let mut updating = Vec::new();
-        let mut ret = None;
-
-        for c in clauses {
-            match c {
-                Clause::Match(m) => reading.push(ast_c::ReadingClause::Match(build_match(m)?)),
-                Clause::Unwind(u) => reading.push(ast_c::ReadingClause::Unwind(build_unwind(u)?)),
-                Clause::InQueryCall(ic) => {
-                    reading.push(ast_c::ReadingClause::InQueryCall(build_in_query_call(ic)?))
-                }
-                Clause::CallSubquery(cs) => reading.push(ast_c::ReadingClause::CallSubquery(
-                    Box::new(build_call_subquery(cs)?),
-                )),
-                Clause::LoadCsv(lc) => {
-                    reading.push(ast_c::ReadingClause::LoadCsv(build_load_csv(lc)?))
-                }
-                Clause::Create(c) => updating.push(ast_c::UpdatingClause::Create(build_create(c)?)),
-                Clause::Merge(m) => updating.push(ast_c::UpdatingClause::Merge(build_merge(m)?)),
-                Clause::Set(s) => updating.push(ast_c::UpdatingClause::Set(build_set(s)?)),
-                Clause::Remove(r) => updating.push(ast_c::UpdatingClause::Remove(build_remove(r)?)),
-                Clause::Delete(d) => updating.push(ast_c::UpdatingClause::Delete(build_delete(d)?)),
-                Clause::Foreach(f) => {
-                    updating.push(ast_c::UpdatingClause::Foreach(build_foreach(f)?))
-                }
-                Clause::Return(r) => {
-                    if ret.is_some() {
-                        return Err(duplicate_return(&r));
-                    }
-                    ret = Some(build_return(r)?);
-                }
-                Clause::Finish(f) => {
-                    return Ok(ast_c::SingleQuery {
-                        use_clause: None,
-                        kind: ast_c::SingleQueryKind::SinglePart(ast_c::SinglePartQuery {
-                            reading_clauses: reading,
-                            body: ast_c::SinglePartBody::Finish {
-                                updating,
-                                finish: build_finish(f)?,
-                            },
-                        }),
-                    });
-                }
-                Clause::With(_) => {}
-                Clause::Where(_) => {}
-                Clause::StandaloneCall(c) => reading.push(ast_c::ReadingClause::InQueryCall(
-                    build_in_query_call_from_standalone(c)?,
-                )),
-                Clause::Show(_) | Clause::Use(_) => {}
-            }
+    for (i, c) in clauses.into_iter().enumerate() {
+        if let Some(clause) = build_query_clause(&c)? {
+            current.push(clause);
+            continue;
         }
-
-        let body = single_part_body_after(&reading, updating, ret).ok_or(missing)?;
-
-        Ok(ast_c::SingleQuery {
-            use_clause: None,
-            kind: ast_c::SingleQueryKind::SinglePart(ast_c::SinglePartQuery {
-                reading_clauses: reading,
-                body,
+        match c {
+            Clause::With(w) if i < last => parts.push(ast_c::MultiPartQueryPart {
+                clauses: std::mem::take(&mut current),
+                with: build_with(w)?,
             }),
-        })
-    } else {
-        let mut parts = Vec::new();
-        let mut final_part = None;
-        let mut reading = Vec::new();
-        let mut updating = Vec::new();
-
-        for (i, c) in clauses.into_iter().enumerate() {
-            match c {
-                Clause::With(w) if is_multipart_with(i) => {
-                    let wc = build_with(w)?;
-                    parts.push(ast_c::MultiPartQueryPart {
-                        reading_clauses: std::mem::take(&mut reading),
-                        updating_clauses: std::mem::take(&mut updating),
-                        with: wc,
-                    });
+            // A query cannot end with `WITH`; this used to rebuild it as a
+            // `RETURN`, which changed what the query means.
+            Clause::With(_) => return Err(missing),
+            Clause::Return(r) => {
+                if body.is_some() {
+                    return Err(duplicate_return(&r));
                 }
-                Clause::Match(m) => reading.push(ast_c::ReadingClause::Match(build_match(m)?)),
-                Clause::Unwind(u) => reading.push(ast_c::ReadingClause::Unwind(build_unwind(u)?)),
-                Clause::InQueryCall(ic) => {
-                    reading.push(ast_c::ReadingClause::InQueryCall(build_in_query_call(ic)?))
-                }
-                Clause::CallSubquery(cs) => reading.push(ast_c::ReadingClause::CallSubquery(
-                    Box::new(build_call_subquery(cs)?),
-                )),
-                Clause::LoadCsv(lc) => {
-                    reading.push(ast_c::ReadingClause::LoadCsv(build_load_csv(lc)?))
-                }
-                Clause::Create(c) => updating.push(ast_c::UpdatingClause::Create(build_create(c)?)),
-                Clause::Merge(m) => updating.push(ast_c::UpdatingClause::Merge(build_merge(m)?)),
-                Clause::Set(s) => updating.push(ast_c::UpdatingClause::Set(build_set(s)?)),
-                Clause::Remove(r) => updating.push(ast_c::UpdatingClause::Remove(build_remove(r)?)),
-                Clause::Delete(d) => updating.push(ast_c::UpdatingClause::Delete(build_delete(d)?)),
-                Clause::Foreach(f) => {
-                    updating.push(ast_c::UpdatingClause::Foreach(build_foreach(f)?))
-                }
-                Clause::Return(r) => {
-                    if final_part.is_some() {
-                        return Err(duplicate_return(&r));
-                    }
-                    let ret = build_return(r)?;
-                    final_part = Some(ast_c::SinglePartQuery {
-                        reading_clauses: std::mem::take(&mut reading),
-                        body: single_part_body(std::mem::take(&mut updating), Some(ret))
-                            .ok_or_else(|| missing.clone())?,
-                    });
-                }
-                Clause::Finish(f) => {
-                    final_part = Some(ast_c::SinglePartQuery {
-                        reading_clauses: std::mem::take(&mut reading),
-                        body: ast_c::SinglePartBody::Finish {
-                            updating: std::mem::take(&mut updating),
-                            finish: build_finish(f)?,
-                        },
-                    });
-                }
-                // A query cannot end with `WITH`; this used to rebuild it as a
-                // `RETURN`, which changed what the query means.
-                Clause::With(_) => return Err(missing.clone()),
-                Clause::Where(_) => {}
-                Clause::StandaloneCall(c) => reading.push(ast_c::ReadingClause::InQueryCall(
-                    build_in_query_call_from_standalone(c)?,
-                )),
-                Clause::Show(_) | Clause::Use(_) => {}
+                body = Some(ast_c::SinglePartBody::Return(build_return(r)?));
             }
+            Clause::Finish(f) => body = Some(ast_c::SinglePartBody::Finish(build_finish(f)?)),
+            _ => {}
         }
-
-        // A final part made only of updating clauses (e.g. `WITH … FOREACH …`)
-        // has no RETURN to close it.
-        if final_part.is_none() && (!updating.is_empty() || ends_in_unit_subquery(&reading)) {
-            final_part = Some(ast_c::SinglePartQuery {
-                body: single_part_body_after(&reading, std::mem::take(&mut updating), None)
-                    .ok_or_else(|| missing.clone())?,
-                reading_clauses: std::mem::take(&mut reading),
-            });
-        }
-        let final_part = final_part.ok_or(missing)?;
-
-        Ok(ast_c::SingleQuery {
-            use_clause: None,
-            kind: ast_c::SingleQueryKind::MultiPart(ast_c::MultiPartQuery { parts, final_part }),
-        })
     }
+
+    let body = match body {
+        Some(body) => body,
+        None if lenient || may_end_without_return(&current) => ast_c::SinglePartBody::None,
+        None => return Err(missing),
+    };
+    let final_part = ast_c::SinglePartQuery {
+        clauses: current,
+        body,
+    };
+    let kind = if parts.is_empty() {
+        ast_c::SingleQueryKind::SinglePart(final_part)
+    } else {
+        ast_c::SingleQueryKind::MultiPart(ast_c::MultiPartQuery { parts, final_part })
+    };
+    Ok(ast_c::SingleQuery {
+        use_clause: None,
+        kind,
+    })
+}
+
+/// Builds a reading or updating clause; `None` for any other clause.
+fn build_query_clause(c: &Clause) -> Result<Option<ast_c::QueryClause>> {
+    use ast_c::QueryClause::{Reading, Updating};
+    use ast_c::{ReadingClause as R, UpdatingClause as U};
+    Ok(Some(match c.clone() {
+        Clause::Match(m) => Reading(R::Match(build_match(m)?)),
+        Clause::Unwind(u) => Reading(R::Unwind(build_unwind(u)?)),
+        Clause::InQueryCall(ic) => Reading(R::InQueryCall(build_in_query_call(ic)?)),
+        Clause::StandaloneCall(sc) => {
+            Reading(R::InQueryCall(build_in_query_call_from_standalone(sc)?))
+        }
+        Clause::CallSubquery(cs) => Reading(R::CallSubquery(Box::new(build_call_subquery(cs)?))),
+        Clause::LoadCsv(lc) => Reading(R::LoadCsv(build_load_csv(lc)?)),
+        Clause::Create(c) => Updating(U::Create(build_create(c)?)),
+        Clause::Merge(m) => Updating(U::Merge(build_merge(m)?)),
+        Clause::Set(s) => Updating(U::Set(build_set(s)?)),
+        Clause::Remove(r) => Updating(U::Remove(build_remove(r)?)),
+        Clause::Delete(d) => Updating(U::Delete(build_delete(d)?)),
+        Clause::Foreach(f) => Updating(U::Foreach(build_foreach(f)?)),
+        _ => return Ok(None),
+    }))
 }
 
 // ── Clauses ──────────────────────────────────────────────────────────
@@ -3169,177 +3072,15 @@ fn build_collect_subquery(cs: CollectSubquery) -> Result<ast_c::Expression> {
     )))
 }
 
-/// Builds the body of a subquery-expression part. Unlike top-level queries
-/// and `CALL { … }`, `EXISTS { … }` and `COUNT { … }` bodies may end without
-/// `RETURN` (`EXISTS { MATCH (n)-->(m) }`), so a part with neither `RETURN`
-/// nor updating clauses is an empty `Updating` body rather than an error.
-fn subquery_body(
-    updating: Vec<ast_c::UpdatingClause>,
-    ret: Option<ast_c::Return>,
-) -> ast_c::SinglePartBody {
-    if updating.is_empty()
-        && let Some(ret) = ret
-    {
-        ast_c::SinglePartBody::Return(ret)
-    } else {
-        ast_c::SinglePartBody::Updating {
-            updating,
-            return_clause: ret,
-        }
-    }
-}
-
 fn build_subquery_single_query_from_clauses(clauses: Vec<Clause>) -> Result<ast_c::SingleQuery> {
     with_use_clause(clauses, build_subquery_single_query_parts)
 }
 
+/// Builds the body of a subquery-expression part. Unlike top-level queries
+/// and `CALL { … }`, `EXISTS { … }` and `COUNT { … }` bodies may end without
+/// `RETURN` (`EXISTS { MATCH (n)-->(m) }`).
 fn build_subquery_single_query_parts(clauses: Vec<Clause>) -> Result<ast_c::SingleQuery> {
-    finish_is_last(&clauses)?;
-    let missing = missing_return(clauses.last());
-    let with_indices: Vec<_> = clauses
-        .iter()
-        .enumerate()
-        .filter(|(_, c)| matches!(c, Clause::With(_)))
-        .map(|(i, _)| i)
-        .collect();
-
-    let total = clauses.len();
-    let is_multipart_with = |idx: usize| -> bool { idx < total - 1 };
-
-    if with_indices.is_empty() {
-        let mut reading = Vec::new();
-        let mut updating = Vec::new();
-        let mut ret = None;
-
-        for c in clauses {
-            match c {
-                Clause::Match(m) => reading.push(ast_c::ReadingClause::Match(build_match(m)?)),
-                Clause::Unwind(u) => reading.push(ast_c::ReadingClause::Unwind(build_unwind(u)?)),
-                Clause::InQueryCall(ic) => {
-                    reading.push(ast_c::ReadingClause::InQueryCall(build_in_query_call(ic)?))
-                }
-                Clause::CallSubquery(cs) => reading.push(ast_c::ReadingClause::CallSubquery(
-                    Box::new(build_call_subquery(cs)?),
-                )),
-                Clause::LoadCsv(lc) => {
-                    reading.push(ast_c::ReadingClause::LoadCsv(build_load_csv(lc)?))
-                }
-                Clause::Create(c) => updating.push(ast_c::UpdatingClause::Create(build_create(c)?)),
-                Clause::Merge(m) => updating.push(ast_c::UpdatingClause::Merge(build_merge(m)?)),
-                Clause::Set(s) => updating.push(ast_c::UpdatingClause::Set(build_set(s)?)),
-                Clause::Remove(r) => updating.push(ast_c::UpdatingClause::Remove(build_remove(r)?)),
-                Clause::Delete(d) => updating.push(ast_c::UpdatingClause::Delete(build_delete(d)?)),
-                Clause::Foreach(f) => {
-                    updating.push(ast_c::UpdatingClause::Foreach(build_foreach(f)?))
-                }
-                Clause::Return(r) => {
-                    if ret.is_some() {
-                        return Err(duplicate_return(&r));
-                    }
-                    ret = Some(build_return(r)?);
-                }
-                Clause::Finish(f) => {
-                    return Ok(ast_c::SingleQuery {
-                        use_clause: None,
-                        kind: ast_c::SingleQueryKind::SinglePart(ast_c::SinglePartQuery {
-                            reading_clauses: reading,
-                            body: ast_c::SinglePartBody::Finish {
-                                updating,
-                                finish: build_finish(f)?,
-                            },
-                        }),
-                    });
-                }
-                Clause::StandaloneCall(c) => reading.push(ast_c::ReadingClause::InQueryCall(
-                    build_in_query_call_from_standalone(c)?,
-                )),
-                Clause::With(_) | Clause::Where(_) | Clause::Show(_) | Clause::Use(_) => {}
-            }
-        }
-
-        let body = subquery_body(updating, ret);
-
-        Ok(ast_c::SingleQuery {
-            use_clause: None,
-            kind: ast_c::SingleQueryKind::SinglePart(ast_c::SinglePartQuery {
-                reading_clauses: reading,
-                body,
-            }),
-        })
-    } else {
-        let mut parts = Vec::new();
-        let mut final_part = None;
-        let mut reading = Vec::new();
-        let mut updating = Vec::new();
-
-        for (i, c) in clauses.into_iter().enumerate() {
-            match c {
-                Clause::With(w) if is_multipart_with(i) => {
-                    let wc = build_with(w)?;
-                    parts.push(ast_c::MultiPartQueryPart {
-                        reading_clauses: std::mem::take(&mut reading),
-                        updating_clauses: std::mem::take(&mut updating),
-                        with: wc,
-                    });
-                }
-                Clause::Match(m) => reading.push(ast_c::ReadingClause::Match(build_match(m)?)),
-                Clause::Unwind(u) => reading.push(ast_c::ReadingClause::Unwind(build_unwind(u)?)),
-                Clause::InQueryCall(ic) => {
-                    reading.push(ast_c::ReadingClause::InQueryCall(build_in_query_call(ic)?))
-                }
-                Clause::CallSubquery(cs) => reading.push(ast_c::ReadingClause::CallSubquery(
-                    Box::new(build_call_subquery(cs)?),
-                )),
-                Clause::LoadCsv(lc) => {
-                    reading.push(ast_c::ReadingClause::LoadCsv(build_load_csv(lc)?))
-                }
-                Clause::Create(c) => updating.push(ast_c::UpdatingClause::Create(build_create(c)?)),
-                Clause::Merge(m) => updating.push(ast_c::UpdatingClause::Merge(build_merge(m)?)),
-                Clause::Set(s) => updating.push(ast_c::UpdatingClause::Set(build_set(s)?)),
-                Clause::Remove(r) => updating.push(ast_c::UpdatingClause::Remove(build_remove(r)?)),
-                Clause::Delete(d) => updating.push(ast_c::UpdatingClause::Delete(build_delete(d)?)),
-                Clause::Foreach(f) => {
-                    updating.push(ast_c::UpdatingClause::Foreach(build_foreach(f)?))
-                }
-                Clause::Return(r) => {
-                    if final_part.is_some() {
-                        return Err(duplicate_return(&r));
-                    }
-                    let ret = build_return(r)?;
-                    final_part = Some(ast_c::SinglePartQuery {
-                        reading_clauses: std::mem::take(&mut reading),
-                        body: subquery_body(std::mem::take(&mut updating), Some(ret)),
-                    });
-                }
-                Clause::Finish(f) => {
-                    final_part = Some(ast_c::SinglePartQuery {
-                        reading_clauses: std::mem::take(&mut reading),
-                        body: ast_c::SinglePartBody::Finish {
-                            updating: std::mem::take(&mut updating),
-                            finish: build_finish(f)?,
-                        },
-                    });
-                }
-                // A subquery cannot end with `WITH` either; rebuilding it as a
-                // `RETURN` dropped its `WHERE`.
-                Clause::With(_) => return Err(missing.clone()),
-                Clause::StandaloneCall(c) => reading.push(ast_c::ReadingClause::InQueryCall(
-                    build_in_query_call_from_standalone(c)?,
-                )),
-                Clause::Where(_) | Clause::Show(_) | Clause::Use(_) => {}
-            }
-        }
-
-        let final_part = final_part.unwrap_or_else(|| ast_c::SinglePartQuery {
-            reading_clauses: std::mem::take(&mut reading),
-            body: subquery_body(updating, None),
-        });
-
-        Ok(ast_c::SingleQuery {
-            use_clause: None,
-            kind: ast_c::SingleQueryKind::MultiPart(ast_c::MultiPartQuery { parts, final_part }),
-        })
-    }
+    build_query_parts(clauses, true)
 }
 
 fn build_map_projection(mp: MapProjection) -> Result<ast_c::Expression> {
