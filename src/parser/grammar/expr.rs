@@ -104,7 +104,7 @@ fn parse_expr_postfix(p: &mut Parser, min_bp: Prec) {
             p.skip_trivia();
             expr_bp(p, Prec::ADD_SUB);
             p.builder.finish_node();
-        } else if p.at(SyntaxKind::COLON) && p.peek_next_non_trivia() == Some(SyntaxKind::COLON) {
+        } else if at_double_colon(p) {
             // `x :: INTEGER`, the bare form of `x IS :: INTEGER`.
             if Prec::PREDICATE < min_bp {
                 break;
@@ -1990,12 +1990,34 @@ fn at_extended_when(p: &Parser) -> bool {
         | SyntaxKind::KW_ENDS
         | SyntaxKind::KW_CONTAINS => true,
         SyntaxKind::KW_IN => !matches!(
-            p.peek_next_non_trivia(),
+            next_significant_kind(p),
             Some(SyntaxKind::KW_THEN | SyntaxKind::COMMA)
         ),
-        SyntaxKind::COLON => p.peek_next_non_trivia() == Some(SyntaxKind::COLON),
+        SyntaxKind::COLON => at_double_colon(p),
         _ => false,
     }
+}
+
+/// The kind of the next token that is neither whitespace nor a comment.
+fn next_significant_kind(p: &Parser) -> Option<SyntaxKind> {
+    let mut lx = p.lexer.clone();
+    loop {
+        match lx.advance() {
+            Some(tok) if matches!(tok.kind, SyntaxKind::WHITESPACE | SyntaxKind::COMMENT) => {}
+            Some(tok) => return Some(tok.kind),
+            None => return None,
+        }
+    }
+}
+
+/// Whether the current `:` and the next token form `::`. Neo4j lexes `::` as
+/// one token, so nothing may stand between the colons.
+fn at_double_colon(p: &Parser) -> bool {
+    p.at(SyntaxKind::COLON)
+        && p.lexer
+            .clone()
+            .advance()
+            .is_some_and(|tok| tok.kind == SyntaxKind::COLON)
 }
 
 fn parse_case_expr(p: &mut Parser) {

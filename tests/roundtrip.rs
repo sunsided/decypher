@@ -1596,6 +1596,15 @@ fn rt_extended_case() {
             "RETURN CASE CASE 1 WHEN > 0 THEN 2 END WHEN > 1 THEN 'y' END AS x;",
         ),
         ("RETURN 1 :: INTEGER AS x;", "RETURN 1 IS :: INTEGER AS x;"),
+        // Comments are trivia in the lookahead, but `::` is one token.
+        (
+            "RETURN CASE 1 WHEN /* c */ :: INTEGER THEN 1 END AS x;",
+            "RETURN CASE 1 WHEN IS :: INTEGER THEN 1 END AS x;",
+        ),
+        (
+            "WITH 1 AS `in` RETURN CASE 1 WHEN in /* c */ THEN 1 END AS x;",
+            "WITH 1 AS `in` RETURN CASE 1 WHEN `in` THEN 1 END AS x;",
+        ),
     ] {
         let emitted = decypher::parse(query).unwrap().to_cypher();
         check!(emitted == printed, "query: {query}");
