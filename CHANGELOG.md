@@ -97,6 +97,14 @@ are marked **Breaking** below.
 - The removed parameter syntax `{name}` is a syntax error (expected `:`)
   with a hint to write `$name`; it was an internal error, "missing value".
   A map entry without `:` is the same syntax error (#184).
+- **Breaking:** a local function or procedure name may be defined only once
+  per query, as in Neo4j: a second `DEFINE FUNCTION` or `DEFINE PROCEDURE`
+  of the same name is a `DuplicateLocalDefinition` error, also in a nested
+  or sibling query body, and also when one is a function and the other a
+  procedure. A local definition may still shadow a built-in. Local names
+  are case-sensitive, so a call `F()` no longer resolves to a local `f`.
+  New variants: `ErrorKind::DuplicateLocalDefinition` and
+  `hir::HirDiagnostic::DuplicateLocalDefinition` (#224).
 
 ### Added
 

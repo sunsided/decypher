@@ -104,10 +104,12 @@ const PATH: Ty = Ty::of(ValueTypes::PATH);
 /// The types of the visible variables; a missing one is not known.
 type Vars = HashMap<String, Ty>;
 
-/// Whether `name` is one of the local definition names in `locals`,
-/// ignoring case as the catalog does.
+/// Whether `name` is one of the local definition names in `locals`.
+///
+/// Unlike built-in names, local names match exactly, as in Neo4j
+/// (`CallableName::fullNameEqual`).
 fn is_local(locals: &[String], name: &str) -> bool {
-    locals.iter().any(|local| local.eq_ignore_ascii_case(name))
+    locals.iter().any(|local| local == name)
 }
 
 /// The type errors in `query`, checking calls against `catalog`.
@@ -118,6 +120,7 @@ pub(super) fn type_errors(query: &Query, catalog: &Catalog) -> Vec<StructuralErr
         next_start: Vars::new(),
         local_functions: Vec::new(),
         local_procedures: Vec::new(),
+        defined: Vec::new(),
         errors: Vec::new(),
     };
     checker.visit_query(query);
@@ -137,6 +140,10 @@ struct TypeChecker<'a> {
     /// The qualified names of the local procedures (`DEFINE PROCEDURE`) in
     /// scope, which the catalog does not check.
     local_procedures: Vec<String>,
+    /// Every local definition of the statement so far, as name and span,
+    /// whatever its scope: Neo4j allows each name once per query, for
+    /// functions and procedures alike.
+    defined: Vec<(String, Span)>,
     errors: Vec<StructuralError>,
 }
 
@@ -595,6 +602,7 @@ impl<'ast> Visit<'ast> for TypeChecker<'_> {
         for stmt in &node.statements {
             self.vars.clear();
             self.next_start.clear();
+            self.defined.clear();
             match stmt {
                 QueryBody::SingleQuery(sq) => self.visit_single_query(sq),
                 QueryBody::Composite(ns) => self.visit_next_statement(ns),
@@ -637,6 +645,15 @@ impl<'ast> Visit<'ast> for TypeChecker<'_> {
             .map(|part| part.name.as_str())
             .collect::<Vec<_>>()
             .join(".");
+        if let Some((_, first_span)) = self.defined.iter().find(|(defined, _)| *defined == name) {
+            self.errors.push(StructuralError::DuplicateLocalDefinition {
+                name: name.clone(),
+                first_span: *first_span,
+                span: node.span(),
+            });
+        } else {
+            self.defined.push((name.clone(), node.span()));
+        }
         match node {
             LocalDefinition::Function(_) => self.local_functions.push(name),
             LocalDefinition::Procedure(_) => self.local_procedures.push(name),

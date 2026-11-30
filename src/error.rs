@@ -386,6 +386,14 @@ pub enum ErrorKind {
         bound_as: VariableKind,
         used_as: VariableKind,
     },
+    /// A local function or procedure (`DEFINE FUNCTION`, `DEFINE PROCEDURE`)
+    /// whose name another definition in the query already has (semantic).
+    DuplicateLocalDefinition {
+        /// The dot-joined name.
+        name: String,
+        /// Where the first definition of the name is.
+        first_span: Span,
+    },
     /// Invalid reference in ORDER BY / WHERE after WITH (semantic).
     InvalidReference { name: String, reason: &'static str },
 }
@@ -509,6 +517,10 @@ impl fmt::Display for ErrorKind {
             } => write!(
                 f,
                 "variable `{name}` is {bound_as} and cannot be used as {used_as}"
+            ),
+            ErrorKind::DuplicateLocalDefinition { name, first_span } => write!(
+                f,
+                "local function or procedure `{name}` is already defined (first defined at {first_span:?})"
             ),
             ErrorKind::InvalidDeleteTarget => {
                 write!(f, "DELETE expects nodes, relationships or paths")

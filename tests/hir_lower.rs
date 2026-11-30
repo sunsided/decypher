@@ -1331,6 +1331,99 @@ fn analyze_local_definitions() {
     }
 }
 
+/// A local definition name may be defined once per query, whatever its
+/// scope and kind, as in Neo4j (GQL 42I77); a built-in may be shadowed (#224).
+///
+/// Unit: `sema::analyze()`, `hir::lower::lower()`
+/// Precondition: Two functions or two procedures of one name; a function
+///               and a procedure of one name; one name in an outer query and
+///               a `CALL { … }` body, in two sibling `CALL { … }` bodies, and
+///               in a function body; names differing in case; a definition
+///               named like the built-in `abs`.
+/// Expectation: Each duplicate reports `DuplicateLocalDefinition` naming it,
+///              at the second definition, in analysis and in the HIR
+///              diagnostics; distinct names and the built-in name do not.
+#[test]
+fn analyze_duplicate_local_definitions() {
+    use decypher::ErrorKind;
+
+    let duplicate = |query: &str| {
+        let ast = decypher::parse(query).unwrap();
+        let sema = decypher::sema::analyze(&ast)
+            .err()
+            .map(|d| d.errors)
+            .unwrap_or_default();
+        let hir = decypher::hir::lower::lower(&ast, &LowerConfig::default())
+            .err()
+            .map(|d| d.errors)
+            .unwrap_or_default();
+        let find = |errors: &[decypher::CypherError]| {
+            errors.iter().find_map(|e| match &e.kind {
+                ErrorKind::DuplicateLocalDefinition { name, first_span } => {
+                    Some((name.clone(), *first_span, e.span))
+                }
+                _ => None,
+            })
+        };
+        let found = find(&sema);
+        check!(found == find(&hir), "query: {query}");
+        found
+    };
+
+    for (query, name) in [
+        (
+            "DEFINE FUNCTION f() = 1 DEFINE FUNCTION f() = 2 RETURN f() AS x",
+            "f",
+        ),
+        (
+            "DEFINE PROCEDURE p() { RETURN 1 AS a } \
+             DEFINE PROCEDURE p() { RETURN 2 AS a } CALL p() YIELD a RETURN a",
+            "p",
+        ),
+        (
+            "DEFINE PROCEDURE f() { RETURN 1 AS a } DEFINE FUNCTION f() = 2 RETURN f() AS x",
+            "f",
+        ),
+        (
+            "DEFINE FUNCTION my.f() = 1 DEFINE FUNCTION my.f(x) = x RETURN my.f() AS x",
+            "my.f",
+        ),
+        (
+            "DEFINE FUNCTION f() = 1 CALL { DEFINE FUNCTION f() = 2 RETURN f() AS y } RETURN y",
+            "f",
+        ),
+        (
+            "CALL { DEFINE FUNCTION f() = 1 RETURN f() AS x } \
+             CALL { DEFINE FUNCTION f() = 2 RETURN f() AS y } RETURN x, y",
+            "f",
+        ),
+        (
+            "DEFINE FUNCTION f() { DEFINE FUNCTION f() = 1 RETURN f() AS r } RETURN f() AS x",
+            "f",
+        ),
+    ] {
+        let Some((found, first_span, span)) = duplicate(query) else {
+            panic!("query: {query}: no DuplicateLocalDefinition");
+        };
+        check!(found == name, "query: {query}");
+        // The second definition is reported, pointing back at the first.
+        check!(first_span.start < span.start, "query: {query}");
+        check!(query[span.start..].starts_with("DEFINE"), "query: {query}");
+    }
+
+    for query in [
+        "DEFINE FUNCTION f() = 1 DEFINE FUNCTION g() = 2 RETURN f() + g() AS x",
+        // Local names are case-sensitive.
+        "DEFINE FUNCTION f() = 1 DEFINE FUNCTION F() = 2 RETURN f() + F() AS x",
+        // A local definition may shadow a built-in.
+        "DEFINE FUNCTION abs(x) = x RETURN abs(-1) AS x",
+        // Separate statements are separate queries.
+        "DEFINE FUNCTION f() = 1 RETURN f() AS x; DEFINE FUNCTION f() = 2 RETURN f() AS x",
+    ] {
+        check!(duplicate(query).is_none(), "query: {query}");
+    }
+}
+
 /// `MATCH (n) SET n[$key] = $value RETURN n` lowers to a SetDynamicProperty item.
 ///
 /// Unit: `analyze()`

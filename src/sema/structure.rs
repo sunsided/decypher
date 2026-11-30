@@ -90,6 +90,12 @@ pub(crate) enum StructuralError {
         used_as: VariableKind,
         span: Span,
     },
+    /// A local definition whose name an earlier one in the query has.
+    DuplicateLocalDefinition {
+        name: String,
+        first_span: Span,
+        span: Span,
+    },
 }
 
 impl StructuralError {
@@ -148,6 +154,12 @@ impl StructuralError {
                 bound_as: *bound_as,
                 used_as: *used_as,
             },
+            Self::DuplicateLocalDefinition {
+                name, first_span, ..
+            } => ErrorKind::DuplicateLocalDefinition {
+                name: name.clone(),
+                first_span: *first_span,
+            },
         }
     }
 
@@ -168,7 +180,8 @@ impl StructuralError {
             | Self::InvalidNumberOfArguments { span, .. }
             | Self::UnknownFunction { span, .. }
             | Self::ProcedureNotFound { span, .. }
-            | Self::VariableTypeConflict { span, .. } => *span,
+            | Self::VariableTypeConflict { span, .. }
+            | Self::DuplicateLocalDefinition { span, .. } => *span,
         }
     }
 }
