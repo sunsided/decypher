@@ -499,8 +499,7 @@ impl<'cfg> LoweringContext<'cfg> {
     }
 
     fn lower_in_query_call(&mut self, i: &InQueryCall) {
-        let mut proc_op = self.lower_procedure_invocation(&i.call);
-        proc_op.optional = i.optional;
+        let mut proc_op = self.lower_procedure_invocation(&i.call, i.optional);
         let mut predicate = None;
         if let Some(yield_items) = &i.yield_items {
             for item in &yield_items.items {
@@ -944,8 +943,7 @@ impl<'cfg> LoweringContext<'cfg> {
     }
 
     fn lower_standalone_call(&mut self, call: &crate::ast::procedure::StandaloneCall) -> Operation {
-        let mut proc_op = self.lower_procedure_invocation(&call.call);
-        proc_op.optional = call.optional;
+        let proc_op = self.lower_procedure_invocation(&call.call, call.optional);
         if let Some(yield_spec) = &call.yield_items {
             match yield_spec {
                 YieldSpec::Star { .. } => {}
@@ -957,7 +955,11 @@ impl<'cfg> LoweringContext<'cfg> {
         Operation::CallProcedure(proc_op)
     }
 
-    fn lower_procedure_invocation(&mut self, proc: &ProcedureInvocation) -> CallProcedureOp {
+    fn lower_procedure_invocation(
+        &mut self,
+        proc: &ProcedureInvocation,
+        optional: bool,
+    ) -> CallProcedureOp {
         let key = proc
             .name
             .name
@@ -983,7 +985,7 @@ impl<'cfg> LoweringContext<'cfg> {
             .map(|a| self.lower_expr(a))
             .collect();
         CallProcedureOp {
-            optional: false,
+            optional,
             procedure,
             args,
             yields: Vec::new(),
