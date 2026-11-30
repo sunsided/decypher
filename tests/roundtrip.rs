@@ -1820,6 +1820,10 @@ fn rt_gql_clauses() {
             "MATCH (n) WITH *, n.a AS x, 2 AS y RETURN x, y;",
         ),
         ("FOR x IN [1, 2] RETURN x;", "UNWIND [1, 2] AS x RETURN x;"),
+        (
+            "LET count = 1 RETURN count;",
+            "WITH *, 1 AS `count` RETURN `count`;",
+        ),
         ("MATCH (n) RETURN ALL n;", "MATCH (n) RETURN n;"),
         (
             "MATCH (n) RETURN n.a AS a, count(*) AS c GROUP BY a;",

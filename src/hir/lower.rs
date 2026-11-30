@@ -13,8 +13,8 @@ use std::num::NonZeroU32;
 
 use crate::ast::ToCypher;
 use crate::ast::clause::{
-    Create, Delete, Foreach, ForeachUpdate, LoadCsv, Match, Merge, Order, Remove, RemoveItem,
-    Return, Set, SetItem, SetOperator, Unwind, With,
+    Create, Delete, Foreach, ForeachUpdate, GroupBy, LoadCsv, Match, Merge, Order, Remove,
+    RemoveItem, Return, Set, SetItem, SetOperator, Unwind, With,
 };
 use crate::ast::expr::{
     BinaryOperator, CaseExpression, ComparisonOperator, ExistsInner, Expression, FilterExpression,
@@ -875,6 +875,9 @@ impl<'cfg> LoweringContext<'cfg> {
     /// `WITH` did not project. Its own `WHERE` and `ORDER BY` still can (see
     /// [`Self::lower_after_projection`]).
     fn lower_with(&mut self, w: &With) -> ScopeId {
+        self.check_group_by(&w.items, w.star, w.group_by.as_ref(), w.span);
+        // `GROUP BY` without an aggregate keeps one row per key: `DISTINCT`.
+        let distinct = w.distinct || (w.group_by.is_some() && !self.has_any_aggregate(&w.items));
         let passed_through = if w.star {
             self.scope_stack.visible()
         } else {
@@ -883,14 +886,14 @@ impl<'cfg> LoweringContext<'cfg> {
         let outer = self.scope_stack.mark();
         let scope = self.scope_stack.push_scope(&mut self.arenas);
         let columns =
-            self.lower_projection(passed_through, &w.items, w.distinct, BindingKind::WithAlias);
+            self.lower_projection(passed_through, &w.items, distinct, BindingKind::WithAlias);
         self.scope_stack.hide_outer();
 
         self.lower_order_skip_limit(
             &w.items,
             &columns,
             w.star,
-            w.distinct,
+            distinct,
             w.order.as_ref(),
             w.skip.as_ref(),
             w.limit.as_ref(),
@@ -925,6 +928,9 @@ impl<'cfg> LoweringContext<'cfg> {
 
     /// Lowers a `RETURN`, returning the scope of its columns.
     fn lower_return(&mut self, r: &Return) -> ScopeId {
+        self.check_group_by(&r.items, r.star, r.group_by.as_ref(), r.span);
+        // `GROUP BY` without an aggregate keeps one row per key: `DISTINCT`.
+        let distinct = r.distinct || (r.group_by.is_some() && !self.has_any_aggregate(&r.items));
         let visible = if r.star {
             self.visible_for_star(r.items.is_empty(), r.span)
         } else {
@@ -934,15 +940,14 @@ impl<'cfg> LoweringContext<'cfg> {
         let mut result_columns: Vec<BindingId> = visible.iter().map(|&(_, id)| id).collect();
         let outer = self.scope_stack.mark();
         let scope = self.scope_stack.push_scope(&mut self.arenas);
-        let columns =
-            self.lower_projection(visible, &r.items, r.distinct, BindingKind::ReturnAlias);
+        let columns = self.lower_projection(visible, &r.items, distinct, BindingKind::ReturnAlias);
         self.scope_stack.hide_outer();
 
         self.lower_order_skip_limit(
             &r.items,
             &columns,
             r.star,
-            r.distinct,
+            distinct,
             r.order.as_ref(),
             r.skip.as_ref(),
             r.limit.as_ref(),
@@ -952,7 +957,7 @@ impl<'cfg> LoweringContext<'cfg> {
         result_columns.extend(columns);
         self.current_part_ops.push(Operation::Return(ReturnOp {
             columns: result_columns,
-            distinct: r.distinct,
+            distinct,
         }));
         scope
     }
@@ -2536,6 +2541,57 @@ impl<'cfg> LoweringContext<'cfg> {
             distinct,
         }));
         aliases
+    }
+
+    /// Checks a projection's `GROUP BY` (Cypher 25) against its items. The
+    /// HIR groups by the non-aggregating items, as Cypher does without
+    /// `GROUP BY`, so keys that name exactly those items (by alias or as the
+    /// same expression) mean the same. A non-aggregating item that is no key
+    /// is an error, as in Neo4j; a key that is not projected cannot be
+    /// lowered and is reported as unsupported.
+    fn check_group_by(
+        &mut self,
+        items: &[crate::ast::clause::ProjectionItem],
+        star: bool,
+        group_by: Option<&GroupBy>,
+        span: Span,
+    ) {
+        let Some(GroupBy::Keys(keys)) = group_by else {
+            return;
+        };
+        let keys: Vec<String> = keys.iter().map(ToCypher::to_cypher).collect();
+        let is_key = |item: &crate::ast::clause::ProjectionItem| {
+            let text = item.expression.to_cypher();
+            let alias = item.alias.as_ref().map(ToCypher::to_cypher);
+            keys.iter()
+                .any(|key| *key == text || alias.as_ref() == Some(key))
+        };
+        let grouping: Vec<_> = items
+            .iter()
+            .filter(|item| !self.has_aggregate(&item.expression))
+            .collect();
+        let non_grouping: Vec<String> = grouping
+            .iter()
+            .filter(|item| !is_key(item))
+            .map(|item| item.expression.to_cypher())
+            .collect();
+        if !non_grouping.is_empty() {
+            self.diagnostics
+                .push(HirDiagnostic::InvalidAggregation { non_grouping, span });
+        }
+        let unprojected = star
+            || keys.iter().any(|key| {
+                !grouping.iter().any(|item| {
+                    *key == item.expression.to_cypher()
+                        || item.alias.as_ref().map(ToCypher::to_cypher).as_ref() == Some(key)
+                })
+            });
+        if unprojected {
+            self.diagnostics.push(HirDiagnostic::UnsupportedFeature {
+                feature: "GROUP BY with keys other than the non-aggregating items".to_owned(),
+                span,
+            });
+        }
     }
 
     fn has_any_aggregate(&self, items: &[crate::ast::clause::ProjectionItem]) -> bool {

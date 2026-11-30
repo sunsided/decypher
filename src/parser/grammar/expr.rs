@@ -2151,10 +2151,11 @@ fn ends_projection_item(kind: SyntaxKind) -> bool {
 /// `LET name = …`.
 pub(crate) fn at_let_clause(p: &Parser) -> bool {
     p.at_bare_word("LET")
-        && matches!(
-            p.peek_next_non_trivia(),
-            Some(SyntaxKind::IDENT | SyntaxKind::ESCAPED_IDENT)
-        )
+        && p.peek_next_non_trivia().is_some_and(|kind| {
+            matches!(kind, SyntaxKind::IDENT | SyntaxKind::ESCAPED_IDENT)
+                || keyword_can_be_name(kind)
+        })
+        && nth_significant_kind(p, 2) == Some(SyntaxKind::EQ)
 }
 
 /// Whether `FOR` at the current position starts Cypher 25's `forListClause`

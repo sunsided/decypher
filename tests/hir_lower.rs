@@ -796,6 +796,38 @@ fn analyze_parenthesized_path_where() {
     check!(m.pattern.predicates.is_empty());
 }
 
+/// `GROUP BY` (Cypher 25) whose keys are the non-aggregating items means
+/// the same as implicit grouping; without an aggregate it is `DISTINCT`
+/// (#183).
+///
+/// Unit: `analyze()`
+/// Precondition: Keys by alias and by expression, `GROUP BY ALL` and `()`,
+///               a non-aggregating item missing from the keys, and a key
+///               that is not projected.
+/// Expectation: Matching keys analyze; a missing item is an invalid
+///              aggregation; an unprojected key is unsupported; a `GROUP BY`
+///              without aggregate returns distinct rows.
+#[test]
+fn analyze_group_by() {
+    for query in [
+        "MATCH (n) RETURN n.a AS a, count(*) AS c GROUP BY a",
+        "MATCH (n) RETURN n.a AS a, count(*) AS c GROUP BY n.a",
+        "MATCH (n) RETURN count(*) AS c GROUP BY ()",
+        "MATCH (n) WITH n.a AS a, count(*) AS c GROUP BY ALL RETURN a",
+    ] {
+        check!(analyze(query).is_ok(), "query: {query}");
+    }
+    let missing = analyze("MATCH (n) RETURN n.a AS a, count(*) AS c GROUP BY ()").unwrap_err();
+    check!(missing.to_string().contains("non-grouping"));
+    let unprojected = analyze("MATCH (n) RETURN count(*) AS c GROUP BY n.b").unwrap_err();
+    check!(unprojected.to_string().contains("GROUP BY"));
+    let hir = analyze("MATCH (n) RETURN n.a AS a, n.b AS b GROUP BY a, b").unwrap();
+    check!(hir.parts[0].operations.iter().any(|op| matches!(
+        op,
+        Operation::Return(decypher::hir::ops::ReturnOp { distinct: true, .. })
+    )));
+}
+
 /// `MATCH (n) SET n[$key] = $value RETURN n` lowers to a SetDynamicProperty item.
 ///
 /// Unit: `analyze()`
