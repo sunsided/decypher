@@ -895,6 +895,20 @@ fn analyze_dynamic_any_all() {
     }
 }
 
+/// `SEARCH` (Cypher 25) has no HIR operation, so analysis reports it
+/// instead of dropping the restriction it puts on the variable (#183).
+///
+/// Unit: `analyze()`
+/// Precondition: `MATCH (m) SEARCH m IN (VECTOR INDEX i FOR $v LIMIT 5)
+///               RETURN m`.
+/// Expectation: An unsupported-feature error naming `SEARCH`.
+#[test]
+fn analyze_search_is_unsupported() {
+    let err =
+        analyze("MATCH (m) SEARCH m IN (VECTOR INDEX i FOR $v LIMIT 5) RETURN m").unwrap_err();
+    check!(err.to_string().contains("SEARCH"));
+}
+
 /// `MATCH (n) SET n[$key] = $value RETURN n` lowers to a SetDynamicProperty item.
 ///
 /// Unit: `analyze()`

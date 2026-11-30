@@ -566,12 +566,85 @@ fn build_match(c: MatchClause) -> Result<ast_c::Match> {
         .filter(|n| n.kind() == SyntaxKind::HINT)
         .map(|h| build_hint(&h))
         .collect::<Result<Vec<_>>>()?;
+    let search = c
+        .syntax()
+        .children()
+        .find(|n| n.kind() == SyntaxKind::SEARCH_CLAUSE)
+        .map(|s| build_search(&s, where_clause.is_some()))
+        .transpose()?
+        .map(Box::new);
     Ok(ast_c::Match {
         optional,
         mode,
         pattern,
         hints,
         where_clause,
+        search,
+        span: sp,
+    })
+}
+
+/// A `SEARCH` subclause (Cypher 25), from its `SEARCH_CLAUSE` node.
+/// `has_where` tells whether the `MATCH` has a `WHERE` of its own.
+fn build_search(
+    s: &rowan::SyntaxNode<crate::syntax::CypherLang>,
+    has_where: bool,
+) -> Result<ast_c::Search> {
+    let sp = span_of(s);
+    // The last expression of a wrapper node is the composed one.
+    let expr_in = |kind: SyntaxKind| -> Result<Option<ast_c::Expression>> {
+        s.children()
+            .find(|n| n.kind() == kind)
+            .and_then(|n| {
+                n.children()
+                    .filter_map(expressions::Expression::cast)
+                    .last()
+            })
+            .map(build_expression)
+            .transpose()
+    };
+    let mut variables = s
+        .children()
+        .filter_map(expressions::Variable::cast)
+        .map(build_top_variable);
+    let variable = variables
+        .next()
+        .ok_or_else(|| internal("missing SEARCH variable", sp))?;
+    let score = variables.next();
+    let vector = s
+        .children_with_tokens()
+        .filter_map(|t| t.into_token())
+        .any(|t| t.text().eq_ignore_ascii_case("VECTOR"));
+    let index = if let Some(name) = s.children().find_map(SymbolicName::cast) {
+        ast_c::SearchIndex::Name(ast_c::SymbolicName {
+            name: symbolic_name_text(&name),
+            span: span_of(name.syntax()),
+        })
+    } else {
+        let parameter = s
+            .children()
+            .find_map(expressions::Parameter::cast)
+            .ok_or_else(|| internal("missing SEARCH index", sp))?;
+        ast_c::SearchIndex::Parameter(build_parameter(parameter)?)
+    };
+    // A `WHERE` of the `MATCH` follows the `SEARCH` unless it came first.
+    let before_where = has_where
+        && s.siblings(rowan::Direction::Next)
+            .skip(1)
+            .any(|n| n.kind() == SyntaxKind::WHERE_CLAUSE);
+    Ok(ast_c::Search {
+        variable,
+        vector,
+        index,
+        query: expr_in(SyntaxKind::SEARCH_QUERY)?
+            .ok_or_else(|| internal("missing SEARCH query", sp))?,
+        analyzer: expr_in(SyntaxKind::SEARCH_ANALYZER)?,
+        where_clause: expr_in(SyntaxKind::WHERE_CLAUSE)?,
+        skip: expr_in(SyntaxKind::SKIP_CLAUSE)?,
+        limit: expr_in(SyntaxKind::LIMIT_CLAUSE)?
+            .ok_or_else(|| internal("missing SEARCH LIMIT", sp))?,
+        score,
+        before_where,
         span: sp,
     })
 }

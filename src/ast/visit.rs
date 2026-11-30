@@ -1141,6 +1141,23 @@ pub fn walk_match<'ast, V: Visit<'ast>>(v: &mut V, node: &'ast Match) {
     if let Some(expr) = &node.where_clause {
         v.visit_expression(expr);
     }
+    if let Some(search) = &node.search {
+        v.visit_variable(&search.variable);
+        if let SearchIndex::Parameter(parameter) = &search.index {
+            v.visit_expression(parameter);
+        }
+        v.visit_expression(&search.query);
+        for expr in [&search.analyzer, &search.where_clause, &search.skip]
+            .into_iter()
+            .flatten()
+        {
+            v.visit_expression(expr);
+        }
+        v.visit_expression(&search.limit);
+        if let Some(score) = &search.score {
+            v.visit_variable(score);
+        }
+    }
 }
 
 /// The variables a planner hint names.
@@ -1836,6 +1853,27 @@ pub fn walk_match_mut<V: VisitMut>(v: &mut V, node: &mut Match) {
     }
     if let Some(expr) = &mut node.where_clause {
         v.visit_expression(expr);
+    }
+    if let Some(search) = &mut node.search {
+        v.visit_variable(&mut search.variable);
+        if let SearchIndex::Parameter(parameter) = &mut search.index {
+            v.visit_expression(parameter);
+        }
+        v.visit_expression(&mut search.query);
+        for expr in [
+            &mut search.analyzer,
+            &mut search.where_clause,
+            &mut search.skip,
+        ]
+        .into_iter()
+        .flatten()
+        {
+            v.visit_expression(expr);
+        }
+        v.visit_expression(&mut search.limit);
+        if let Some(score) = &mut search.score {
+            v.visit_variable(score);
+        }
     }
 }
 

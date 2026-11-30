@@ -10,6 +10,11 @@ are marked **Breaking** below.
 
 ### Added
 
+- **Breaking:** Cypher 25's `SEARCH x IN ((VECTOR | FULLTEXT) INDEX name
+  FOR query [WITH ANALYZER a] [WHERE p] [SKIP n] LIMIT m) [SCORE AS s]` in
+  a `MATCH`, before or after its `WHERE`. `Match` gains
+  `search: Option<Box<Search>>`. The HIR has no operation for it and reports it
+  as unsupported (#183).
 - **Breaking:** planner hints after a `MATCH` pattern (Neo4j's `hint`):
   `USING [TEXT | RANGE | POINT | BTREE] INDEX [SEEK] n:A(x, …)`,
   `USING JOIN ON n, …`, `USING SCAN n:A` and `USING EXPAND …`. `Match`
