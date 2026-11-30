@@ -592,6 +592,47 @@ fn analyze_updates_before_finish() {
     }
 }
 
+/// A simple `CASE` with an extended `WHEN` lowers as a searched one: the
+/// extended operand tests the `CASE` operand, a plain one compares with `=`
+/// (#166).
+///
+/// Unit: `analyze()`
+/// Precondition: `CASE 7 WHEN 1 THEN … WHEN > 5 THEN …`, and a `CASE` whose
+///               alternatives are all plain values.
+/// Expectation: No scrutinee; both `WHEN`s are comparisons whose left operand
+///              is the literal 7, with `=` and `>`. A plain simple `CASE`
+///              keeps its scrutinee.
+#[test]
+fn analyze_extended_case() {
+    use decypher::hir::expr::ComparisonOperator;
+    let hir = analyze("RETURN CASE 7 WHEN 1 THEN 'a' WHEN > 5 THEN 'b' END AS x").unwrap();
+    let ExprKind::Case(case) = find_first_project_expression(&hir) else {
+        panic!("expected a CASE");
+    };
+    check!(case.scrutinee.is_none());
+    let ops: Vec<_> = case
+        .alternatives
+        .iter()
+        .map(|alt| match &hir.arenas.expressions.get(alt.when).kind {
+            ExprKind::Comparison { left, operators } => {
+                check!(matches!(
+                    hir.arenas.expressions.get(*left).kind,
+                    ExprKind::Literal(HirLiteral::Integer(7))
+                ));
+                operators[0].0
+            }
+            other => panic!("expected a comparison, got {other:?}"),
+        })
+        .collect();
+    check!(ops == vec![ComparisonOperator::Eq, ComparisonOperator::Gt]);
+
+    let hir = analyze("RETURN CASE 7 WHEN 1 THEN 'a' END AS x").unwrap();
+    let ExprKind::Case(case) = find_first_project_expression(&hir) else {
+        panic!("expected a CASE");
+    };
+    check!(case.scrutinee.is_some());
+}
+
 /// `MATCH (n) SET n[$key] = $value RETURN n` lowers to a SetDynamicProperty item.
 ///
 /// Unit: `analyze()`

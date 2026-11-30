@@ -1543,3 +1543,62 @@ fn rt_finish_keeps_updates() {
         check!(emitted == query, "query: {query}, emitted: {emitted}");
     }
 }
+
+/// Round-trip `rt extended case`: a simple `CASE` takes comparison, `IS`,
+/// string and type tests and comma-separated operands after `WHEN` (#166).
+///
+/// Unit: `ToCypher::to_cypher` / `parse`
+/// Precondition: Neo4j's `extendedWhen` forms, Cypher 25's `WHEN IN`, and a
+///               variable named `in`.
+/// Expectation: Each prints in its canonical form and round-trips; a
+///              comma list becomes one alternative per operand.
+#[test]
+fn rt_extended_case() {
+    for (query, printed) in [
+        (
+            "RETURN CASE 1 WHEN > 0 THEN 'p' ELSE 'n' END AS x;",
+            "RETURN CASE 1 WHEN > 0 THEN 'p' ELSE 'n' END AS x;",
+        ),
+        (
+            "RETURN CASE 1 WHEN = 1 THEN 1 WHEN <> 2 THEN 2 WHEN =~ 'x' THEN 3 END AS x;",
+            "RETURN CASE 1 WHEN = 1 THEN 1 WHEN <> 2 THEN 2 WHEN =~ 'x' THEN 3 END AS x;",
+        ),
+        (
+            "RETURN CASE 1 WHEN 1 THEN 'a' WHEN >= 2, < -5 THEN 'b' END AS x;",
+            "RETURN CASE 1 WHEN 1 THEN 'a' WHEN >= 2 THEN 'b' WHEN < -5 THEN 'b' END AS x;",
+        ),
+        (
+            "WITH NULL AS v RETURN CASE v WHEN IS NULL THEN 'n' WHEN IS NOT NULL THEN 'v' END AS x;",
+            "WITH NULL AS v RETURN CASE v WHEN IS NULL THEN 'n' WHEN IS NOT NULL THEN 'v' END AS x;",
+        ),
+        (
+            "RETURN CASE 's' WHEN STARTS WITH 'a' THEN 1 WHEN ENDS WITH 's' THEN 2 WHEN CONTAINS 'x' THEN 3 END AS x;",
+            "RETURN CASE 's' WHEN STARTS WITH 'a' THEN 1 WHEN ENDS WITH 's' THEN 2 WHEN CONTAINS 'x' THEN 3 END AS x;",
+        ),
+        (
+            "RETURN CASE 1 WHEN :: INTEGER THEN 1 WHEN IS TYPED FLOAT THEN 2 END AS x;",
+            "RETURN CASE 1 WHEN IS :: INTEGER THEN 1 WHEN IS :: FLOAT THEN 2 END AS x;",
+        ),
+        (
+            "RETURN CASE 'a' WHEN IS NORMALIZED THEN 1 END AS x;",
+            "RETURN CASE 'a' WHEN IS NORMALIZED THEN 1 END AS x;",
+        ),
+        (
+            "RETURN CASE 1 WHEN IN [1] THEN 1 END AS x;",
+            "RETURN CASE 1 WHEN IN [1] THEN 1 END AS x;",
+        ),
+        (
+            "WITH 1 AS `in` RETURN CASE 1 WHEN `in` THEN 1 END AS x;",
+            "WITH 1 AS `in` RETURN CASE 1 WHEN `in` THEN 1 END AS x;",
+        ),
+        (
+            "RETURN CASE CASE 1 WHEN > 0 THEN 2 END WHEN > 1 THEN 'y' END AS x;",
+            "RETURN CASE CASE 1 WHEN > 0 THEN 2 END WHEN > 1 THEN 'y' END AS x;",
+        ),
+        ("RETURN 1 :: INTEGER AS x;", "RETURN 1 IS :: INTEGER AS x;"),
+    ] {
+        let emitted = decypher::parse(query).unwrap().to_cypher();
+        check!(emitted == printed, "query: {query}");
+        roundtrip(printed);
+    }
+}

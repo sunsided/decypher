@@ -247,6 +247,13 @@ pub enum Expression {
         /// Byte-offset span of the call.
         span: Span,
     },
+    /// The `CASE` operand that an extended `WHEN` tests, written as nothing:
+    /// in `CASE x WHEN > 0 THEN …` the `WHEN` is `Comparison { lhs:
+    /// CaseOperand, … }`. It only occurs in the `when` of a simple `CASE`.
+    CaseOperand {
+        /// Byte-offset span (empty, before the operator).
+        span: Span,
+    },
     /// `count(*)` — the special aggregate form.
     CountStar {
         /// Byte-offset span of the `count(*)` expression.
@@ -639,6 +646,7 @@ impl Expression {
             Expression::Trim { span, .. } => *span,
             Expression::Normalize { span, .. } => *span,
             Expression::CountStar { span } => *span,
+            Expression::CaseOperand { span } => *span,
             Expression::Case(case) => case.span,
             Expression::ListComprehension(lc) => lc.span,
             Expression::PatternComprehension(pc) => pc.span,

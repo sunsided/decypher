@@ -324,6 +324,8 @@ pub enum Atom {
     ImplicitProcedureInvocation(ImplicitProcedureInvocation),
     PropertyLookup(PropertyLookup),
     Null(NullLiteral),
+    /// The empty operand of an extended `WHEN` (`CASE x WHEN > 0 …`).
+    CaseOperand(CaseOperand),
 }
 
 impl AstNode for Atom {
@@ -352,6 +354,7 @@ impl AstNode for Atom {
                 | SyntaxKind::MAP_PROJECTION
                 | SyntaxKind::IMPLICIT_PROCEDURE_INVOCATION
                 | SyntaxKind::PROPERTY_LOOKUP
+                | SyntaxKind::CASE_OPERAND
         )
     }
 
@@ -395,6 +398,7 @@ impl AstNode for Atom {
                 ImplicitProcedureInvocation::cast(syntax).map(Atom::ImplicitProcedureInvocation)
             }
             SyntaxKind::PROPERTY_LOOKUP => PropertyLookup::cast(syntax).map(Atom::PropertyLookup),
+            SyntaxKind::CASE_OPERAND => CaseOperand::cast(syntax).map(Atom::CaseOperand),
             _ => None,
         }
     }
@@ -418,6 +422,7 @@ impl AstNode for Atom {
             Atom::CollectSubquery(it) => it.syntax(),
             Atom::MapProjection(it) => it.syntax(),
             Atom::ImplicitProcedureInvocation(it) => it.syntax(),
+            Atom::CaseOperand(it) => it.syntax(),
             Atom::PropertyLookup(it) => it.syntax(),
             Atom::Null(it) => it.syntax(),
         }
@@ -556,6 +561,28 @@ impl BooleanLiteral {
 
     pub fn value(&self) -> bool {
         child_token(&self.0, SyntaxKind::TRUE_KW).is_some()
+    }
+}
+
+/// The empty operand of an extended `WHEN`: it stands for the `CASE` operand.
+#[derive(Clone, Debug)]
+pub struct CaseOperand(SyntaxNode);
+
+impl AstNode for CaseOperand {
+    fn can_cast(kind: SyntaxKind) -> bool {
+        kind == SyntaxKind::CASE_OPERAND
+    }
+
+    fn cast(syntax: SyntaxNode) -> Option<Self> {
+        if Self::can_cast(syntax.kind()) {
+            Some(CaseOperand(syntax))
+        } else {
+            None
+        }
+    }
+
+    fn syntax(&self) -> &SyntaxNode {
+        &self.0
     }
 }
 

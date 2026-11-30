@@ -55,8 +55,13 @@ fn expr_bp_inner(p: &mut Parser, min_bp: Prec) {
     } else {
         parse_atom(p);
     }
+    parse_expr_postfix(p, min_bp);
+}
 
-    // Parse infix/postfix operators
+/// The infix and postfix operators after an operand, as far as `min_bp`
+/// allows. The operand is the previous sibling node: an atom, or the empty
+/// `CASE_OPERAND` of an extended `WHEN` (`CASE x WHEN > 0 …`).
+fn parse_expr_postfix(p: &mut Parser, min_bp: Prec) {
     loop {
         p.skip_trivia();
 
@@ -98,6 +103,17 @@ fn expr_bp_inner(p: &mut Parser, min_bp: Prec) {
             p.bump();
             p.skip_trivia();
             expr_bp(p, Prec::ADD_SUB);
+            p.builder.finish_node();
+        } else if p.at(SyntaxKind::COLON) && p.peek_next_non_trivia() == Some(SyntaxKind::COLON) {
+            // `x :: INTEGER`, the bare form of `x IS :: INTEGER`.
+            if Prec::PREDICATE < min_bp {
+                break;
+            }
+            p.start_node(SyntaxKind::TYPE_PREDICATE_EXPR);
+            p.bump();
+            p.expect(SyntaxKind::COLON);
+            p.skip_trivia();
+            parse_type_expr(p);
             p.builder.finish_node();
         } else if p.at(SyntaxKind::COLON) && is_label_check_follow(p) {
             if Prec::POSTFIX < min_bp {
@@ -1956,11 +1972,38 @@ fn parse_map_entry(p: &mut Parser) {
     p.builder.finish_node();
 }
 
+/// Whether a `WHEN` operand of a simple `CASE` starts with an operator that
+/// tests the `CASE` operand: a comparison, `=~`, `STARTS WITH`, `ENDS WITH`,
+/// `CONTAINS`, `IN`, an `IS …` predicate or `::`. `IN` followed by `THEN` or
+/// `,` is a variable named `in`.
+fn at_extended_when(p: &Parser) -> bool {
+    match p.current_kind() {
+        SyntaxKind::EQ
+        | SyntaxKind::NE
+        | SyntaxKind::LT
+        | SyntaxKind::GT
+        | SyntaxKind::LE
+        | SyntaxKind::GE
+        | SyntaxKind::TILDE_EQ
+        | SyntaxKind::KW_IS
+        | SyntaxKind::KW_STARTS
+        | SyntaxKind::KW_ENDS
+        | SyntaxKind::KW_CONTAINS => true,
+        SyntaxKind::KW_IN => !matches!(
+            p.peek_next_non_trivia(),
+            Some(SyntaxKind::KW_THEN | SyntaxKind::COMMA)
+        ),
+        SyntaxKind::COLON => p.peek_next_non_trivia() == Some(SyntaxKind::COLON),
+        _ => false,
+    }
+}
+
 fn parse_case_expr(p: &mut Parser) {
     p.start_node(SyntaxKind::CASE_EXPR);
     p.bump();
     p.skip_trivia();
-    if !p.at(SyntaxKind::KW_WHEN) {
+    let simple = !p.at(SyntaxKind::KW_WHEN);
+    if simple {
         expr_bp(p, Prec::MIN);
         p.skip_trivia();
     }
@@ -1968,7 +2011,25 @@ fn parse_case_expr(p: &mut Parser) {
         p.start_node(SyntaxKind::CASE_ALTERNATIVE);
         p.bump();
         p.skip_trivia();
-        expr_bp(p, Prec::MIN);
+        if simple {
+            // `WHEN a, > b, IS NULL THEN …` (Neo4j's `extendedCaseAlternative`).
+            loop {
+                if at_extended_when(p) {
+                    p.start_node(SyntaxKind::CASE_OPERAND);
+                    p.builder.finish_node();
+                    parse_expr_postfix(p, Prec::COMPARISON);
+                } else {
+                    expr_bp(p, Prec::MIN);
+                }
+                p.skip_trivia();
+                if !p.eat(SyntaxKind::COMMA) {
+                    break;
+                }
+                p.skip_trivia();
+            }
+        } else {
+            expr_bp(p, Prec::MIN);
+        }
         p.skip_trivia();
         p.expect(SyntaxKind::KW_THEN);
         p.skip_trivia();
