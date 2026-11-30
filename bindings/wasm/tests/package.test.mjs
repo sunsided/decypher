@@ -23,7 +23,7 @@ describe("parse", () => {
     assert.equal(result.ok, true);
     assert.equal(result.ast.statements.length, 1);
     assert.deepEqual(result.ast.span, { start: 0, end: 38 });
-    assert.ok("SingleQuery" in result.ast.statements[0]);
+    assert.ok("SingleQuery" in result.ast.statements[0].body);
   });
 
   it("reports every syntax error with positions", () => {

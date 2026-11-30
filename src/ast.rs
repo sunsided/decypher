@@ -35,5 +35,6 @@ pub use crate::ast::expr::Expression;
 pub use crate::ast::print::ToCypher;
 pub use crate::ast::query::{
     LocalDefinition, LocalField, LocalFunction, LocalFunctionBody, LocalProcedure, NextStatement,
-    Query, QueryBody, RegularQuery, SingleQuery, Union, UnionQuery, When, WhenBranch,
+    Query, QueryBody, QueryOption, RegularQuery, SingleQuery, Statement, Union, UnionQuery, When,
+    WhenBranch,
 };

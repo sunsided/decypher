@@ -67,7 +67,7 @@ pub fn check_aggregation_with(query: &Query, catalog: &Catalog, diagnostics: &mu
         diagnostics,
     };
     for stmt in &query.statements {
-        match stmt {
+        match &stmt.body {
             QueryBody::SingleQuery(sq) => checker.check_single_query(sq),
             QueryBody::Composite(ns) => checker.check_next_statement(ns),
             QueryBody::Standalone(_)

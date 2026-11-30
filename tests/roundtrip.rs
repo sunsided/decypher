@@ -1010,7 +1010,12 @@ fn label_checks_print_in_a_form_that_parses_back() {
         ("RETURN x IS NOT NULL:A:B", "RETURN x IS NOT NULL:A:B;"),
         ("RETURN 1 IS :: INT:a:b", "RETURN 1 IS :: INT:a:b;"),
     ] {
-        let first = parse(query).unwrap().to_cypher();
+        // Without its source text, the item prints in the printer's form.
+        let mut ast = parse(query).unwrap();
+        for item in &mut first_return(&mut ast).items {
+            item.expression_text.clear();
+        }
+        let first = ast.to_cypher();
         assert_eq!(first, printed, "printing {query}");
         let reparsed = parse(first.as_str()).unwrap();
         assert_eq!(reparsed.to_cypher(), printed, "reprinting {query}");
@@ -1490,17 +1495,17 @@ fn rt_keyword_literals() {
         ("RETURN nan(1) AS x;", "RETURN nan(1) AS x;"),
         (
             "WITH {x: 1} AS inf RETURN inf.x AS x;",
-            "WITH {x: 1} AS inf RETURN inf.x AS x;",
+            "WITH {x: 1} AS `inf` RETURN `inf`.x AS x;",
         ),
         (
             "WITH 'NFC' AS `NFKD` RETURN normalize('a', `NFKD`) AS a;",
             "WITH 'NFC' AS `NFKD` RETURN normalize('a', `NFKD`) AS a;",
         ),
         // A map projection needs a variable; as a key, label or type the
-        // words are names.
+        // words are names. Printed, they keep backticks everywhere.
         (
             "WITH {x: 1} AS inf RETURN inf{.x} AS m;",
-            "WITH {x: 1} AS inf RETURN inf{.x} AS m;",
+            "WITH {x: 1} AS `inf` RETURN `inf`{.x} AS m;",
         ),
         (
             "MATCH (n:inf)-[:NaN]->(m) RETURN {inf: 1, nan: n.infinity} AS m;",
@@ -1875,7 +1880,7 @@ fn rt_offset_and_order_by_clause() {
     // The clause is `WITH *` with no items: `OFFSET` there is the keyword.
     use decypher::ast::{QueryBody, query::SingleQueryKind};
     let parsed = decypher::parse("MATCH (n) OFFSET 1 LIMIT 2 RETURN n").unwrap();
-    let QueryBody::SingleQuery(single) = &parsed.statements[0] else {
+    let QueryBody::SingleQuery(single) = &parsed.statements[0].body else {
         panic!("expected a single query");
     };
     let SingleQueryKind::MultiPart(mp) = &single.kind else {
@@ -2232,7 +2237,10 @@ fn rt_administration_commands() {
         check!(
             matches!(
                 parsed.statements.as_slice(),
-                [QueryBody::SchemaCommand(SchemaCommand::Administration(_))]
+                [decypher::ast::Statement {
+                    body: QueryBody::SchemaCommand(SchemaCommand::Administration(_)),
+                    ..
+                }]
             ),
             "query: {query}"
         );
@@ -2294,9 +2302,12 @@ fn rt_show_return_star() {
         check!(parsed.to_cypher() == query, "query: {query}");
         roundtrip(query);
         let star = match parsed.statements.as_slice() {
-            [decypher::ast::QueryBody::Show(show)] => {
-                show.return_clause.as_ref().is_some_and(|r| r.star)
-            }
+            [
+                decypher::ast::Statement {
+                    body: decypher::ast::QueryBody::Show(show),
+                    ..
+                },
+            ] => show.return_clause.as_ref().is_some_and(|r| r.star),
             _ => false,
         };
         check!(star, "query: {query}");
@@ -2330,7 +2341,7 @@ fn rt_gql_clauses() {
         ("FOR x IN [1, 2] RETURN x;", "UNWIND [1, 2] AS x RETURN x;"),
         (
             "LET count = 1 RETURN count;",
-            "WITH *, 1 AS `count` RETURN `count`;",
+            "WITH *, 1 AS count RETURN count;",
         ),
         ("MATCH (n) RETURN ALL n;", "MATCH (n) RETURN n;"),
         (
@@ -2351,23 +2362,23 @@ fn rt_gql_clauses() {
         ),
         (
             "WITH 1 AS all RETURN all + 1 AS y;",
-            "WITH 1 AS `all` RETURN `all` + 1 AS y;",
+            "WITH 1 AS all RETURN all + 1 AS y;",
         ),
         (
             "WITH 1 AS filter RETURN filter;",
-            "WITH 1 AS filter RETURN filter;",
+            "WITH 1 AS `filter` RETURN `filter`;",
         ),
         (
             "WITH 1 AS all RETURN all ORDER BY all;",
-            "WITH 1 AS `all` RETURN `all` ORDER BY `all`;",
+            "WITH 1 AS all RETURN all ORDER BY all;",
         ),
         (
             "WITH 1 AS all RETURN all OFFSET 1;",
-            "WITH 1 AS `all` RETURN `all` SKIP 1;",
+            "WITH 1 AS all RETURN all SKIP 1;",
         ),
         (
             "WITH 1 AS all WITH all WHERE all > 0 RETURN all UNION RETURN 2 AS all;",
-            "WITH 1 AS `all` WITH `all` WHERE `all` > 0 RETURN `all` UNION RETURN 2 AS `all`;",
+            "WITH 1 AS all WITH all WHERE all > 0 RETURN all UNION RETURN 2 AS all;",
         ),
         (
             "MATCH (n) RETURN ALL NOT n.x AS a;",
@@ -2460,11 +2471,11 @@ fn rt_is_labeled_and_pattern_where() {
         ),
         (
             "MATCH (where /* c */) RETURN where;",
-            "MATCH (`where`) RETURN `where`;",
+            "MATCH (where) RETURN where;",
         ),
         (
             "MATCH (n)-[where /* c */]->(m) RETURN where;",
-            "MATCH (n)-[`where`]->(m) RETURN `where`;",
+            "MATCH (n)-[where]->(m) RETURN where;",
         ),
         (
             "MATCH (n)-[WHERE $p]->(m) RETURN n;",
@@ -2476,26 +2487,23 @@ fn rt_is_labeled_and_pattern_where() {
         ),
         // A label named `NOT` sits inside the label expression and negates
         // nothing.
-        ("MATCH (n IS NOT) RETURN n;", "MATCH (n:`NOT`) RETURN n;"),
+        ("MATCH (n IS NOT) RETURN n;", "MATCH (n:NOT) RETURN n;"),
         (
             "MATCH (n) WHERE n:NOT RETURN n;",
-            "MATCH (n) WHERE n:`NOT` RETURN n;",
+            "MATCH (n) WHERE n:NOT RETURN n;",
         ),
         (
             "MATCH (n) WHERE n IS NOT A&!(B) RETURN n;",
             "MATCH (n) WHERE NOT n:A&!(B) RETURN n;",
         ),
-        (
-            "MATCH (where) RETURN where;",
-            "MATCH (`where`) RETURN `where`;",
-        ),
+        ("MATCH (where) RETURN where;", "MATCH (where) RETURN where;"),
         (
             "MATCH (where:A WHERE where.x = 1) RETURN where;",
-            "MATCH (`where`:A WHERE `where`.x = 1) RETURN `where`;",
+            "MATCH (where:A WHERE where.x = 1) RETURN where;",
         ),
         (
             "MATCH (a)-[where]->(b) RETURN where;",
-            "MATCH (a)-[`where`]->(b) RETURN `where`;",
+            "MATCH (a)-[where]->(b) RETURN where;",
         ),
     ] {
         let emitted = decypher::parse(query).unwrap().to_cypher();
@@ -2886,8 +2894,554 @@ fn rt_local_definitions() {
     let ast = decypher::parse("WITH 1 AS define RETURN define").unwrap();
     check!(matches!(
         ast.statements.as_slice(),
-        [decypher::ast::QueryBody::SingleQuery(_)]
+        [decypher::ast::Statement {
+            body: decypher::ast::QueryBody::SingleQuery(_),
+            ..
+        }]
     ));
+}
+
+/// The AST as JSON without source positions and source text (`raw`,
+/// `expression_text`), which differ between a built and a parsed tree.
+#[cfg(feature = "serde")]
+fn shape(query: &decypher::Query) -> serde_json::Value {
+    fn strip(value: &mut serde_json::Value) {
+        match value {
+            serde_json::Value::Object(fields) => {
+                fields.retain(|key, _| {
+                    !key.ends_with("span") && key != "raw" && key != "expression_text"
+                });
+                fields.values_mut().for_each(strip);
+            }
+            serde_json::Value::Array(items) => items.iter_mut().for_each(strip),
+            _ => {}
+        }
+    }
+    let mut value = serde_json::to_value(query).expect("the AST serialises");
+    strip(&mut value);
+    value
+}
+
+/// Removes every `Parenthesized` node, as an AST built in code has none.
+#[cfg(feature = "serde")]
+struct Unparenthesize;
+
+#[cfg(feature = "serde")]
+impl decypher::ast::visit::VisitMut for Unparenthesize {
+    fn visit_expression(&mut self, node: &mut decypher::ast::expr::Expression) {
+        while let decypher::ast::expr::Expression::Parenthesized { expression, .. } = node {
+            let inner = std::mem::replace(
+                expression.as_mut(),
+                decypher::ast::expr::Expression::CountStar {
+                    span: decypher::error::Span::new(0, 0),
+                },
+            );
+            *node = inner;
+        }
+        decypher::ast::visit::walk_expression_mut(self, node);
+    }
+}
+
+/// Parses `query` and drops its `Parenthesized` nodes.
+#[cfg(feature = "serde")]
+fn unparenthesized(query: &str) -> decypher::Query {
+    use decypher::ast::visit::VisitMut;
+    let mut ast = parse(query).unwrap_or_else(|e| panic!("{query}: {e}"));
+    Unparenthesize.visit_query(&mut ast);
+    ast
+}
+
+/// An expression tree without `Parenthesized` nodes prints with the
+/// parentheses its structure needs.
+///
+/// Unit: `ToCypher for Expression`
+/// Precondition: Queries whose parentheses carry meaning, with every
+/// `Parenthesized` node removed from the AST, as when a tool builds it.
+/// Expectation: The printed query parses back, after the same removal, to
+/// the same structure; a closed form such as `x IS NULL` stays bare on the
+/// left of `+`, as the parser reads it.
+#[cfg(feature = "serde")]
+#[test]
+fn rt_precedence_without_parenthesized_nodes() {
+    for (query, printed) in [
+        ("RETURN NOT (a OR b) AS x", "RETURN NOT (a OR b) AS x;"),
+        ("RETURN (a + b) * c AS x", "RETURN (a + b) * c AS x;"),
+        ("RETURN -(2 ^ 2) AS x", "RETURN -(2 ^ 2) AS x;"),
+        ("RETURN 1 - (2 - 3) AS x", "RETURN 1 - (2 - 3) AS x;"),
+        ("RETURN 2 ^ (3 ^ 2) AS x", "RETURN 2 ^ (3 ^ 2) AS x;"),
+        ("RETURN (a + b).p AS x", "RETURN (a + b).p AS x;"),
+        ("RETURN (-x)[0] AS x", "RETURN (-x)[0] AS x;"),
+        (
+            "RETURN (a AND b) IS NULL AS x",
+            "RETURN (a AND b) IS NULL AS x;",
+        ),
+        (
+            "RETURN (NOT a) IS NULL AS x",
+            "RETURN (NOT a) IS NULL AS x;",
+        ),
+        ("RETURN a IN (b = c) AS x", "RETURN a IN (b = c) AS x;"),
+        ("RETURN (a = b) = c AS x", "RETURN (a = b) = c AS x;"),
+        ("RETURN a = (b = c) AS x", "RETURN a = (b = c) AS x;"),
+        ("RETURN (a < b) < c AS x", "RETURN (a < b) < c AS x;"),
+        (
+            "RETURN (a + NOT b) = c AS x",
+            "RETURN (a + NOT b) = c AS x;",
+        ),
+        ("RETURN (a AND b):A AS x", "RETURN (a AND b) IS A AS x;"),
+        (
+            "RETURN a STARTS WITH (b STARTS WITH c) AS x",
+            "RETURN a STARTS WITH (b STARTS WITH c) AS x;",
+        ),
+        ("RETURN (a OR b) XOR c AS x", "RETURN (a OR b) XOR c AS x;"),
+        (
+            "RETURN 1 + (x IS NULL) AS x",
+            "RETURN 1 + (x IS NULL) AS x;",
+        ),
+        ("RETURN (x IS NULL) + 1 AS x", "RETURN x IS NULL + 1 AS x;"),
+        ("RETURN a + (b * c) AS x", "RETURN a + b * c AS x;"),
+        (
+            "RETURN (-9223372036854775808)[0] AS x",
+            "RETURN (-9223372036854775808)[0] AS x;",
+        ),
+    ] {
+        let ast = unparenthesized(query);
+        let emitted = ast.to_cypher();
+        check!(emitted == printed, "query: {query}");
+        let reparsed = unparenthesized(&emitted);
+        check!(shape(&ast) == shape(&reparsed), "query: {query}");
+    }
+}
+
+/// A label check in an extended `CASE` alternative prints with `IS`.
+///
+/// Unit: `ToCypher for CaseExpression`
+/// Precondition: `CASE n WHEN IS A …` with one label, a `:` chain after the
+/// first label, a disjunction and two checks in one `WHEN`.
+/// Expectation: Each prints as written (`WHEN :A` does not parse) and
+/// round-trips.
+#[test]
+fn rt_case_when_is_label() {
+    for query in [
+        "MATCH (n) RETURN CASE n WHEN IS A THEN 1 END AS x;",
+        "MATCH (n) RETURN CASE n WHEN IS A:B THEN 1 END AS x;",
+        "MATCH (n) RETURN CASE n WHEN IS A:B:C THEN 1 END AS x;",
+        "MATCH (n) RETURN CASE n WHEN IS A|B THEN 1 END AS x;",
+        "MATCH (n) RETURN CASE n WHEN IS A THEN 1 WHEN IS B THEN 1 END AS x;",
+    ] {
+        check!(parse(query).unwrap().to_cypher() == query);
+        roundtrip(query);
+    }
+}
+
+/// The `RETURN` of `query`'s first statement, a single-part query.
+fn first_return(query: &mut decypher::Query) -> &mut decypher::ast::clause::Return {
+    use decypher::ast::query::{QueryBody, SinglePartBody, SingleQueryKind};
+    let QueryBody::SingleQuery(single) = &mut query.statements[0].body else {
+        panic!("not a single query");
+    };
+    let SingleQueryKind::SinglePart(part) = &mut single.kind else {
+        panic!("not a single-part query");
+    };
+    let SinglePartBody::Return(ret) = &mut part.body else {
+        panic!("no RETURN");
+    };
+    ret
+}
+
+/// The expression of the first item of the `RETURN` of `query`'s first
+/// statement.
+fn first_return_item(query: &mut decypher::Query) -> &mut decypher::ast::expr::Expression {
+    &mut first_return(query).items[0].expression
+}
+
+/// The value of the string literal `expr`.
+fn string_value(expr: &decypher::ast::expr::Expression) -> &str {
+    match expr {
+        decypher::ast::expr::Expression::Literal(decypher::ast::expr::Literal::String(s)) => {
+            &s.value
+        }
+        other => panic!("not a string: {other:?}"),
+    }
+}
+
+/// A string literal prints from its value when it has no source form, or
+/// when a rewrite changed the value but left the stale source form.
+///
+/// Unit: `ToCypher for StringLiteral`
+/// Precondition: A literal without `raw` whose value holds a line break,
+/// a carriage return, a tab, a control character before a hex digit, a
+/// quote and a backslash; and a parsed literal whose `value` was changed.
+/// Expectation: Each prints on one line, parses back to the same value, and
+/// the changed literal prints its new value.
+#[test]
+fn rt_string_literal_from_value() {
+    use decypher::ast::expr::{Expression, Literal};
+    let value = "a\nb\rc\td\u{1}b'\"\\";
+    let mut ast = parse("RETURN 'x' AS s").unwrap();
+    let Expression::Literal(Literal::String(s)) = first_return_item(&mut ast) else {
+        panic!("not a string");
+    };
+    s.raw = None;
+    s.value = value.to_owned();
+    let printed = ast.to_cypher();
+    check!(printed == r#"RETURN 'a\nb\rc\td\u0001b\'"\\' AS s;"#);
+    let mut reparsed = parse(&printed).unwrap();
+    check!(string_value(first_return_item(&mut reparsed)) == value);
+
+    let mut ast = parse("RETURN 'old' AS s").unwrap();
+    let Expression::Literal(Literal::String(s)) = first_return_item(&mut ast) else {
+        panic!("not a string");
+    };
+    s.value = "new".to_owned();
+    check!(ast.to_cypher() == "RETURN 'new' AS s;");
+    // An unchanged literal keeps its source form.
+    check!(parse(r#"RETURN "it's" AS s"#).unwrap().to_cypher() == r#"RETURN "it's" AS s;"#);
+}
+
+/// A text run of an interpolated string prints from its value when a rewrite
+/// changed the value but left the stale source form.
+///
+/// Unit: `ToCypher for InterpolatedString`
+/// Precondition: `s'x{1}y'` whose first text run's value is changed to one
+/// with braces, a quote and a line break.
+/// Expectation: The run prints escaped and parses back to the new value.
+#[test]
+fn rt_interpolated_text_from_value() {
+    use decypher::ast::expr::{Expression, InterpolatedPart};
+    let mut ast = parse("RETURN s'x{1}y' AS s").unwrap();
+    let Expression::InterpolatedString(s) = first_return_item(&mut ast) else {
+        panic!("not an interpolated string");
+    };
+    let Some(InterpolatedPart::Text { value, .. }) = s.parts.first_mut() else {
+        panic!("no text run");
+    };
+    *value = "{a}'\n".to_owned();
+    let printed = ast.to_cypher();
+    check!(printed == r"RETURN s'\{a\}\'\n{1}y' AS s;");
+    let mut reparsed = parse(&printed).unwrap();
+    let Expression::InterpolatedString(s) = first_return_item(&mut reparsed) else {
+        panic!("not an interpolated string");
+    };
+    check!(
+        matches!(s.parts.first(), Some(InterpolatedPart::Text { value, .. }) if value == "{a}'\n")
+    );
+    check!(parse("RETURN s'x\\{{1}y' AS s").unwrap().to_cypher() == "RETURN s'x\\{{1}y' AS s;");
+}
+
+/// `EXPLAIN`, `PROFILE` and `CYPHER …` before a statement are kept and
+/// printed, so a printed `EXPLAIN … DELETE` stays a dry run.
+///
+/// Unit: `parse` / `ToCypher for Statement`
+/// Precondition: Each option alone, several in either order, an option on a
+/// later statement, and `CYPHER` with a comment after its settings.
+/// Expectation: Each prints as written (the comment dropped) and
+/// round-trips; the options are on their statement in the AST.
+#[test]
+fn rt_query_options() {
+    use decypher::ast::QueryOption;
+    for (query, printed) in [
+        (
+            "EXPLAIN MATCH (n) DETACH DELETE n",
+            "EXPLAIN MATCH (n) DETACH DELETE n;",
+        ),
+        ("profile MATCH (n) RETURN n", "PROFILE MATCH (n) RETURN n;"),
+        (
+            "CYPHER runtime=pipelined MATCH (n) RETURN n",
+            "CYPHER runtime=pipelined MATCH (n) RETURN n;",
+        ),
+        (
+            "CYPHER 5 runtime=slotted /* c */ EXPLAIN MATCH (n) RETURN n",
+            "CYPHER 5 runtime=slotted EXPLAIN MATCH (n) RETURN n;",
+        ),
+        (
+            "EXPLAIN CYPHER runtime=slotted MATCH (n) RETURN n",
+            "EXPLAIN CYPHER runtime=slotted MATCH (n) RETURN n;",
+        ),
+        (
+            "RETURN 1 AS a; EXPLAIN RETURN 2 AS b",
+            "RETURN 1 AS a; EXPLAIN RETURN 2 AS b;",
+        ),
+        ("EXPLAIN SHOW INDEXES", "EXPLAIN SHOW INDEXES;"),
+    ] {
+        check!(
+            parse(query).unwrap().to_cypher() == printed,
+            "query: {query}"
+        );
+        roundtrip(printed);
+    }
+    let ast = parse("RETURN 1 AS a; CYPHER 5 EXPLAIN RETURN 2 AS b").unwrap();
+    check!(ast.statements[0].options.is_empty());
+    check!(
+        ast.statements[1].options
+            == vec![QueryOption::Cypher("5".to_owned()), QueryOption::Explain]
+    );
+}
+
+/// Options with no statement after them are a syntax error rather than
+/// being dropped or moved to the next statement.
+///
+/// Unit: `parse`
+/// Precondition: `EXPLAIN` at the end, and `EXPLAIN;` before a statement.
+/// Expectation: Both fail to parse.
+#[test]
+fn rt_query_options_need_a_statement() {
+    for query in [
+        "EXPLAIN",
+        "RETURN 1 AS a; PROFILE",
+        "EXPLAIN; MATCH (n) RETURN n",
+    ] {
+        check!(parse(query).is_err(), "query: {query}");
+    }
+}
+
+/// Statements print in source order, schema commands among the others.
+///
+/// Unit: `parse` / `ToCypher for Query`
+/// Precondition: A `RETURN` before a `CREATE INDEX` and a `DROP INDEX`.
+/// Expectation: They print in the order written; schema commands came
+/// first.
+#[test]
+fn rt_statement_order_with_schema_commands() {
+    let query = "RETURN 1 AS a; CREATE INDEX i FOR (n:A) ON (n.x); RETURN 2 AS b; DROP INDEX i;";
+    check!(parse(query).unwrap().to_cypher() == query);
+    roundtrip(query);
+}
+
+/// Every keyword the lexer knows, read from the `SyntaxKind` names
+/// (`KW_MATCH`, `NULL_KW`), plus the float words and the words that are
+/// keywords only in some places.
+#[cfg(feature = "serde")]
+fn reserved_words() -> Vec<String> {
+    use decypher::syntax::SyntaxKind;
+    let mut words: Vec<String> = (0..=u16::MAX)
+        .map(SyntaxKind::from)
+        .take_while(|kind| *kind != SyntaxKind::ERROR)
+        .filter_map(|kind| {
+            let name = format!("{kind:?}");
+            name.strip_prefix("KW_")
+                .or_else(|| name.strip_suffix("_KW"))
+                .map(str::to_owned)
+        })
+        .collect();
+    words.extend(
+        [
+            "INF",
+            "INFINITY",
+            "NAN",
+            "START",
+            "NORMALIZED",
+            "NFC",
+            "NFD",
+            "NFKC",
+            "NFKD",
+            "TYPED",
+            "DEFINE",
+            "NEXT",
+            "EXPLAIN",
+            "PROFILE",
+            "CYPHER",
+            "COLLECT",
+            "LET",
+            "INSERT",
+            "OFFSET",
+            "LABELED",
+            "GROUP",
+            "SEARCH",
+            "ALLREDUCE",
+            "BOTH",
+            "LEADING",
+            "TRAILING",
+        ]
+        .map(str::to_owned),
+    );
+    let lower: Vec<String> = words.iter().map(|w| w.to_lowercase()).collect();
+    words.extend(lower);
+    words
+}
+
+/// A name that needs backticks keeps them in every position it can take.
+///
+/// Unit: `ToCypher for SymbolicName` / invocation names
+/// Precondition: Each keyword, `INF`, `INFINITY` and `NAN`, upper and lower
+/// case, written with backticks as a variable, path variable, alias, label,
+/// relationship type, property key, map key, parameter, function name,
+/// namespace, procedure name, `YIELD` field, index and constraint name,
+/// dropped index and constraint name, graph name, a parameter naming an
+/// index, a database or pattern properties, and a standalone procedure.
+/// Expectation: Each query prints to one that parses to the same AST and
+/// prints the same again.
+#[cfg(feature = "serde")]
+#[test]
+fn rt_reserved_words_as_names() {
+    let templates = [
+        "WITH 1 AS {w} RETURN {w} AS x",
+        "MATCH {w} = (a)-->(b) RETURN {w} AS x",
+        "MATCH ({w}) RETURN {w} AS x",
+        "MATCH ()-[{w}]->() RETURN {w} AS x",
+        "UNWIND [1] AS {w} RETURN [{w} IN [1] | {w}] AS x",
+        "RETURN 1 AS {w}",
+        "MATCH (n:{w})-[:{w}]->() WHERE n IS {w} RETURN n:{w} AS x",
+        "MATCH (n {{{w}: 1}}) SET n.{w} = 1 RETURN n{{.{w}}} AS x",
+        "RETURN {{{w}: 1}}.{w} AS x, ${w} AS y",
+        "RETURN {w}(1) AS x",
+        "RETURN {w}.f(1) AS x",
+        "RETURN f.{w}(1) AS x",
+        "CALL {w}.p() YIELD {w} RETURN {w} AS x",
+        "CALL p.{w}()",
+        "CREATE INDEX {w} FOR (n:A) ON (n.x)",
+        "CREATE CONSTRAINT {w} FOR (n:A) REQUIRE n.x IS UNIQUE",
+        "DROP INDEX {w}",
+        "DROP CONSTRAINT {w} IF EXISTS",
+        "USE {w} MATCH (n) RETURN n",
+        "DROP INDEX ${w}",
+        "CREATE INDEX ${w} FOR (n:A) ON (n.x)",
+        "SHOW DATABASE ${w}",
+        "SHOW DATABASE {w}",
+        "SHOW INDEXES YIELD name, {w} RETURN *",
+        "SHOW INDEXES YIELD {w} AS x WHERE x RETURN x",
+        "USE {w}.{w} MATCH (n) RETURN n",
+        "CALL p() YIELD {w} AS x RETURN x",
+        "CALL p() YIELD {w}",
+        "CREATE INDEX {w} IF NOT EXISTS FOR (n:A) ON (n.x)",
+        "MATCH (n ${w}) RETURN n",
+        "CALL {w}()",
+        "CALL {w}() YIELD a RETURN a",
+        "CALL p.{w}",
+        "CALL {w}",
+        "WITH 'NFC' AS {w} RETURN normalize('a', {w}) AS x, trim({w}) AS y",
+        "WITH {{a: 1}} AS {w} RETURN {w}{{.a}} AS x, {w}.a AS y",
+        "WITH [1] AS {w} RETURN {w}[0] AS x, {w}[0..1] AS y",
+        "MATCH ({w}) WHERE {w}.p = 1 AND {w}:A RETURN DISTINCT {w} AS x ORDER BY {w}",
+        "WITH 1 AS {w} RETURN f({w}) AS x, -{w} AS y, NOT {w} AS z, {w} IS NULL AS u",
+        "WITH 1 AS {w} RETURN CASE {w} WHEN {w} THEN {w} ELSE {w} END AS x, [{w}, {w}] AS y",
+        "WITH 1 AS {w} WITH {w}, {w} + 1 AS y RETURN {w} AS x",
+        "MATCH ({w}) SET {w}.p = 1, {w}:A REMOVE {w}.q DELETE {w}",
+        "MATCH ({w}) RETURN {w}",
+        "WITH 1 AS {w} RETURN {w} AS x SKIP {w} LIMIT {w}",
+    ];
+    let mut failures = Vec::new();
+    for word in reserved_words() {
+        for template in templates {
+            let query = template.replace("{w}", &format!("`{word}`"));
+            let query = query.replace("{{", "{").replace("}}", "}");
+            let Ok(ast) = parse(&query) else {
+                failures.push(format!("does not parse: {query}"));
+                continue;
+            };
+            let printed = ast.to_cypher();
+            match parse(&printed) {
+                Ok(reparsed) if shape(&reparsed) == shape(&ast) => {
+                    if reparsed.to_cypher() != printed {
+                        failures.push(format!("unstable: {query} -> {printed}"));
+                    }
+                }
+                Ok(_) => failures.push(format!("changes the AST: {query} -> {printed}")),
+                Err(_) => failures.push(format!("does not reparse: {query} -> {printed}")),
+            }
+        }
+    }
+    check!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// The result column names of `query`'s final `RETURN`.
+fn columns(query: &decypher::Query) -> Vec<String> {
+    let decypher::ast::QueryBody::SingleQuery(single) = &query.statements[0].body else {
+        panic!("not a single query");
+    };
+    let ret = single.final_return().expect("a RETURN");
+    ret.items.iter().map(|item| item.column().0).collect()
+}
+
+/// An item without an alias prints as written, so its result column keeps
+/// its name.
+///
+/// Unit: `ToCypher for ProjectionItem`
+/// Precondition: `count(*)`, a call with odd case and spacing, and literals
+/// in lower case, each without an alias; and the same with an alias.
+/// Expectation: The unaliased items print as written and the column names
+/// survive a reprint; aliased items print in the canonical form.
+#[test]
+fn rt_column_names_survive_printing() {
+    for (query, printed) in [
+        ("RETURN count(*)", "RETURN count(*);"),
+        (
+            "MATCH (n) RETURN aVg(    n.aGe     )",
+            "MATCH (n) RETURN aVg(    n.aGe     );",
+        ),
+        ("RETURN null OR [null]", "RETURN null OR [null];"),
+        (
+            "RETURN count(*) AS c, null AS n",
+            "RETURN COUNT(*) AS c, NULL AS n;",
+        ),
+        (
+            "MATCH (n) RETURN n.type, COUNT { RETURN count(*) } ",
+            "MATCH (n) RETURN n.type, COUNT { RETURN count(*) };",
+        ),
+    ] {
+        let ast = parse(query).unwrap();
+        let emitted = ast.to_cypher();
+        check!(emitted == printed, "query: {query}");
+        check!(
+            columns(&parse(&emitted).unwrap()) == columns(&ast),
+            "query: {query}"
+        );
+    }
+}
+
+/// A rewritten item prints from the AST, not from its stale source text.
+///
+/// Unit: `ToCypher for ProjectionItem`
+/// Precondition: `RETURN n.type` with the key renamed to `Type`, and
+/// `RETURN 'a'` with the value changed to `b`, both leaving
+/// `expression_text` as it was; and `RETURN n.x` whose text was set to
+/// more than the item (`n.x LIMIT 1`, `DISTINCT n.x`, `n.x // c`).
+/// Expectation: Each prints the new expression.
+#[test]
+fn rt_rewritten_item_ignores_stale_text() {
+    use decypher::ast::expr::{Expression, Literal};
+    let mut ast = parse("MATCH (n) RETURN n.type").unwrap();
+    let Expression::PropertyLookup { property, .. } = first_return_item(&mut ast) else {
+        panic!("not a property lookup");
+    };
+    property.name.name = "Type".to_owned();
+    check!(ast.to_cypher() == "MATCH (n) RETURN n.Type;");
+
+    let mut ast = parse("RETURN 'a'").unwrap();
+    let Expression::Literal(Literal::String(s)) = first_return_item(&mut ast) else {
+        panic!("not a string");
+    };
+    s.value = "b".to_owned();
+    s.raw = None;
+    check!(ast.to_cypher() == "RETURN 'b';");
+
+    // Text that is more than the item is not printed as it.
+    for text in ["n.x LIMIT 1", "DISTINCT n.x", "n.x // c"] {
+        let mut ast = parse("MATCH (n) RETURN n.x").unwrap();
+        first_return(&mut ast).items[0].expression_text = text.to_owned();
+        check!(ast.to_cypher() == "MATCH (n) RETURN n.x;", "text: {text}");
+    }
+}
+
+/// `\u` takes exactly four hex digits and `\U` eight, as the lexer reads
+/// them.
+///
+/// Unit: string literal decoding
+/// Precondition: `'\u0041BC'`, `'\u0001b'` and `'\U0001F600!'`.
+/// Expectation: `ABC`, a control character before `b`, and the emoji
+/// before `!`; the first two read more digits and failed before.
+#[test]
+fn rt_unicode_escape_lengths() {
+    for (query, value) in [
+        (r"RETURN '\u0041BC' AS s", "ABC"),
+        (r"RETURN '\u0001b' AS s", "\u{1}b"),
+        (r"RETURN '\U0001F600!' AS s", "\u{1F600}!"),
+    ] {
+        let mut ast = parse(query).unwrap_or_else(|e| panic!("{query}: {e}"));
+        check!(
+            string_value(first_return_item(&mut ast)) == value,
+            "query: {query}"
+        );
+    }
 }
 
 /// Floats print in their shortest round-trip form, which parses back.
@@ -2956,7 +3510,7 @@ fn rt_clause_keyword_reproducers() {
         ),
         (
             "WITH 1 AS all RETURN all NEXT RETURN 1 AS y",
-            "WITH 1 AS `all` RETURN `all` NEXT RETURN 1 AS y;",
+            "WITH 1 AS all RETURN all NEXT RETURN 1 AS y;",
         ),
         (
             "MATCH (from) REMOVE from:Person RETURN from",

@@ -378,6 +378,9 @@ pub enum SyntaxKind {
     LOCAL_FIELDS,
     // One `name [[::] type] [= default]` of `LOCAL_FIELDS`.
     LOCAL_FIELD,
+    // `EXPLAIN`, `PROFILE`, or `CYPHER` with its settings
+    // (`CYPHER runtime=pipelined`), before a statement.
+    QUERY_OPTION,
 
     /* Error node */
     ERROR,

@@ -22,9 +22,34 @@ use crate::error::Span;
 #[cfg_attr(feature = "serde", derive(serde::Serialize))]
 pub struct Query {
     /// The top-level statements in the source, in order.
-    pub statements: Vec<QueryBody>,
+    pub statements: Vec<Statement>,
     /// Byte-offset span covering the entire source.
     pub span: Span,
+}
+
+/// A top-level statement with the query options written before it.
+#[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize))]
+pub struct Statement {
+    /// `EXPLAIN`, `PROFILE` and `CYPHER …` before the statement, in source
+    /// order. They change how Neo4j runs the statement (`EXPLAIN` only
+    /// plans it), not what it means, so semantic analysis ignores them.
+    pub options: Vec<QueryOption>,
+    /// The statement itself.
+    pub body: QueryBody,
+}
+
+/// A query option before a statement.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize))]
+pub enum QueryOption {
+    /// `EXPLAIN`: plan the statement without running it.
+    Explain,
+    /// `PROFILE`: run the statement and report its plan.
+    Profile,
+    /// `CYPHER …`: the settings after `CYPHER` as written
+    /// (`runtime=pipelined`, `5`), empty for a bare `CYPHER`.
+    Cypher(String),
 }
 
 /// A single top-level statement in a query source.

@@ -68,7 +68,8 @@ export interface ParseOutput {
 
 /** Root of the typed AST (`decypher::ast::Query`). */
 export interface Query {
-  statements: unknown[];
+  /** Each statement: its `options` (`"Explain"`, `"Profile"`, `{ "Cypher": "…" }`) and its `body`. */
+  statements: { options: unknown[]; body: unknown }[];
   span: Span;
 }
 

@@ -87,8 +87,11 @@ pub fn lower(query: &Query, config: &LowerConfig) -> Result<HirQuery, Diagnostic
             .map(HirDiagnostic::from),
     );
 
+    // The options before a statement (`EXPLAIN`, `PROFILE`, `CYPHER …`) are
+    // ignored: they change how Neo4j runs it, not what it reads or writes,
+    // so `EXPLAIN … DELETE` still lowers as a write.
     for stmt in &query.statements {
-        let stmt_parts = ctx.lower_query_body(stmt);
+        let stmt_parts = ctx.lower_query_body(&stmt.body);
         parts.extend(stmt_parts);
     }
 

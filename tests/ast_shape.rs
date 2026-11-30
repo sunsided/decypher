@@ -17,7 +17,7 @@ use decypher::parse;
 #[test]
 fn test_match_return_has_return_body() {
     let query = parse("MATCH (n) RETURN n;").unwrap();
-    match &query.statements[0] {
+    match &query.statements[0].body {
         QueryBody::SingleQuery(sq) => match &sq.kind {
             decypher::ast::query::SingleQueryKind::SinglePart(spq) => match &spq.body {
                 SinglePartBody::Return(ret) => {
@@ -40,7 +40,7 @@ fn test_match_return_has_return_body() {
 #[test]
 fn test_match_create_has_updating_body() {
     let query = parse("MATCH (a) CREATE (a)-[:KNOWS]->(b);").unwrap();
-    match &query.statements[0] {
+    match &query.statements[0].body {
         QueryBody::SingleQuery(sq) => match &sq.kind {
             decypher::ast::query::SingleQueryKind::SinglePart(spq) => match &spq.body {
                 SinglePartBody::None => {
@@ -63,7 +63,7 @@ fn test_match_create_has_updating_body() {
 #[test]
 fn test_optional_match_flag() {
     let query = parse("OPTIONAL MATCH (n) RETURN n;").unwrap();
-    match &query.statements[0] {
+    match &query.statements[0].body {
         QueryBody::SingleQuery(sq) => match &sq.kind {
             decypher::ast::query::SingleQueryKind::SinglePart(spq) => match &spq.clauses[0] {
                 QueryClause::Reading(decypher::ast::query::ReadingClause::Match(m)) => {
@@ -85,7 +85,7 @@ fn test_optional_match_flag() {
 #[test]
 fn test_unwind_has_expression_and_variable() {
     let query = parse("UNWIND [1, 2, 3] AS x RETURN x;").unwrap();
-    match &query.statements[0] {
+    match &query.statements[0].body {
         QueryBody::SingleQuery(sq) => match &sq.kind {
             decypher::ast::query::SingleQueryKind::SinglePart(spq) => match &spq.clauses[0] {
                 QueryClause::Reading(decypher::ast::query::ReadingClause::Unwind(u)) => {
@@ -108,7 +108,7 @@ fn test_unwind_has_expression_and_variable() {
 #[test]
 fn test_pattern_has_node() {
     let query = parse("MATCH (n:Person) RETURN n;").unwrap();
-    match &query.statements[0] {
+    match &query.statements[0].body {
         QueryBody::SingleQuery(sq) => {
             match &sq.kind {
                 decypher::ast::query::SingleQueryKind::SinglePart(spq) => {
@@ -148,7 +148,7 @@ fn test_union_has_two_queries() {
     let query =
         parse("MATCH (n:Person) RETURN n.name UNION MATCH (m:Movie) RETURN m.title;").unwrap();
     check!(query.statements.len() == 1);
-    let QueryBody::Composite(ns) = &query.statements[0] else {
+    let QueryBody::Composite(ns) = &query.statements[0].body else {
         panic!("expected a composite statement");
     };
     check!(ns.parts.len() == 1);
@@ -185,7 +185,7 @@ fn test_range_is_a_function_invocation() {
     use decypher::ast::expr::Expression;
 
     let query = parse("RETURN range(0, 3) AS r;").unwrap();
-    let QueryBody::SingleQuery(sq) = &query.statements[0] else {
+    let QueryBody::SingleQuery(sq) = &query.statements[0].body else {
         panic!("expected SingleQuery");
     };
     let decypher::ast::query::SingleQueryKind::SinglePart(spq) = &sq.kind else {
@@ -215,7 +215,7 @@ fn test_range_with_step_has_three_arguments() {
     use decypher::ast::expr::Expression;
 
     let query = parse("RETURN range(0, 10, 2) AS r;").unwrap();
-    let QueryBody::SingleQuery(sq) = &query.statements[0] else {
+    let QueryBody::SingleQuery(sq) = &query.statements[0].body else {
         panic!("expected SingleQuery");
     };
     let decypher::ast::query::SingleQueryKind::SinglePart(spq) = &sq.kind else {
@@ -245,10 +245,25 @@ fn test_range_is_still_a_valid_variable_name() {
     check!(result.is_ok(), "{:?}", result.err());
 }
 
-/// Asserts that `input` parses and prints back as `expected`.
+/// Drops the source text of every projection item, so that items print in
+/// the printer's own form, as in an AST built in code, rather than as
+/// written.
+struct ForgetSourceText;
+
+impl decypher::ast::visit::VisitMut for ForgetSourceText {
+    fn visit_projection_item(&mut self, node: &mut decypher::ast::clause::ProjectionItem) {
+        node.expression_text.clear();
+        decypher::ast::visit::walk_projection_item_mut(self, node);
+    }
+}
+
+/// Asserts that `input` parses and, without the source text of its items,
+/// prints as `expected`.
 fn check_roundtrip(input: &str, expected: &str) {
     use decypher::ast::ToCypher;
-    let query = parse(input).unwrap_or_else(|e| panic!("failed to parse {input:?}: {e}"));
+    use decypher::ast::visit::VisitMut;
+    let mut query = parse(input).unwrap_or_else(|e| panic!("failed to parse {input:?}: {e}"));
+    ForgetSourceText.visit_query(&mut query);
     check!(query.to_cypher() == expected, "input: {input}");
 }
 
@@ -375,7 +390,7 @@ fn test_flat_chains_are_kept_whole() {
         "MATCH (n {flag: 1 = $x}) RETURN n",
         "MATCH (a) RETURN [a.l[1], a.l[0]] AS x",
         "MATCH (a) WITH a ORDER BY [a.l[1]] + a.l RETURN a",
-        "MATCH (u) WITH {key: collect(u)} AS m DETACH DELETE m.key[0], u",
+        "MATCH (u) WITH {k: collect(u)} AS m DETACH DELETE m.k[0], u",
         "UNWIND [[1]] AS l WITH l UNWIND l AS x RETURN x",
         "UNWIND a.b[0] AS x RETURN x",
         "MATCH (n) RETURN n SKIP $s + 1 LIMIT $l * 2",
@@ -789,7 +804,7 @@ fn test_wildcard_label() {
 /// The expression of the first item of `RETURN <expr>`.
 fn returned_expression(query: &str) -> decypher::ast::expr::Expression {
     let parsed = parse(query).unwrap();
-    let QueryBody::SingleQuery(sq) = &parsed.statements[0] else {
+    let QueryBody::SingleQuery(sq) = &parsed.statements[0].body else {
         panic!("expected SingleQuery");
     };
     let decypher::ast::query::SingleQueryKind::SinglePart(spq) = &sq.kind else {

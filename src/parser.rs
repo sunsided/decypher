@@ -196,27 +196,39 @@ impl<'a> Parser<'a> {
                 continue;
             }
 
-            // Optional query options that can prefix a statement.
-            while self.at_bare_word("EXPLAIN") || self.at_bare_word("PROFILE") {
-                self.bump();
-                self.skip_trivia();
-            }
-
-            // Neo4j query option prelude, e.g.:
-            // CYPHER runtime=pipelined
-            if self.at_bare_word("CYPHER") {
-                self.bump();
-                self.skip_trivia();
-                while self.current_len() > 0
-                    && !self.is_statement_start()
-                    && !self.at(SyntaxKind::SEMICOLON)
-                {
-                    self.bump();
-                    self.skip_trivia();
+            // Query options before a statement, in any order, each a
+            // `QUERY_OPTION`: `EXPLAIN`, `PROFILE`, or `CYPHER` with the
+            // Neo4j settings after it (`CYPHER runtime=pipelined`).
+            let mut has_options = false;
+            loop {
+                let explain = self.at_bare_word("EXPLAIN") || self.at_bare_word("PROFILE");
+                if !explain && !self.at_bare_word("CYPHER") {
+                    break;
                 }
+                has_options = true;
+                self.start_node(SyntaxKind::QUERY_OPTION);
+                self.bump();
+                if !explain {
+                    self.skip_trivia();
+                    while self.current_len() > 0
+                        && !self.is_statement_start()
+                        && !self.at(SyntaxKind::SEMICOLON)
+                        && !self.at_bare_word("EXPLAIN")
+                        && !self.at_bare_word("PROFILE")
+                    {
+                        self.bump();
+                        self.skip_trivia();
+                    }
+                }
+                self.builder.finish_node();
+                self.skip_trivia();
             }
 
-            if self.current_len() == 0 {
+            if self.current_len() == 0 || (has_options && self.at(SyntaxKind::SEMICOLON)) {
+                // Options apply to the statement after them; there is none.
+                if has_options {
+                    self.error_here(&[Expected::Category(Cow::Borrowed("clause"))]);
+                }
                 break;
             }
             // `USE` (`USE db MATCH …`) and `SHOW` start statements, parsed
@@ -873,7 +885,7 @@ fn kind_to_str(kind: SyntaxKind) -> Cow<'static, str> {
 /// Whether a token of `kind` starts a clause (or a statement such as
 /// `SHOW` or `DROP`). Bare-word clauses (`LET`, `OFFSET`) are not covered:
 /// use `Parser::is_clause_start`, which adds them.
-fn starts_clause(kind: SyntaxKind) -> bool {
+pub(crate) fn starts_clause(kind: SyntaxKind) -> bool {
     matches!(
         kind,
         SyntaxKind::KW_FILTER

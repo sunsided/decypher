@@ -8,7 +8,7 @@ fn ast_serialises_to_json_with_spans() {
     let value = serde_json::to_value(&query).unwrap();
 
     assert_eq!(value["span"], json!({ "start": 0, "end": 25 }));
-    let single = &value["statements"][0]["SingleQuery"]["kind"]["SinglePart"];
+    let single = &value["statements"][0]["body"]["SingleQuery"]["kind"]["SinglePart"];
     let pattern = &single["clauses"][0]["Reading"]["Match"]["pattern"]["parts"][0];
     let node = &pattern["anonymous"]["element"]["Path"]["start"];
     assert_eq!(node["variable"]["name"]["name"], "n");

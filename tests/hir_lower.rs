@@ -1629,6 +1629,37 @@ fn analyze_local_calls() {
     check!(decypher::sema::analyze(&ast).is_ok());
 }
 
+/// Query options do not change what a statement lowers to.
+///
+/// Unit: `analyze()`
+/// Precondition: `MATCH (n) DETACH DELETE n` with `EXPLAIN`, `PROFILE` and
+/// `CYPHER runtime=pipelined` before it.
+/// Expectation: Each analyzes to the operations of the bare statement,
+/// a delete included: `EXPLAIN` does not turn the HIR into a read.
+#[test]
+fn query_options_lower_like_the_bare_statement() {
+    let kinds = |query: &str| -> Vec<String> {
+        analyze(query)
+            .unwrap_or_else(|e| panic!("{query}: {e}"))
+            .parts
+            .iter()
+            .flat_map(|part| &part.operations)
+            .map(|op| {
+                format!("{op:?}")
+                    .split(['(', ' '])
+                    .next()
+                    .unwrap()
+                    .to_owned()
+            })
+            .collect()
+    };
+    let bare = kinds("MATCH (n) DETACH DELETE n");
+    check!(bare.iter().any(|kind| kind == "Delete"));
+    for prefix in ["EXPLAIN", "PROFILE", "CYPHER runtime=pipelined"] {
+        check!(kinds(&format!("{prefix} MATCH (n) DETACH DELETE n")) == bare);
+    }
+}
+
 /// Operations follow the source order of reading and updating clauses.
 ///
 /// Unit: `analyze()` / clause lowering order

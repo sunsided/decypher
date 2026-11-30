@@ -33,6 +33,12 @@ use crate::ast::pattern::*;
 use crate::ast::procedure::*;
 use crate::ast::query::*;
 use crate::ast::schema::*;
+use crate::parser::grammar::expr::{
+    Prec, continues_expression, keyword_can_be_name, keyword_starts_call,
+};
+use crate::parser::lexer::keyword_kind;
+use crate::parser::starts_clause;
+use crate::syntax::SyntaxKind;
 
 pub trait ToCypher {
     /// Serialise this AST node to a Cypher string.
@@ -125,6 +131,27 @@ impl ToCypher for Query {
             stmt.write_cypher(w)?;
         }
         write!(w, ";")
+    }
+}
+
+impl ToCypher for Statement {
+    fn write_cypher(&self, w: &mut dyn fmt::Write) -> fmt::Result {
+        for option in &self.options {
+            option.write_cypher(w)?;
+            w.write_char(' ')?;
+        }
+        self.body.write_cypher(w)
+    }
+}
+
+impl ToCypher for QueryOption {
+    fn write_cypher(&self, w: &mut dyn fmt::Write) -> fmt::Result {
+        match self {
+            QueryOption::Explain => w.write_str("EXPLAIN"),
+            QueryOption::Profile => w.write_str("PROFILE"),
+            QueryOption::Cypher(settings) if settings.is_empty() => w.write_str("CYPHER"),
+            QueryOption::Cypher(settings) => write!(w, "CYPHER {settings}"),
+        }
     }
 }
 
@@ -796,9 +823,62 @@ impl ToCypher for Return {
     }
 }
 
+std::thread_local! {
+    /// Set while [`written_text`] checks an item, so that the items of a
+    /// subquery inside it print from the AST and the check stays linear in
+    /// the nesting depth.
+    static CHECKING_WRITTEN_TEXT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// The expression of `item` as written in the source, if it still means
+/// what the AST says: it parses alone to an expression that prints like
+/// `item`'s. An item without an alias names its result column after that
+/// text (`count(*)`, `aVg(    n.aGe     )`), so printing it keeps the column
+/// name, where the printed form (`COUNT(*)`) would change it. A rewrite
+/// that changed the expression but not the text gets the printed form.
+fn written_text(item: &ProjectionItem) -> Option<&str> {
+    if item.alias.is_some()
+        || matches!(item.expression, Expression::Variable(_))
+        || item.expression_text.is_empty()
+        || CHECKING_WRITTEN_TEXT.get()
+    {
+        return None;
+    }
+    CHECKING_WRITTEN_TEXT.set(true);
+    let same = crate::parse(format!("RETURN {}", item.expression_text).as_str())
+        .ok()
+        .and_then(|query| match query.statements.as_slice() {
+            [
+                Statement {
+                    body: QueryBody::SingleQuery(single),
+                    ..
+                },
+            ] => single
+                .final_return()
+                .and_then(|ret| match ret.items.as_slice() {
+                    // The whole text is the item: not `n.x LIMIT 1`, nor
+                    // one that ends in a `//` comment.
+                    [parsed]
+                        if parsed.alias.is_none()
+                            && parsed.expression_text == item.expression_text =>
+                    {
+                        Some(parsed.expression.to_cypher() == item.expression.to_cypher())
+                    }
+                    _ => None,
+                }),
+            _ => None,
+        })
+        .unwrap_or(false);
+    CHECKING_WRITTEN_TEXT.set(false);
+    same.then_some(item.expression_text.as_str())
+}
+
 impl ToCypher for ProjectionItem {
     fn write_cypher(&self, w: &mut dyn fmt::Write) -> fmt::Result {
-        self.expression.write_cypher(w)?;
+        match written_text(self) {
+            Some(text) => w.write_str(text)?,
+            None => self.expression.write_cypher(w)?,
+        }
         if let Some(alias) = &self.alias {
             write!(w, " AS ")?;
             alias.write_cypher(w)?;
@@ -1121,7 +1201,7 @@ impl ToCypher for Expression {
             Expression::Variable(v) => v.write_cypher(w),
             Expression::Parameter(p) => p.write_cypher(w),
             Expression::PropertyLookup { base, property, .. } => {
-                base.write_cypher(w)?;
+                write_left(base, Prec::POSTFIX, w)?;
                 write!(w, ".")?;
                 property.write_cypher(w)
             }
@@ -1129,28 +1209,37 @@ impl ToCypher for Expression {
                 write_node_labels(w, base, labels, false)
             }
             Expression::BinaryOp { op, lhs, rhs, .. } => {
-                lhs.write_cypher(w)?;
+                let level = binary_level(*op);
+                write_left(lhs, level, w)?;
                 write!(w, " ")?;
                 op.write_cypher(w)?;
                 write!(w, " ")?;
-                rhs.write_cypher(w)
+                write_right(rhs, level.next(), w)
             }
             Expression::UnaryOp { op, operand, .. } => {
                 op.write_cypher(w)?;
-                operand.write_cypher(w)
+                write_right(operand, unary_level(*op), w)
             }
             Expression::Comparison { lhs, operators, .. } => {
-                lhs.write_cypher(w)?;
-                for (cop, rhs) in operators {
+                let (level, slot) = comparison_levels(operators);
+                // `a = b` on the left of another `=` would join its chain
+                // (`a = b = c`), so it keeps its parentheses.
+                let joins_chain = level == Prec::COMPARISON && is_relational_chain(lhs);
+                write_wrapped(lhs, joins_chain || !left_fits(lhs, level), w)?;
+                for (i, (cop, rhs)) in operators.iter().enumerate() {
                     write!(w, " ")?;
                     cop.write_cypher(w)?;
                     write!(w, " ")?;
-                    rhs.write_cypher(w)?;
+                    if i + 1 < operators.len() {
+                        write_wrapped(rhs, !fits_slot(rhs, slot) || !left_fits(rhs, level), w)?;
+                    } else {
+                        write_right(rhs, slot, w)?;
+                    }
                 }
                 Ok(())
             }
             Expression::ListIndex { list, index, .. } => {
-                list.write_cypher(w)?;
+                write_left(list, Prec::POSTFIX, w)?;
                 write!(w, "[")?;
                 index.write_cypher(w)?;
                 write!(w, "]")
@@ -1158,7 +1247,7 @@ impl ToCypher for Expression {
             Expression::ListSlice {
                 list, start, end, ..
             } => {
-                list.write_cypher(w)?;
+                write_left(list, Prec::POSTFIX, w)?;
                 write!(w, "[")?;
                 if let Some(s) = start {
                     s.write_cypher(w)?;
@@ -1170,9 +1259,9 @@ impl ToCypher for Expression {
                 write!(w, "]")
             }
             Expression::In { lhs, rhs, .. } => {
-                lhs.write_cypher(w)?;
+                write_left(lhs, Prec::PREDICATE, w)?;
                 write!(w, " IN ")?;
-                rhs.write_cypher(w)
+                write_right(rhs, Prec::ADD_SUB, w)
             }
             Expression::Trim {
                 spec,
@@ -1203,7 +1292,7 @@ impl ToCypher for Expression {
                 form,
                 ..
             } => {
-                operand.write_cypher(w)?;
+                write_left(operand, Prec::PREDICATE, w)?;
                 write!(w, " IS ")?;
                 if *negated {
                     write!(w, "NOT ")?;
@@ -1219,7 +1308,7 @@ impl ToCypher for Expression {
                 type_name,
                 ..
             } => {
-                operand.write_cypher(w)?;
+                write_left(operand, Prec::PREDICATE, w)?;
                 write!(w, " IS ")?;
                 if *negated {
                     write!(w, "NOT ")?;
@@ -1229,7 +1318,7 @@ impl ToCypher for Expression {
             Expression::IsNull {
                 operand, negated, ..
             } => {
-                operand.write_cypher(w)?;
+                write_left(operand, Prec::PREDICATE, w)?;
                 if *negated {
                     write!(w, " IS NOT NULL")
                 } else {
@@ -1320,15 +1409,18 @@ impl ToCypher for NumberLiteral {
 
 impl ToCypher for StringLiteral {
     fn write_cypher(&self, w: &mut dyn fmt::Write) -> fmt::Result {
-        if let Some(raw) = &self.raw {
-            write!(w, "{}", raw)
-        } else {
-            write!(
-                w,
-                "'{}'",
-                self.value.replace('\\', "\\\\").replace('\'', "\\'")
-            )
+        // The source form, unless a rewrite changed `value` but not `raw`.
+        if let Some(raw) = &self.raw
+            && let Some(quote @ ('\'' | '"')) = raw.chars().next()
+            && raw.len() >= 2
+            && raw.ends_with(quote)
+            && raw_text_matches(&raw[1..raw.len() - 1], &[quote], &self.value)
+        {
+            return w.write_str(raw);
         }
+        w.write_char('\'')?;
+        write_escaped(&self.value, &['\''], w)?;
+        w.write_char('\'')
     }
 }
 
@@ -1338,7 +1430,19 @@ impl ToCypher for InterpolatedString {
         write!(w, "s{quote}")?;
         for part in &self.parts {
             match part {
-                InterpolatedPart::Text { raw, .. } => w.write_str(raw)?,
+                // As in the source, unless a rewrite changed `value` only.
+                InterpolatedPart::Text { raw, value }
+                    if raw_text_matches(
+                        &raw.replace("\\{", "{").replace("\\}", "}"),
+                        &[quote],
+                        value,
+                    ) && !has_bare(raw, &['{', '}']) =>
+                {
+                    w.write_str(raw)?;
+                }
+                InterpolatedPart::Text { value, .. } => {
+                    write_escaped(value, &[quote, '{', '}'], w)?;
+                }
                 InterpolatedPart::Expression(e) => {
                     w.write_char('{')?;
                     e.write_cypher(w)?;
@@ -1348,6 +1452,57 @@ impl ToCypher for InterpolatedString {
         }
         w.write_char(quote)
     }
+}
+
+/// Whether `content`, the text between the quotes of a string, stays inside
+/// them (no bare `quotes` or line break, no backslash at the end) and
+/// decodes to `value`.
+fn raw_text_matches(content: &str, quotes: &[char], value: &str) -> bool {
+    !has_bare(content, quotes)
+        && !has_bare(content, &['\n', '\r'])
+        && matches!(
+            crate::ast::build_cst::shared::decode_string_content(content, crate::error::Span::new(0, 0)),
+            (decoded, None) if decoded == value
+        )
+}
+
+/// Whether `text` has one of `chars` without a backslash before it, or ends
+/// in an unpaired backslash.
+fn has_bare(text: &str, chars: &[char]) -> bool {
+    let mut it = text.chars();
+    while let Some(c) = it.next() {
+        if c == '\\' {
+            if it.next().is_none() {
+                return true;
+            }
+        } else if chars.contains(&c) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Writes `value` as string text: a backslash before `\\` and each of
+/// `special`, and an escape for each control character: `\n` and the other
+/// short forms, else `\uXXXX`.
+fn write_escaped(value: &str, special: &[char], w: &mut dyn fmt::Write) -> fmt::Result {
+    for c in value.chars() {
+        match c {
+            '\\' => w.write_str("\\\\")?,
+            '\n' => w.write_str("\\n")?,
+            '\r' => w.write_str("\\r")?,
+            '\t' => w.write_str("\\t")?,
+            '\u{8}' => w.write_str("\\b")?,
+            '\u{c}' => w.write_str("\\f")?,
+            c if c.is_control() => write!(w, "\\u{:04X}", u32::from(c))?,
+            c if special.contains(&c) => {
+                w.write_char('\\')?;
+                w.write_char(c)?;
+            }
+            c => w.write_char(c)?,
+        }
+    }
+    Ok(())
 }
 
 impl ToCypher for ListLiteral {
@@ -1385,7 +1540,7 @@ impl ToCypher for Parameter {
         if !self.name.name.is_empty() && self.name.name.bytes().all(|b| b.is_ascii_digit()) {
             write!(w, "{}", self.name.name)
         } else {
-            self.name.write_cypher(w)
+            write_name(&self.name.name, NamePosition::AfterSigil, w)
         }
     }
 }
@@ -1594,7 +1749,7 @@ impl ToCypher for CollectSubqueryExpression {
 impl ToCypher for LabelExpression {
     fn write_cypher(&self, w: &mut dyn fmt::Write) -> fmt::Result {
         match self {
-            LabelExpression::Static(sym) => sym.write_cypher(w),
+            LabelExpression::Static(sym) => write_name(&sym.name, NamePosition::Key, w),
             LabelExpression::Wildcard { .. } => write!(w, "%"),
             LabelExpression::Dynamic {
                 quantifier,
@@ -1723,7 +1878,7 @@ impl ToCypher for YieldItems {
 
 impl ToCypher for YieldItem {
     fn write_cypher(&self, w: &mut dyn fmt::Write) -> fmt::Result {
-        self.procedure_field.write_cypher(w)?;
+        write_name(&self.procedure_field.name, NamePosition::Variable, w)?;
         if let Some(alias) = &self.alias {
             write!(w, " AS ")?;
             alias.write_cypher(w)?;
@@ -1734,151 +1889,182 @@ impl ToCypher for YieldItem {
 
 impl ToCypher for Variable {
     fn write_cypher(&self, w: &mut dyn fmt::Write) -> fmt::Result {
-        self.name.write_cypher(w)
+        write_name(&self.name.name, NamePosition::Variable, w)
     }
 }
 
 impl ToCypher for SymbolicName {
     fn write_cypher(&self, w: &mut dyn fmt::Write) -> fmt::Result {
-        if is_safe_bare_identifier(&self.name) {
-            write!(w, "{}", self.name)
-        } else {
-            write_quoted(&self.name, w)
-        }
+        write_name(&self.name, NamePosition::Name, w)
     }
 }
 
 impl ToCypher for LabelName {
     fn write_cypher(&self, w: &mut dyn fmt::Write) -> fmt::Result {
-        self.name.write_cypher(w)
+        write_name(&self.name.name, NamePosition::Key, w)
     }
 }
 
 impl ToCypher for RelTypeName {
     fn write_cypher(&self, w: &mut dyn fmt::Write) -> fmt::Result {
-        self.name.write_cypher(w)
+        write_name(&self.name.name, NamePosition::Key, w)
     }
 }
 
 impl ToCypher for PropertyKeyName {
     fn write_cypher(&self, w: &mut dyn fmt::Write) -> fmt::Result {
-        self.name.write_cypher(w)
+        write_name(&self.name.name, NamePosition::Key, w)
+    }
+}
+
+/// Where a name is printed, for [`needs_backticks`].
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum NamePosition {
+    /// The variable before a map projection (`count{…}` would be a
+    /// subquery), and any name printed without a position of its own.
+    Name,
+    /// The name of an index, constraint or database in a command.
+    Command,
+    /// A variable or alias, path variables included, a graph name or a
+    /// `YIELD` field.
+    Variable,
+    /// A label, relationship type, property key or map key: after `:`,
+    /// `IS`, `.`, `{` or `,`, where the parser takes any word as a name.
+    Key,
+    /// The first part of a function or procedure name; `alone` when there
+    /// is no namespace (`count(n)`, not `count.f(n)`).
+    CallStart {
+        /// No namespace parts follow.
+        alone: bool,
+    },
+    /// After a `.` of a function or procedure name, or after the `$` of a
+    /// parameter: the parser takes any keyword it allows as a name there.
+    AfterSigil,
+}
+
+/// Whether `name` must be written with backticks at `position`, so that it
+/// reads back as the same name there. A name that is not a plain identifier
+/// always needs them. For a keyword (in any case, per the lexer's
+/// `keyword_kind`) it depends on what the parser takes in that position:
+///
+/// - [`NamePosition::Key`]: any keyword it allows as a name
+///   (`keyword_can_be_name`), so `n.type`, `(n:Node)` and `{key: 1}` stay
+///   bare; `TRUE`, `FALSE`, `NULL` and `WHERE` do not.
+/// - [`NamePosition::Variable`]: the same, except the keywords that start a
+///   clause (`starts_clause`: `ORDER`, `SKIP`, …), continue an expression
+///   (`continues_expression`: `IS`, `CONTAINS`, …), or shape one (`CASE` …
+///   `END`, `NOT`, `DISTINCT`, `UNION`); `Inf`, `Infinity` and `NaN`,
+///   which are floats; and the normal forms `NFC`, `NFD`, `NFKC` and `NFKD`,
+///   which `normalize(s, NFC)` reads as such.
+/// - [`NamePosition::Name`]: no keyword, nor `Inf`, `Infinity`, `NaN`,
+///   `START`, or `NORMALIZED`, `NFC`, `NFD`, `NFKC`, `NFKD` and `TYPED`, which
+///   continue `IS`: the strict rule, for the variable of a map projection
+///   and names printed without a position.
+/// - [`NamePosition::Command`]: any keyword it allows as a name, except
+///   `FOR`, `ON`, `IF`, `CONCURRENTLY`, `YIELD`, `WHERE` and `RETURN`, which
+///   may follow the name
+///   (`CREATE INDEX node FOR …`, `DROP INDEX node IF EXISTS`).
+/// - [`NamePosition::CallStart`]: no keyword, except that a call may start
+///   with `count(n)`, `type(r)` and the other [`keyword_starts_call`] words,
+///   and `exists(…)` alone. `nan(1)` is a call, not a float.
+/// - [`NamePosition::AfterSigil`]: after the `.` of a call or the `$` of a
+///   parameter, any keyword it allows as a name (`$type`).
+///
+/// `tests/roundtrip.rs` checks every keyword in every position.
+fn needs_backticks(name: &str, position: NamePosition) -> bool {
+    if !is_valid_identifier(name) {
+        return true;
+    }
+    let kind = keyword_kind(name);
+    let is_keyword = kind != SyntaxKind::IDENT;
+    match position {
+        // `TRUE`, `FALSE` and `NULL` are literals, and a `WHERE` after a
+        // label in a pattern starts its predicate.
+        NamePosition::Key => {
+            is_keyword && (!keyword_can_be_name(kind) || kind == SyntaxKind::KW_WHERE)
+        }
+        NamePosition::Variable => {
+            (is_keyword
+                && (!keyword_can_be_name(kind)
+                    || starts_clause(kind)
+                    || continues_expression(kind)
+                    || matches!(
+                        kind,
+                        SyntaxKind::KW_CASE
+                            | SyntaxKind::KW_WHEN
+                            | SyntaxKind::KW_THEN
+                            | SyntaxKind::KW_ELSE
+                            | SyntaxKind::KW_END
+                            | SyntaxKind::KW_NOT
+                            | SyntaxKind::KW_DISTINCT
+                            | SyntaxKind::KW_UNION
+                    )))
+                || matches!(
+                    name.to_ascii_uppercase().as_str(),
+                    "INF" | "INFINITY" | "NAN" | "NFC" | "NFD" | "NFKC" | "NFKD"
+                )
+        }
+        NamePosition::AfterSigil => is_keyword && !keyword_can_be_name(kind),
+        // The parser stops the name before the keywords that follow it.
+        NamePosition::Command => {
+            is_keyword
+                && (!keyword_can_be_name(kind)
+                    || matches!(
+                        kind,
+                        SyntaxKind::KW_FOR
+                            | SyntaxKind::KW_ON
+                            | SyntaxKind::KW_IF
+                            | SyntaxKind::KW_CONCURRENTLY
+                            | SyntaxKind::KW_YIELD
+                            | SyntaxKind::KW_WHERE
+                            | SyntaxKind::KW_RETURN
+                    ))
+        }
+        NamePosition::CallStart { alone } => {
+            is_keyword && !keyword_starts_call(kind) && !(alone && kind == SyntaxKind::KW_EXISTS)
+        }
+        NamePosition::Name => {
+            is_keyword
+                || matches!(
+                    name.to_ascii_uppercase().as_str(),
+                    "INF"
+                        | "INFINITY"
+                        | "NAN"
+                        | "START"
+                        | "NORMALIZED"
+                        | "NFC"
+                        | "NFD"
+                        | "NFKC"
+                        | "NFKD"
+                        | "TYPED"
+                )
+        }
+    }
+}
+
+/// Writes `name`, with backticks if [`needs_backticks`] at `position`.
+fn write_name(name: &str, position: NamePosition, w: &mut dyn fmt::Write) -> fmt::Result {
+    if needs_backticks(name, position) {
+        write!(w, "`{}`", name.replace('`', "``"))
+    } else {
+        w.write_str(name)
     }
 }
 
 /// Write the dotted name of a function or procedure invocation.
-///
-/// Before `(` the parser accepts some reserved words as plain names, so the
-/// quoting depends on the position rather than on the general keyword list:
-///
-/// - The first part stays bare unless the parser would read it as a clause,
-///   operator, literal or special form instead: `not(x)` is a negation,
-///   `distinct(x)` the projection modifier, `filter(…)` a list predicate.
-///   `count` and `exists` are fine on their own, which keeps `count(n)`
-///   unquoted, but not as a namespace (`exists.f(…)`).
-/// - After a `.`, only the literals `null`, `true` and `false` are ambiguous.
 fn write_invocation_name(parts: &[SymbolicName], w: &mut dyn fmt::Write) -> fmt::Result {
     for (i, part) in parts.iter().enumerate() {
-        let name = part.name.as_str();
-        let upper = name.to_uppercase();
-        let ambiguous = if i == 0 {
-            let builtin = parts.len() == 1 && matches!(upper.as_str(), "COUNT" | "EXISTS");
-            (!is_safe_bare_identifier(name) && !builtin)
-                || matches!(
-                    upper.as_str(),
-                    "FILTER"
-                        | "REDUCE"
-                        | "EXTRACT"
-                        | "ANY"
-                        | "NONE"
-                        | "SINGLE"
-                        | "FOREACH"
-                        | "USE"
-                        | "FINISH"
-                        | "LOAD"
-                        | "SHOW"
-                        | "STARTS"
-                        | "ENDS"
-                        | "CONTAINS"
-                )
+        let position = if i == 0 {
+            NamePosition::CallStart {
+                alone: parts.len() == 1,
+            }
         } else {
-            matches!(upper.as_str(), "NULL" | "TRUE" | "FALSE")
+            w.write_char('.')?;
+            NamePosition::AfterSigil
         };
-
-        if i > 0 {
-            write!(w, ".")?;
-        }
-        if is_valid_identifier(name) && !ambiguous {
-            write!(w, "{name}")?;
-        } else {
-            write_quoted(name, w)?;
-        }
+        write_name(&part.name, position, w)?;
     }
     Ok(())
-}
-
-fn write_quoted(name: &str, w: &mut dyn fmt::Write) -> fmt::Result {
-    write!(w, "`{}`", name.replace('`', "``"))
-}
-
-fn is_safe_bare_identifier(name: &str) -> bool {
-    if !is_valid_identifier(name) {
-        return false;
-    }
-    let is_keyword = matches!(
-        name.to_uppercase().as_str(),
-        "MATCH"
-            | "WHERE"
-            | "RETURN"
-            | "CREATE"
-            | "DELETE"
-            | "SET"
-            | "REMOVE"
-            | "WITH"
-            | "ORDER"
-            | "BY"
-            | "ASC"
-            | "DESC"
-            | "SKIP"
-            | "LIMIT"
-            | "UNION"
-            | "ALL"
-            | "DISTINCT"
-            | "OPTIONAL"
-            | "UNWIND"
-            | "MERGE"
-            | "ON"
-            | "AS"
-            | "IN"
-            | "IS"
-            | "NULL"
-            | "NOT"
-            | "AND"
-            | "OR"
-            | "XOR"
-            | "TRUE"
-            | "FALSE"
-            | "CASE"
-            | "WHEN"
-            | "THEN"
-            | "ELSE"
-            | "END"
-            | "EXISTS"
-            | "COUNT"
-            | "YIELD"
-            | "DETACH"
-            | "START"
-            | "CALL"
-            // After `IS` these start `IS [NFC|…] NORMALIZED` and `IS TYPED`,
-            // so a label with one of these names must be quoted there.
-            | "NORMALIZED"
-            | "NFC"
-            | "NFD"
-            | "NFKC"
-            | "NFKD"
-            | "TYPED"
-    );
-    !is_keyword
 }
 
 fn is_valid_identifier(name: &str) -> bool {
@@ -2058,7 +2244,7 @@ impl ToCypher for CreateIndex {
 impl ToCypher for CommandName {
     fn write_cypher(&self, w: &mut dyn fmt::Write) -> fmt::Result {
         match self {
-            CommandName::Name(name) => name.write_cypher(w),
+            CommandName::Name(name) => write_name(&name.name, NamePosition::Command, w),
             CommandName::Parameter(param) => param.write_cypher(w),
         }
     }
@@ -2104,7 +2290,7 @@ impl ToCypher for SchemaPattern {
         let write_labels = |w: &mut dyn fmt::Write| -> fmt::Result {
             for (i, label) in self.labels.iter().enumerate() {
                 write!(w, "{}", if i == 0 { ":" } else { "|" })?;
-                label.write_cypher(w)?;
+                write_name(&label.name, NamePosition::Key, w)?;
             }
             Ok(())
         };
@@ -2292,7 +2478,7 @@ impl ToCypher for GraphReference {
                     if i > 0 {
                         write!(w, ".")?;
                     }
-                    part.write_cypher(w)?;
+                    write_name(&part.name, NamePosition::Variable, w)?;
                 }
                 Ok(())
             }
@@ -2303,7 +2489,7 @@ impl ToCypher for GraphReference {
 
 impl ToCypher for ShowYieldItem {
     fn write_cypher(&self, w: &mut dyn fmt::Write) -> fmt::Result {
-        self.procedure_field.write_cypher(w)?;
+        write_name(&self.procedure_field.name, NamePosition::Variable, w)?;
         if let Some(alias) = &self.alias {
             write!(w, " AS ")?;
             alias.write_cypher(w)?;
@@ -2314,7 +2500,13 @@ impl ToCypher for ShowYieldItem {
 
 impl ToCypher for MapProjection {
     fn write_cypher(&self, w: &mut dyn fmt::Write) -> fmt::Result {
-        self.base.write_cypher(w)?;
+        // `count{…}`, `exists{…}` or `collect{…}` would start a subquery.
+        let base = &self.base.name.name;
+        if base.eq_ignore_ascii_case("collect") {
+            write!(w, "`{base}`")?;
+        } else {
+            write_name(base, NamePosition::Name, w)?;
+        }
         write!(w, "{{")?;
         for (i, item) in self.items.iter().enumerate() {
             if i > 0 {
@@ -2375,13 +2567,24 @@ fn write_node_labels(
     if labels.is_empty() {
         return base.write_cypher(w);
     }
-    let base_is_check = matches!(base, Expression::NodeLabels { .. });
-    if !force_is && !base_is_check && binds_like_postfix(base) {
+    if !force_is && labels_print_postfix(base) {
         base.write_cypher(w)?;
         return write_chain(w, labels);
     }
+    // `WHEN IS A:B` of a `CASE x`: the operand prints as nothing, so the
+    // inner check must take the `IS` form.
+    if let Expression::NodeLabels {
+        base: inner_base,
+        labels: inner_labels,
+        ..
+    } = base
+        && starts_with_case_operand(inner_base)
+    {
+        write_node_labels(w, inner_base, inner_labels, true)?;
+        return write_chain(w, labels);
+    }
     if let [label] = labels {
-        base.write_cypher(w)?;
+        write_left(base, Prec::PREDICATE, w)?;
         write!(w, " IS ")?;
         return label.write_cypher(w);
     }
@@ -2397,30 +2600,178 @@ fn write_node_labels(
     // Several labels on an operator expression: the parser attaches a `:`
     // chain to the last operand instead, so this does not come from parsing.
     let (first, rest) = labels.split_first().ok_or(fmt::Error)?;
-    base.write_cypher(w)?;
+    write_left(base, Prec::PREDICATE, w)?;
     write!(w, " IS ")?;
     first.write_cypher(w)?;
     write_chain(w, rest)
 }
 
-/// Whether a postfix `:Label` printed after `expr` attaches to all of it:
-/// an atom, a call, a property lookup or an index, and the postfix
-/// predicates `IS NULL`, `IS :: T` and `IS NORMALIZED`, after which the
-/// parser keeps reading postfix operators (`x IS NULL:A` checks the
-/// predicate), and a relationship pattern, whose `:` chain applies to the
-/// whole pattern. Not an operator expression, whose last operand would take
-/// the label, and not a negative number literal (printed with a `-`).
-fn binds_like_postfix(expr: &Expression) -> bool {
+/// Whether the labels of a check on `base` print as a postfix `:` chain
+/// (`n:A`) rather than with `IS` (`a + b IS A`): the base takes a postfix
+/// operator as a whole, is not itself a label check, and is not the empty
+/// operand of `CASE x WHEN IS A`.
+fn labels_print_postfix(base: &Expression) -> bool {
+    !matches!(
+        base,
+        Expression::NodeLabels { .. } | Expression::CaseOperand { .. }
+    ) && left_fits(base, Prec::POSTFIX)
+}
+
+/// Whether `expr` is a label check whose innermost base is the empty operand
+/// of an extended `CASE` alternative.
+fn starts_with_case_operand(expr: &Expression) -> bool {
     match expr {
-        Expression::Literal(Literal::Number { value, .. }) => match value {
-            NumberLiteral::Integer(i) => *i >= 0,
-            NumberLiteral::Float(f) => f.is_sign_positive(),
-        },
-        Expression::BinaryOp { .. }
-        | Expression::UnaryOp { .. }
-        | Expression::Comparison { .. }
-        | Expression::In { .. }
-        | Expression::NodeLabels { .. } => false,
-        _ => true,
+        Expression::CaseOperand { .. } => true,
+        Expression::NodeLabels { base, .. } => starts_with_case_operand(base),
+        _ => false,
     }
+}
+
+/// Writes `expr`, in parentheses when `wrap` is set.
+fn write_wrapped(expr: &Expression, wrap: bool, w: &mut dyn fmt::Write) -> fmt::Result {
+    if wrap {
+        write!(w, "(")?;
+        expr.write_cypher(w)?;
+        write!(w, ")")
+    } else {
+        expr.write_cypher(w)
+    }
+}
+
+/// Writes `expr` as the left operand of an operator at `level`, which follows
+/// it; see [`left_fits`].
+fn write_left(expr: &Expression, level: Prec, w: &mut dyn fmt::Write) -> fmt::Result {
+    write_wrapped(expr, !left_fits(expr, level), w)
+}
+
+/// Writes `expr` as the last operand of its parent, which the parser reads
+/// at `slot`; see [`fits_slot`].
+fn write_right(expr: &Expression, slot: Prec, w: &mut dyn fmt::Write) -> fmt::Result {
+    write_wrapped(expr, !fits_slot(expr, slot), w)
+}
+
+/// The level of an infix operator. Every infix operator is
+/// left-associative, `^` included.
+fn binary_level(op: BinaryOperator) -> Prec {
+    match op {
+        BinaryOperator::Or => Prec::OR,
+        BinaryOperator::Xor => Prec::XOR,
+        BinaryOperator::And => Prec::AND,
+        BinaryOperator::Add | BinaryOperator::Subtract | BinaryOperator::Concat => Prec::ADD_SUB,
+        BinaryOperator::Multiply | BinaryOperator::Divide | BinaryOperator::Modulo => {
+            Prec::MUL_DIV_MOD
+        }
+        BinaryOperator::Power => Prec::POWER,
+    }
+}
+
+/// The level at which the parser reads the operand of a prefix operator.
+fn unary_level(op: UnaryOperator) -> Prec {
+    match op {
+        UnaryOperator::Not => Prec::NOT,
+        UnaryOperator::Negate | UnaryOperator::Plus => Prec::UNARY_ADD_SUB,
+    }
+}
+
+/// The level of a comparison and the level its right operands are read at:
+/// `STARTS WITH`, `ENDS WITH` and `CONTAINS` are predicates whose right side
+/// is additive (`a STARTS WITH b + c`), the others are comparisons.
+// shortcut: a chain mixing a string operator with others is not produced by
+// the parser and prints at the level of its first operator; handle it if a
+// rewrite ever builds one.
+fn comparison_levels(operators: &[(ComparisonOperator, Box<Expression>)]) -> (Prec, Prec) {
+    match operators.first() {
+        Some((
+            ComparisonOperator::StartsWith
+            | ComparisonOperator::EndsWith
+            | ComparisonOperator::Contains,
+            _,
+        )) => (Prec::PREDICATE, Prec::ADD_SUB),
+        _ => (Prec::COMPARISON, Prec::PREDICATE),
+    }
+}
+
+/// Whether `expr` is a chain of `=`, `<>`, `<`, `>`, `<=` and `>=`, which a
+/// following one of these operators would extend instead of comparing.
+fn is_relational_chain(expr: &Expression) -> bool {
+    match expr {
+        Expression::Comparison { operators, .. } => operators.iter().all(|(op, _)| {
+            matches!(
+                op,
+                ComparisonOperator::Eq
+                    | ComparisonOperator::Ne
+                    | ComparisonOperator::Lt
+                    | ComparisonOperator::Gt
+                    | ComparisonOperator::Le
+                    | ComparisonOperator::Ge
+            )
+        }),
+        _ => false,
+    }
+}
+
+/// The level of `expr`'s outermost operator, or `None` for an atom, which
+/// fits anywhere.
+fn level(expr: &Expression) -> Option<Prec> {
+    match expr {
+        Expression::BinaryOp { op, .. } => Some(binary_level(*op)),
+        Expression::UnaryOp { op, .. } => Some(unary_level(*op)),
+        Expression::Literal(Literal::Number { value, .. }) if is_negative(value) => {
+            Some(Prec::UNARY_ADD_SUB)
+        }
+        Expression::Comparison { operators, .. } => Some(comparison_levels(operators).0),
+        Expression::In { .. }
+        | Expression::IsNull { .. }
+        | Expression::IsTyped { .. }
+        | Expression::IsNormalized { .. } => Some(Prec::PREDICATE),
+        Expression::NodeLabels { base, .. } if !labels_print_postfix(base) => Some(Prec::PREDICATE),
+        Expression::NodeLabels { .. }
+        | Expression::PropertyLookup { .. }
+        | Expression::ListIndex { .. }
+        | Expression::ListSlice { .. } => Some(Prec::POSTFIX),
+        _ => None,
+    }
+}
+
+/// Whether a number literal prints with a leading `-`.
+fn is_negative(value: &NumberLiteral) -> bool {
+    match value {
+        NumberLiteral::Integer(i) => *i < 0,
+        NumberLiteral::Float(f) => f.is_sign_negative() && !f.is_nan(),
+    }
+}
+
+/// Whether `expr`, printed bare as the last operand of its parent, stays
+/// whole when the parser reads it at `slot`. A prefix operator always does:
+/// the parser takes one wherever an operand starts (`1 + NOT x`).
+fn fits_slot(expr: &Expression, slot: Prec) -> bool {
+    match expr {
+        Expression::UnaryOp { .. } => true,
+        Expression::Literal(Literal::Number { value, .. }) if is_negative(value) => true,
+        _ => level(expr).is_none_or(|l| l >= slot),
+    }
+}
+
+/// Whether `expr`, printed bare before an operator at `level`, stays its
+/// left operand. The operator goes to the innermost operand still open on
+/// `expr`'s right edge whose slot admits it (`a + b * c` takes `* c` into
+/// `b`), so every such slot must be above `level`. A closed form (`x IS
+/// NULL`, `n.p`, an atom) leaves nothing open: the parser keeps reading
+/// operators after it (`x IS NULL + 1` adds to the predicate).
+fn left_fits(expr: &Expression, level: Prec) -> bool {
+    let (operand, slot) = match expr {
+        Expression::BinaryOp { op, rhs, .. } => (rhs.as_ref(), binary_level(*op).next()),
+        Expression::UnaryOp { op, operand, .. } => (operand.as_ref(), unary_level(*op)),
+        // `-5` is read as `-` before `5`.
+        Expression::Literal(Literal::Number { value, .. }) if is_negative(value) => {
+            return level < Prec::UNARY_ADD_SUB;
+        }
+        Expression::Comparison { operators, .. } => match operators.last() {
+            Some((_, rhs)) => (rhs.as_ref(), comparison_levels(operators).1),
+            None => return true,
+        },
+        Expression::In { rhs, .. } => (rhs.as_ref(), Prec::ADD_SUB),
+        _ => return true,
+    };
+    level < slot && (!fits_slot(operand, slot) || left_fits(operand, level))
 }

@@ -178,6 +178,14 @@ are marked **Breaking** below.
 
 ### Changed
 
+- **Breaking:** `Query::statements` holds the new `ast::Statement`, a
+  `body: QueryBody` with the `options: Vec<QueryOption>` written before it
+  (`QueryOption::Explain`, `Profile`, `Cypher(settings)`); read
+  `statement.body` where you matched a `QueryBody`. The CST wraps each
+  option in the new `SyntaxKind::QUERY_OPTION`. `analyze` ignores the
+  options, as they change how Neo4j runs a statement, not what it reads or
+  writes. Options with no statement after them (`EXPLAIN;`) are a syntax
+  error.
 - **Breaking:** a query part keeps its reading and updating clauses in
   source order, as Cypher 25 allows them in any order: `CREATE (a) MATCH (b)
   RETURN b` printed as `MATCH (b) CREATE (a) RETURN b`, and lowered its
@@ -272,6 +280,50 @@ are marked **Breaking** below.
 
 ### Fixed
 
+- `EXPLAIN`, `PROFILE` and `CYPHER …` before a statement are kept and
+  printed. They were dropped, so a printed `EXPLAIN MATCH (n) DETACH DELETE
+  n` deleted for real.
+- `to_cypher` puts backticks on a name exactly where the bare name would
+  not read back as the same name in that position. ``WITH 1 AS `inf` ``
+  printed `inf`, which reads back as a float, and ``RETURN `index`(1)``,
+  ``RETURN `node`.f(1)``, index and constraint names `for` and `if`, and
+  ``DROP INDEX `concurrently` `` printed bare and failed to parse. The rule
+  per position follows the parser: labels, relationship types, property
+  and map keys stay bare except `TRUE`, `FALSE`, `NULL` and `WHERE`;
+  variables stay bare except the keywords that start a clause, continue or
+  shape an expression (`ORDER`, `IS`, `CASE`, `NOT`, `DISTINCT`, …), the
+  float words and the normal forms (`NFC`, …); a call name, the variable of
+  a map projection and a command name have their own, stricter lists.
+- A `RETURN` item without an alias prints as written when that text still
+  parses to the same expression, so its result column keeps its name:
+  `RETURN count(*)` printed `COUNT(*)`, `aVg(    n.aGe     )` lost its
+  spaces and `null OR [null]` became `NULL OR [NULL]`, which renamed the
+  column (65 TCK and suite queries). An item whose expression a rewrite
+  changed prints from the AST; aliased items print as before. The TCK test
+  now checks column names after printing.
+- Schema commands print in source order among the other statements; they
+  printed first (`RETURN 1 AS a; CREATE INDEX …` swapped).
+- `to_cypher` puts parentheses where an AST built or rewritten in code
+  needs them: `Not(Or(a, b))` prints `NOT (a OR b)`, not `NOT a OR b`, and
+  likewise for operands of arithmetic, `^`, comparisons, `IN`, the `IS`
+  predicates and postfix bases (`(-x)[0]`, `(-9223372036854775808)[0]`).
+  The rules follow the parser's precedence levels, so a parsed query prints
+  exactly as before.
+- `CASE x WHEN IS A THEN …` prints its label check as `WHEN IS A`; it
+  printed `WHEN :A`, which does not parse.
+- `filter(x IN list WHERE …)` and `extract(x IN list | …)`, removed in
+  Neo4j 5, are syntax errors with a hint to the list comprehension. They
+  parsed into a call that had lost its arguments (``` `filter`(x) ```). A
+  user function named `filter`, escaped or in a namespace, still parses.
+- A string literal without a source form (`raw: None`) prints control
+  characters escaped (`\n`, `\r`, `\t`, `\b`, `\f`, others as
+  `\uXXXX`); a line break printed as is and did not parse. A string
+  literal, or a text run of an interpolated string, whose `raw` no longer
+  decodes to its `value` prints from `value`, so a rewrite of `value` alone
+  is no longer lost.
+- A `\u` escape in a string takes exactly four hex digits and `\U` eight,
+  as the lexer reads them: `'\u0041BC'` is `ABC`. Both read up to eight
+  digits, so `\u` before a hex digit failed with `InvalidEscape`.
 - An empty `CALL { }` or `COLLECT { }` body is a syntax error ("expected
   subquery clause"); it was an internal error, "query is missing clauses".
 - The wasm `parse()` threw "can't be represented as a JavaScript number" on

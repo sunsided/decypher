@@ -602,7 +602,7 @@ fn is_whitespace(c: char) -> bool {
 ///
 /// The lookup is case-insensitive for ASCII identifiers. Non-ASCII
 /// identifiers are compared verbatim (no uppercase mapping).
-fn keyword_kind(s: &str) -> SyntaxKind {
+pub(crate) fn keyword_kind(s: &str) -> SyntaxKind {
     let upper: Cow<'_, str> = if s.is_ascii() {
         // Fast path for ASCII: use to_ascii_uppercase
         Cow::Owned(s.to_ascii_uppercase())

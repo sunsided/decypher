@@ -3,26 +3,34 @@ use crate::parser::Parser;
 use crate::syntax::SyntaxKind;
 use std::borrow::Cow;
 
-/// Precedence levels for Pratt parsing (lowest to highest).
+/// Precedence levels for Pratt parsing (lowest to highest). The printer
+/// uses the same levels to decide where a built expression needs
+/// parentheses.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-struct Prec(u8);
+pub(crate) struct Prec(u8);
 
 impl Prec {
-    const MIN: Self = Self(0);
-    const OR: Self = Self(1);
-    const XOR: Self = Self(2);
-    const AND: Self = Self(3);
-    const NOT: Self = Self(4);
-    const COMPARISON: Self = Self(5);
+    pub(crate) const MIN: Self = Self(0);
+    pub(crate) const OR: Self = Self(1);
+    pub(crate) const XOR: Self = Self(2);
+    pub(crate) const AND: Self = Self(3);
+    pub(crate) const NOT: Self = Self(4);
+    pub(crate) const COMPARISON: Self = Self(5);
     /// `IN`, `STARTS WITH` / `ENDS WITH` / `CONTAINS` and the `IS …`
     /// predicates: looser than arithmetic (`[1]+2 IN [3]+4` tests `[1, 2]`),
     /// tighter than comparison (`a = b IS NULL` is `a = (b IS NULL)`).
-    const PREDICATE: Self = Self(6);
-    const ADD_SUB: Self = Self(7);
-    const MUL_DIV_MOD: Self = Self(8);
-    const POWER: Self = Self(9);
-    const UNARY_ADD_SUB: Self = Self(10);
-    const POSTFIX: Self = Self(11);
+    pub(crate) const PREDICATE: Self = Self(6);
+    pub(crate) const ADD_SUB: Self = Self(7);
+    pub(crate) const MUL_DIV_MOD: Self = Self(8);
+    pub(crate) const POWER: Self = Self(9);
+    pub(crate) const UNARY_ADD_SUB: Self = Self(10);
+    pub(crate) const POSTFIX: Self = Self(11);
+
+    /// The level just above this one: where the right operand of a
+    /// left-associative operator at this level is parsed.
+    pub(crate) const fn next(self) -> Self {
+        Self(self.0 + 1)
+    }
 }
 
 fn expr_bp(p: &mut Parser, min_bp: Prec) {
@@ -181,7 +189,7 @@ fn parse_infix_tail(p: &mut Parser, bp: Prec) {
 
     // Every infix operator is left-associative, `^` included (openCypher:
     // `2 ^ 3 ^ 2` is `(2 ^ 3) ^ 2`).
-    expr_bp(p, Prec(bp.0 + 1));
+    expr_bp(p, bp.next());
     p.builder.finish_node();
 }
 
@@ -477,7 +485,7 @@ fn peek_two(p: &Parser) -> (Option<SyntaxKind>, Option<SyntaxKind>) {
 
 /// Whether `kind` can follow an expression as part of it or end it, without
 /// being able to start a new one. `+` and `-` count as operators here.
-fn continues_expression(kind: SyntaxKind) -> bool {
+pub(crate) fn continues_expression(kind: SyntaxKind) -> bool {
     matches!(
         kind,
         SyntaxKind::R_PAREN
@@ -1460,17 +1468,7 @@ fn parse_atom(p: &mut Parser) {
             p.bump();
             p.builder.finish_node();
         }
-        SyntaxKind::IDENT
-        | SyntaxKind::ESCAPED_IDENT
-        | SyntaxKind::KW_COUNT
-        | SyntaxKind::KW_TYPE
-        | SyntaxKind::KW_KEY
-        // `range` and `point` are also CREATE … INDEX keywords, and `graph`
-        // a USE keyword; like the keywords above, accept them here as
-        // function names / calls (`point({x: 1})`, `graph.names()`).
-        | SyntaxKind::KW_RANGE
-        | SyntaxKind::KW_POINT
-        | SyntaxKind::KW_GRAPH => {
+        kind if is_name_token(kind) || keyword_starts_call(kind) => {
             // Detect qualified function calls: `ns1.ns2.name(args)`. We can't
             // rewrite from a VARIABLE + PROPERTY_LOOKUP chain after the fact,
             // so look ahead before committing and build a FUNCTION_INVOCATION
@@ -1657,6 +1655,14 @@ fn parse_atom(p: &mut Parser) {
                         | SyntaxKind::KW_NONE
                         | SyntaxKind::KW_SINGLE
                 );
+                if !is_quantifier {
+                    // Still parsed below, so the tree keeps the whole call.
+                    p.error_here_with_help(
+                        &[Expected::Category(Cow::Borrowed("expression"))],
+                        "`filter(…)` and `extract(…)` were removed in Neo4j 5; use a list \
+                         comprehension, `[x IN list WHERE predicate | projection]`",
+                    );
+                }
                 p.start_node(SyntaxKind::FUNCTION_INVOCATION);
                 p.start_node(SyntaxKind::FUNCTION_NAME);
                 p.start_node(SyntaxKind::SYMBOLIC_NAME);
@@ -5121,9 +5127,25 @@ fn at_any_keyword(p: &Parser) -> bool {
         )
 }
 
+/// Whether the keyword `kind` may start a function call or the namespace of
+/// one, as an identifier can (`count(n)`, `type(r)`). `range` and `point`
+/// are also `CREATE … INDEX` keywords, and `graph` a `USE` keyword. The
+/// printer leaves these bare in that position and quotes other keywords.
+pub(crate) fn keyword_starts_call(kind: SyntaxKind) -> bool {
+    matches!(
+        kind,
+        SyntaxKind::KW_COUNT
+            | SyntaxKind::KW_TYPE
+            | SyntaxKind::KW_KEY
+            | SyntaxKind::KW_RANGE
+            | SyntaxKind::KW_POINT
+            | SyntaxKind::KW_GRAPH
+    )
+}
+
 /// Whether the non-reserved keyword `kind` may be used as a name (variable,
 /// alias, label, property key, …).
-fn keyword_can_be_name(kind: SyntaxKind) -> bool {
+pub(crate) fn keyword_can_be_name(kind: SyntaxKind) -> bool {
     matches!(
         kind,
         SyntaxKind::KW_ACCESS

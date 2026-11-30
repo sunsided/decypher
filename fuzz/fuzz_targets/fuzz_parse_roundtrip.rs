@@ -41,7 +41,7 @@ fuzz_target!(|data: &[u8]| {
     if ast
         .statements
         .iter()
-        .any(|s| matches!(s, decypher::ast::query::QueryBody::SchemaCommand(_)))
+        .any(|s| matches!(s.body, decypher::ast::query::QueryBody::SchemaCommand(_)))
     {
         return;
     }
