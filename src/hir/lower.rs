@@ -1366,12 +1366,20 @@ impl<'cfg> LoweringContext<'cfg> {
             Expression::CountStar { .. } => ExprKind::CountStar,
             Expression::CaseOperand { .. } => {
                 // The operand of the enclosing simple `CASE`, evaluated again
-                // for this test (an expression has no side effects).
-                let operand = self
-                    .case_operands
-                    .last()
-                    .cloned()
-                    .expect("a CASE operand only occurs inside a simple CASE");
+                // for this test (an expression has no side effects). The
+                // parser only makes one inside a simple `CASE`; an AST built
+                // by hand may not, which is reported, not a panic.
+                let Some(operand) = self.case_operands.last().cloned() else {
+                    self.diagnostics
+                        .push(HirDiagnostic::InvalidClauseComposition {
+                            reason: "a CASE operand outside the WHEN of a simple CASE",
+                            span: expr_span(expr),
+                        });
+                    return self.arenas.expressions.alloc(HirExpr {
+                        kind: ExprKind::Literal(HirLiteral::Null),
+                        span: expr_span(expr),
+                    });
+                };
                 return self.lower_expr(&operand);
             }
             Expression::Case(case) => self.lower_case(case),
