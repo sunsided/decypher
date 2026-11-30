@@ -1821,6 +1821,15 @@ fn rt_query_hints() {
         .unwrap()
         .to_cypher();
     check!(emitted == "MATCH (n:A) USING INDEX SEEK n:A(x) RETURN n;");
+    let emitted = decypher::parse(
+        "MATCH (a:A)-[r]->(b) using join on a using scan a:A using expand all from a to b via r RETURN a",
+    )
+    .unwrap()
+    .to_cypher();
+    check!(
+        emitted
+            == "MATCH (a:A)-[r]->(b) USING JOIN ON a USING SCAN a:A USING EXPAND ALL FROM a TO b VIA r RETURN a;"
+    );
     check!(
         decypher::parse("MATCH (a)-[r]->(b) USING EXPAND INTO ALL FROM a TO b RETURN a").is_err()
     );
