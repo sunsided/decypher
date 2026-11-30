@@ -40,7 +40,8 @@ use crate::error::{ErrorKind, Span, ValueTypes, VariableKind};
 /// A violation of a structural rule.
 #[derive(Debug, Clone)]
 pub(crate) enum StructuralError {
-    /// `UNION` branches return different columns.
+    /// `UNION` or `WHEN` branches return different columns, or only some of
+    /// them return.
     UnionColumnMismatch { span: Span },
     /// Clauses that cannot be combined (`UNION` with `UNION ALL`, updates in
     /// an `EXISTS` subquery).
@@ -382,12 +383,19 @@ impl<'ast> Visit<'ast> for StructureChecker<'_> {
     }
 
     fn visit_when(&mut self, node: &'ast When) {
-        // Like UNION, every branch must return the same columns.
+        // Like UNION, every branch must return the same columns; a branch
+        // without a RETURN returns none, so it cannot mix with one that does.
         let mut branches = node.branches.iter().map(|b| (&b.query, b.span));
         let else_span = node.span;
-        if let Some(first) = branches.next().and_then(|(q, _)| union_columns(q)) {
+        if let Some((first, _)) = branches.next() {
+            let returns = first.final_return().is_some();
+            let columns = union_columns(first);
             for (query, span) in branches.chain(node.else_branch.iter().map(|q| (q, else_span))) {
-                if union_columns(query).is_some_and(|columns| columns != first) {
+                let mismatch = query.final_return().is_some() != returns
+                    || columns.as_ref().is_some_and(|first| {
+                        union_columns(query).is_some_and(|columns| &columns != first)
+                    });
+                if mismatch {
                     self.errors
                         .push(StructuralError::UnionColumnMismatch { span });
                 }
