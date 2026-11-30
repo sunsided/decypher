@@ -1928,6 +1928,9 @@ fn build_atom(a: Atom) -> Result<ast_c::Expression> {
         Atom::Literal(l) => build_literal(l),
         Atom::Variable(v) => Ok(ast_c::Expression::Variable(build_variable(v))),
         Atom::Parameter(p) => build_parameter(p),
+        Atom::CaseOperand(o) => Ok(ast_c::Expression::CaseOperand {
+            span: span_of(o.syntax()),
+        }),
         Atom::FunctionInvocation(f) => build_function_invocation(f),
         Atom::Parenthesized(pe) => build_parenthesized(pe),
         Atom::Case(c) => build_case(c),
@@ -2228,22 +2231,27 @@ fn build_parenthesized(pe: ParenthesizedExpr) -> Result<ast_c::Expression> {
 fn build_case(c: CaseExpr) -> Result<ast_c::Expression> {
     let sp = span_of(c.syntax());
     let scrutinee = c.value().map(build_expression).transpose()?;
-    let alts: Result<Vec<_>> = c
-        .alternatives()
-        .map(|a| {
-            let when = a
-                .when_expr()
-                .map(build_expression)
-                .transpose()?
-                .ok_or_else(|| internal("missing when", span_of(a.syntax())))?;
-            let then = a
-                .then_expr()
-                .map(build_expression)
-                .transpose()?
-                .ok_or_else(|| internal("missing then", span_of(a.syntax())))?;
-            Ok(ast_c::CaseAlternative { when, then })
-        })
-        .collect();
+    // `WHEN a, b THEN r` (an extended alternative) is `WHEN a THEN r WHEN b
+    // THEN r`: the first operand that matches picks `r` either way.
+    let mut alts = Vec::new();
+    for a in c.alternatives() {
+        let then = a
+            .then_expr()
+            .map(build_expression)
+            .transpose()?
+            .ok_or_else(|| internal("missing then", span_of(a.syntax())))?;
+        let whens = case_when_operands(&a);
+        if whens.is_empty() {
+            return Err(internal("missing when", span_of(a.syntax())));
+        }
+        for when in whens {
+            alts.push(ast_c::CaseAlternative {
+                when: build_expression(when)?,
+                then: then.clone(),
+            });
+        }
+    }
+    let alts: Result<Vec<_>> = Ok(alts);
     let default = c.else_expr().map(build_expression).transpose()?;
     Ok(ast_c::Expression::Case(ast_c::CaseExpression {
         scrutinee: scrutinee.map(Box::new),
@@ -2251,6 +2259,25 @@ fn build_case(c: CaseExpr) -> Result<ast_c::Expression> {
         default: default.map(Box::new),
         span: sp,
     }))
+}
+
+/// The comma-separated `WHEN` operands of a `CASE` alternative, before `THEN`.
+fn case_when_operands(a: &cst_c::CaseAlternative) -> Vec<Expression> {
+    let mut operands = Vec::new();
+    let mut current = None;
+    for child in a.syntax().children_with_tokens() {
+        match child.kind() {
+            SyntaxKind::KW_THEN => break,
+            SyntaxKind::COMMA => operands.extend(current.take()),
+            _ => {
+                if let Some(e) = child.into_node().and_then(Expression::cast) {
+                    current = Some(e);
+                }
+            }
+        }
+    }
+    operands.extend(current);
+    operands
 }
 
 fn build_list_literal(ll: ListLiteral) -> Result<ast_c::Expression> {
@@ -2967,7 +2994,26 @@ fn build_call_subquery(c: CallSubqueryClause) -> Result<ast_c::CallSubquery> {
         build_regular_query(&inner_clauses, &inner_unions)?
     };
     let in_tx = c.in_transactions().map(build_in_transactions).transpose()?;
+    let scope = c
+        .syntax()
+        .children()
+        .find(|n| n.kind() == SyntaxKind::SUBQUERY_SCOPE)
+        .map(|s| {
+            if s.children_with_tokens()
+                .any(|t| t.kind() == SyntaxKind::STAR)
+            {
+                ast_c::SubqueryScope::All
+            } else {
+                ast_c::SubqueryScope::Variables(
+                    s.children()
+                        .filter_map(expressions::Variable::cast)
+                        .map(build_top_variable)
+                        .collect(),
+                )
+            }
+        });
     Ok(ast_c::CallSubquery {
+        scope,
         query,
         in_transactions: in_tx,
         span: sp,
