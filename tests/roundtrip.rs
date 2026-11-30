@@ -1670,4 +1670,16 @@ fn rt_offset_and_order_by_clause() {
         check!(emitted == printed, "query: {query}");
         roundtrip(printed);
     }
+    // The clause is `WITH *` with no items: `OFFSET` there is the keyword.
+    use decypher::ast::{QueryBody, query::SingleQueryKind};
+    let parsed = decypher::parse("MATCH (n) OFFSET 1 LIMIT 2 RETURN n").unwrap();
+    let QueryBody::SingleQuery(single) = &parsed.statements[0] else {
+        panic!("expected a single query");
+    };
+    let SingleQueryKind::MultiPart(mp) = &single.kind else {
+        panic!("expected a multi-part query");
+    };
+    let with = &mp.parts[0].with;
+    check!(with.star && with.items.is_empty());
+    check!(with.skip.is_some() && with.limit.is_some());
 }
