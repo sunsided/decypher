@@ -1662,6 +1662,9 @@ pub fn walk_reduce_expression<'ast, V: Visit<'ast>>(v: &mut V, node: &'ast Reduc
     v.visit_variable(&node.variable);
     v.visit_expression(&node.list);
     v.visit_expression(&node.expression);
+    if let Some(predicate) = &node.predicate {
+        v.visit_expression(predicate);
+    }
 }
 
 pub fn walk_exists_expression<'ast, V: Visit<'ast>>(v: &mut V, node: &'ast ExistsExpression) {
@@ -2314,6 +2317,9 @@ pub fn walk_reduce_expression_mut<V: VisitMut>(v: &mut V, node: &mut ReduceExpre
     v.visit_variable(&mut node.variable);
     v.visit_expression(&mut node.list);
     v.visit_expression(&mut node.expression);
+    if let Some(predicate) = &mut node.predicate {
+        v.visit_expression(predicate);
+    }
 }
 
 pub fn walk_exists_expression_mut<V: VisitMut>(v: &mut V, node: &mut ExistsExpression) {

@@ -850,6 +850,29 @@ fn analyze_match_and_path_modes() {
     check!(m.pattern.paths[0].mode.is_none());
 }
 
+/// `allReduce` (Cypher 25) lowers to a `Reduce` with a predicate that
+/// sees the accumulator and the element (#183).
+///
+/// Unit: `analyze()`
+/// Precondition: `allReduce(acc = 0, x IN [1, 2] | acc + x, acc < x + 10)`
+///               and one whose predicate names an unknown variable.
+/// Expectation: The first lowers with `predicate: Some(_)`; the second is
+///              an unresolved variable.
+#[test]
+fn analyze_all_reduce() {
+    let hir =
+        analyze("RETURN allReduce(acc = 0, x IN [1, 2] | acc + x, acc < x + 10) AS a").unwrap();
+    check!(hir.arenas.expressions.iter().any(|(_, e)| matches!(
+        e.kind,
+        ExprKind::Reduce {
+            predicate: Some(_),
+            ..
+        }
+    )));
+    let err = analyze("RETURN allReduce(acc = 0, x IN [1] | acc + x, nope) AS a").unwrap_err();
+    check!(err.to_string().contains("unresolved variable `nope`"));
+}
+
 /// `MATCH (n) SET n[$key] = $value RETURN n` lowers to a SetDynamicProperty item.
 ///
 /// Unit: `analyze()`

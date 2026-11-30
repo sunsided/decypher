@@ -10,6 +10,10 @@ are marked **Breaking** below.
 
 ### Added
 
+- **Breaking:** Cypher 25's `allReduce(acc = init, x IN list | step,
+  predicate)`: a `ReduceExpression` with the new `predicate` field, and an
+  HIR `ExprKind::Reduce` with `predicate: Option<ExprId>`. `allReduce` with
+  other arguments stays an ordinary call (#183).
 - **Breaking:** planner hints after a `MATCH` pattern (Neo4j's `hint`):
   `USING [TEXT | RANGE | POINT | BTREE] INDEX [SEEK] n:A(x, …)`,
   `USING JOIN ON n, …`, `USING SCAN n:A` and `USING EXPAND …`. `Match`
