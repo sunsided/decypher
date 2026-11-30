@@ -495,6 +495,8 @@ impl NumberLiteral {
     pub fn token(&self) -> Option<SyntaxToken> {
         child_token(&self.0, SyntaxKind::INTEGER)
             .or_else(|| child_token(&self.0, SyntaxKind::FLOAT))
+            // `Inf`, `Infinity` or `NaN`.
+            .or_else(|| child_token(&self.0, SyntaxKind::IDENT))
     }
 }
 

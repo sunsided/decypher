@@ -1578,13 +1578,7 @@ fn finish_binary_expr(
                     .children_with_tokens()
                     .filter_map(|el| el.into_token())
             };
-            let form = tokens().find_map(|t| match t.text().to_ascii_uppercase().as_str() {
-                "NFC" => Some(ast_c::NormalForm::Nfc),
-                "NFD" => Some(ast_c::NormalForm::Nfd),
-                "NFKC" => Some(ast_c::NormalForm::Nfkc),
-                "NFKD" => Some(ast_c::NormalForm::Nfkd),
-                _ => None,
-            });
+            let form = tokens().find_map(|t| normal_form(t.text()));
             Ok(ast_c::Expression::IsNormalized {
                 operand: Box::new(lhs),
                 negated: tokens().any(|t| t.kind() == SyntaxKind::KW_NOT),
@@ -2009,6 +2003,10 @@ fn build_number_literal(n: NumberLiteral) -> Result<ast_c::NumberLiteral> {
             Ok(_) => Err(invalid(NumberReason::Overflow)),
             Err(_) => Err(invalid(NumberReason::Other)),
         },
+        SyntaxKind::IDENT if text.eq_ignore_ascii_case("nan") => {
+            Ok(ast_c::NumberLiteral::Float(f64::NAN))
+        }
+        SyntaxKind::IDENT => Ok(ast_c::NumberLiteral::Float(f64::INFINITY)),
         _ => Err(internal("invalid number token", sp)),
     }
 }
@@ -2123,6 +2121,28 @@ fn build_function_invocation(f: FunctionInvocation) -> Result<ast_c::Expression>
         });
     }
 
+    // `normalize(s, NFKD)`: the normal form is a keyword, not a variable;
+    // an escaped name (`` `NFKD` ``) stays a variable.
+    if let ([name], [_, ast_c::Expression::Variable(_)]) = (name_parts.as_slice(), args.as_slice())
+        && name.name.eq_ignore_ascii_case("normalize")
+        && let Some(form) = f
+            .arguments()
+            .nth(1)
+            .and_then(|a| a.syntax().first_token())
+            .filter(|t| t.kind() == SyntaxKind::IDENT)
+            .and_then(|t| normal_form(t.text()))
+    {
+        args.pop();
+        let source = args
+            .pop()
+            .ok_or_else(|| internal("missing source in normalize", sp))?;
+        return Ok(ast_c::Expression::Normalize {
+            source: Box::new(source),
+            form,
+            span: sp,
+        });
+    }
+
     if star
         && args.is_empty()
         && name_parts.len() == 1
@@ -2137,6 +2157,17 @@ fn build_function_invocation(f: FunctionInvocation) -> Result<ast_c::Expression>
         arguments: args,
         span: sp,
     }))
+}
+
+/// The normal form a keyword names (`NFC`, `NFD`, `NFKC`, `NFKD`, in any case).
+fn normal_form(text: &str) -> Option<ast_c::NormalForm> {
+    match text.to_ascii_uppercase().as_str() {
+        "NFC" => Some(ast_c::NormalForm::Nfc),
+        "NFD" => Some(ast_c::NormalForm::Nfd),
+        "NFKC" => Some(ast_c::NormalForm::Nfkc),
+        "NFKD" => Some(ast_c::NormalForm::Nfkd),
+        _ => None,
+    }
 }
 
 fn build_parenthesized(pe: ParenthesizedExpr) -> Result<ast_c::Expression> {

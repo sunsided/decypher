@@ -238,6 +238,20 @@ fn parse_trim_arguments(p: &mut Parser) {
     }
 }
 
+/// Whether the identifier at the current position is the float literal
+/// `Inf`, `Infinity` or `NaN` (case-insensitive) rather than a name. A call
+/// (`nan(…)`), a property lookup (`inf.x`) or a map projection (`inf {.x}`)
+/// needs a name, so the word stays one there.
+fn is_float_keyword(p: &Parser) -> bool {
+    ["INF", "INFINITY", "NAN"]
+        .iter()
+        .any(|kw| current_text(p).eq_ignore_ascii_case(kw))
+        && !matches!(
+            p.peek_next_non_trivia(),
+            Some(SyntaxKind::L_PAREN | SyntaxKind::DOT | SyntaxKind::L_BRACE)
+        )
+}
+
 fn parse_property_lookup(p: &mut Parser) {
     p.start_node(SyntaxKind::PROPERTY_LOOKUP);
     p.bump(); // DOT
@@ -1023,6 +1037,13 @@ fn parse_atom(p: &mut Parser) {
                 p.skip_trivia();
             }
             p.expect(SyntaxKind::R_PAREN);
+            p.builder.finish_node();
+        }
+        // `Inf`, `Infinity` and `NaN` are float literals, tried before a
+        // variable as in Neo4j's grammar (see `is_float_keyword`).
+        SyntaxKind::IDENT if is_float_keyword(p) => {
+            p.start_node(SyntaxKind::NUMBER_LITERAL);
+            p.bump();
             p.builder.finish_node();
         }
         SyntaxKind::IDENT
