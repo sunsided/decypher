@@ -31,7 +31,9 @@ use crate::ast::clause::*;
 use crate::ast::expr::*;
 use crate::ast::names::Variable;
 use crate::ast::pattern::*;
-use crate::ast::procedure::{InQueryCall, ProcedureInvocation, StandaloneCall};
+use crate::ast::procedure::{
+    InQueryCall, ProcedureInvocation, StandaloneCall, YieldItem, YieldSpec,
+};
 use crate::ast::query::*;
 use crate::ast::visit::{
     Visit, walk_call_subquery, walk_create, walk_delete, walk_exists_inner, walk_expression,
@@ -104,12 +106,151 @@ const PATH: Ty = Ty::of(ValueTypes::PATH);
 /// The types of the visible variables; a missing one is not known.
 type Vars = HashMap<String, Ty>;
 
-/// Whether `name` is one of the local definition names in `locals`.
+/// A local function or procedure (`DEFINE FUNCTION`, `DEFINE PROCEDURE`)
+/// in scope, as its calls see it.
+struct Local {
+    /// The dot-joined name.
+    name: String,
+    /// The parameters and, for a function, the declared result type.
+    signature: Signature,
+    /// A procedure's output fields: the declared ones, or else the columns
+    /// its body returns; `None` when they are not known.
+    outputs: Option<Vec<String>>,
+}
+
+impl Local {
+    /// What calls to `definition`, named `name`, are checked against.
+    fn new(name: String, definition: &LocalDefinition) -> Self {
+        let parameters = definition.parameters();
+        let types: Vec<_> = parameters
+            .iter()
+            .map(|p| {
+                p.type_name
+                    .as_deref()
+                    .map_or(ValueTypes::ANY, |t| declared_type(t).top)
+            })
+            .collect();
+        // Only trailing defaults make arguments optional.
+        let optional = parameters
+            .iter()
+            .rev()
+            .take_while(|p| p.default.is_some())
+            .count();
+        let mut signature = Signature::new(&types).optional(optional);
+        let mut outputs = None;
+        match definition {
+            LocalDefinition::Function(f) => {
+                let result = f.return_type.as_deref().map_or(Ty::ANY, declared_type);
+                signature = match result.top {
+                    ValueTypes::LIST => signature.returns_list_of(result.element),
+                    top => signature.returns(top),
+                };
+            }
+            LocalDefinition::Procedure(p) => {
+                outputs = match &p.outputs {
+                    Some(fields) => Some(fields.iter().map(|f| f.name.name.name.clone()).collect()),
+                    // `RETURN *` and an unaliased expression have columns
+                    // that are not known here.
+                    None if p.body.final_return().is_some_and(|r| {
+                        r.star
+                            || r.items.iter().any(|item| {
+                                item.alias.is_none()
+                                    && !matches!(item.expression, Expression::Variable(_))
+                            })
+                    }) =>
+                    {
+                        None
+                    }
+                    None => Some(
+                        p.body
+                            .returned_columns()
+                            .into_iter()
+                            .map(|(column, _)| column)
+                            .collect(),
+                    ),
+                };
+            }
+        }
+        Local {
+            name,
+            signature,
+            outputs,
+        }
+    }
+}
+
+/// The nearest local definition named `name` in `locals`, the innermost
+/// last.
 ///
 /// Unlike built-in names, local names match exactly, as in Neo4j
 /// (`CallableName::fullNameEqual`).
-fn is_local(locals: &[String], name: &str) -> bool {
-    locals.iter().any(|local| local == name)
+fn find_local<'l>(locals: &'l [Local], name: &str) -> Option<&'l Local> {
+    locals.iter().rev().find(|local| local.name == name)
+}
+
+/// The types a declared type (`INTEGER`, `LIST<STRING>`, `INTEGER | FLOAT`,
+/// as normalised by the parser) admits; a type this checker does not model
+/// (`ANY`, `VECTOR`, `PROPERTY VALUE`) admits any value.
+fn declared_type(name: &str) -> Ty {
+    use ValueTypes as T;
+    let name = name.trim();
+    let name = name
+        .strip_suffix("NOT NULL")
+        .or_else(|| name.strip_suffix('!'))
+        .unwrap_or(name)
+        .trim_end();
+    // Split a union at its top level, outside `LIST<…>`.
+    let (mut depth, mut start, mut members) = (0i32, 0, Vec::new());
+    for (i, c) in name.char_indices() {
+        match c {
+            '<' => depth += 1,
+            '>' => depth -= 1,
+            '|' if depth == 0 => {
+                members.push(&name[start..i]);
+                start = i + 1;
+            }
+            _ => {}
+        }
+    }
+    members.push(&name[start..]);
+    if members.len() > 1 {
+        let top = members.into_iter().map(|m| declared_type(m).top);
+        return Ty::of(top.reduce(|all, t| all | t).unwrap_or(T::ANY));
+    }
+    let list = ["LIST<", "ARRAY<"]
+        .iter()
+        .find_map(|prefix| name.strip_prefix(prefix)?.strip_suffix('>'));
+    if let Some(element) = list {
+        return Ty::list_of(declared_type(element).top);
+    }
+    Ty::of(match name {
+        "BOOL" | "BOOLEAN" => T::BOOLEAN,
+        "STRING" | "VARCHAR" => T::STRING,
+        "INT" | "INTEGER" | "SIGNED INTEGER" | "INT64" | "INTEGER64" => T::INTEGER,
+        // An integer argument is coerced to a float, as for procedures.
+        "FLOAT" | "FLOAT64" => T::NUMBER,
+        "DATE"
+        | "LOCAL TIME"
+        | "TIME WITHOUT TIME ZONE"
+        | "TIME WITHOUT TIMEZONE"
+        | "ZONED TIME"
+        | "TIME WITH TIME ZONE"
+        | "TIME WITH TIMEZONE"
+        | "LOCAL DATETIME"
+        | "TIMESTAMP WITHOUT TIME ZONE"
+        | "TIMESTAMP WITHOUT TIMEZONE"
+        | "ZONED DATETIME"
+        | "TIMESTAMP WITH TIME ZONE"
+        | "TIMESTAMP WITH TIMEZONE" => T::TEMPORAL,
+        "DURATION" => T::DURATION,
+        "POINT" => T::POINT,
+        "NODE" | "ANY NODE" | "VERTEX" | "ANY VERTEX" => T::NODE,
+        "RELATIONSHIP" | "ANY RELATIONSHIP" | "EDGE" | "ANY EDGE" => T::RELATIONSHIP,
+        "PATH" | "ANY PATH" => T::PATH,
+        "MAP" | "ANY MAP" => T::MAP,
+        "LIST" | "ANY LIST" | "ARRAY" => T::LIST,
+        _ => T::ANY,
+    })
 }
 
 /// The type errors in `query`, checking calls against `catalog`.
@@ -136,10 +277,10 @@ struct TypeChecker<'a> {
     next_start: Vars,
     /// The qualified names of the local functions (`DEFINE FUNCTION`) in
     /// scope, which the catalog does not check.
-    local_functions: Vec<String>,
+    local_functions: Vec<Local>,
     /// The qualified names of the local procedures (`DEFINE PROCEDURE`) in
     /// scope, which the catalog does not check.
-    local_procedures: Vec<String>,
+    local_procedures: Vec<Local>,
     /// Every local definition of the statement so far, as name and span,
     /// whatever its scope: Neo4j allows each name once per query, for
     /// functions and procedures alike.
@@ -333,9 +474,9 @@ impl<'a> TypeChecker<'a> {
 
     fn check_function_call(&mut self, call: &FunctionInvocation) {
         let name = qualified_name(call);
-        // shortcut: a local function's arguments are not checked against its
-        // parameters; add a signature for it to check them.
-        if is_local(&self.local_functions, &name) {
+        if let Some(local) = find_local(&self.local_functions, &name) {
+            let signature = local.signature.clone();
+            self.check_arguments(format!("{name}()"), &signature, &call.arguments, call.span);
             return;
         }
         let catalog = self.catalog;
@@ -351,9 +492,25 @@ impl<'a> TypeChecker<'a> {
         }
     }
 
-    fn check_procedure_call(&mut self, call: &ProcedureInvocation) {
+    /// Checks a procedure call's arguments, and, for a local procedure, its
+    /// `YIELD`ed `fields`.
+    fn check_procedure_call(&mut self, call: &ProcedureInvocation, fields: &[YieldItem]) {
         let name = qualified_name(&call.name);
-        if is_local(&self.local_procedures, &name) {
+        if let Some(local) = find_local(&self.local_procedures, &name) {
+            let (signature, outputs) = (local.signature.clone(), local.outputs.clone());
+            // shortcut: implicit arguments (`CALL p`) are not checked, as for
+            // built-ins; check them against the declared parameters if needed.
+            if !call.implicit_arguments {
+                self.check_arguments(name.clone(), &signature, &call.name.arguments, call.span);
+            }
+            for field in fields.iter().map(|item| &item.procedure_field) {
+                if outputs.as_ref().is_some_and(|o| !o.contains(&field.name)) {
+                    self.errors.push(StructuralError::UnknownProcedureField {
+                        field: field.name.clone(),
+                        span: field.span,
+                    });
+                }
+            }
             return;
         }
         let catalog = self.catalog;
@@ -480,8 +637,13 @@ impl<'a> TypeChecker<'a> {
     fn result_of(&self, call: &FunctionInvocation) -> Ty {
         let name = qualified_name(call);
         // A local function hides a built-in of the same name.
-        let local = is_local(&self.local_functions, &name);
-        let Some(signature) = self.catalog.function(&name).filter(|_| !local) else {
+        if let Some(local) = find_local(&self.local_functions, &name) {
+            return Ty {
+                top: local.signature.result(),
+                element: local.signature.result_element(),
+            };
+        }
+        let Some(signature) = self.catalog.function(&name) else {
             return Ty::ANY;
         };
         let argument = || {
@@ -654,9 +816,10 @@ impl<'ast> Visit<'ast> for TypeChecker<'_> {
         } else {
             self.defined.push((name.clone(), node.span()));
         }
+        let local = Local::new(name, node);
         match node {
-            LocalDefinition::Function(_) => self.local_functions.push(name),
-            LocalDefinition::Procedure(_) => self.local_procedures.push(name),
+            LocalDefinition::Function(_) => self.local_functions.push(local),
+            LocalDefinition::Procedure(_) => self.local_procedures.push(local),
         }
         // The body sees only the parameters.
         let outer_start = std::mem::take(&mut self.next_start);
@@ -813,12 +976,17 @@ impl<'ast> Visit<'ast> for TypeChecker<'_> {
     }
 
     fn visit_in_query_call(&mut self, node: &'ast InQueryCall) {
-        self.check_procedure_call(&node.call);
+        let fields = node.yield_items.as_ref().map(|y| y.items.as_slice());
+        self.check_procedure_call(&node.call, fields.unwrap_or_default());
         walk_in_query_call(self, node);
     }
 
     fn visit_standalone_call(&mut self, node: &'ast StandaloneCall) {
-        self.check_procedure_call(&node.call);
+        let fields = match &node.yield_items {
+            Some(YieldSpec::Items(y)) => y.items.as_slice(),
+            _ => &[],
+        };
+        self.check_procedure_call(&node.call, fields);
         walk_standalone_call(self, node);
     }
 

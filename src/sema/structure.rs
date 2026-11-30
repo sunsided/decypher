@@ -90,6 +90,8 @@ pub(crate) enum StructuralError {
         used_as: VariableKind,
         span: Span,
     },
+    /// A `YIELD`ed field that a local procedure does not output.
+    UnknownProcedureField { field: String, span: Span },
     /// A local definition whose name an earlier one in the query has.
     DuplicateLocalDefinition {
         name: String,
@@ -154,6 +156,9 @@ impl StructuralError {
                 bound_as: *bound_as,
                 used_as: *used_as,
             },
+            Self::UnknownProcedureField { field, .. } => ErrorKind::UnknownProcedureField {
+                field: field.clone(),
+            },
             Self::DuplicateLocalDefinition {
                 name, first_span, ..
             } => ErrorKind::DuplicateLocalDefinition {
@@ -181,6 +186,7 @@ impl StructuralError {
             | Self::UnknownFunction { span, .. }
             | Self::ProcedureNotFound { span, .. }
             | Self::VariableTypeConflict { span, .. }
+            | Self::UnknownProcedureField { span, .. }
             | Self::DuplicateLocalDefinition { span, .. } => *span,
         }
     }

@@ -105,6 +105,14 @@ are marked **Breaking** below.
   are case-sensitive, so a call `F()` no longer resolves to a local `f`.
   New variants: `ErrorKind::DuplicateLocalDefinition` and
   `hir::HirDiagnostic::DuplicateLocalDefinition` (#224).
+- **Breaking:** calls to local functions and procedures are checked against
+  their definitions, as calls to built-ins are: the argument count
+  (`InvalidNumberOfArguments`; parameters with a default are optional),
+  arguments against declared parameter types (`InvalidArgumentType`), and
+  `YIELD` fields against the declared outputs, or else the columns of the
+  body's `RETURN` (the new `ErrorKind::UnknownProcedureField` and
+  `hir::HirDiagnostic::UnknownProcedureField`). A declared result type is
+  the type of the call (#223).
 
 ### Added
 

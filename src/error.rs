@@ -394,6 +394,15 @@ pub enum ErrorKind {
         /// Where the first definition of the name is.
         first_span: Span,
     },
+    /// A `YIELD` of a field a local procedure does not output, such as
+    /// `DEFINE PROCEDURE p() :: (a) { … } CALL p() YIELD b` (semantic).
+    ///
+    /// The procedure is not named, which keeps `ErrorKind` small; the span
+    /// points at the field.
+    UnknownProcedureField {
+        /// The field that was yielded.
+        field: String,
+    },
     /// Invalid reference in ORDER BY / WHERE after WITH (semantic).
     InvalidReference { name: String, reason: &'static str },
 }
@@ -518,6 +527,9 @@ impl fmt::Display for ErrorKind {
                 f,
                 "variable `{name}` is {bound_as} and cannot be used as {used_as}"
             ),
+            ErrorKind::UnknownProcedureField { field } => {
+                write!(f, "the procedure has no output field `{field}`")
+            }
             ErrorKind::DuplicateLocalDefinition { name, first_span } => write!(
                 f,
                 "local function or procedure `{name}` is already defined (first defined at {first_span:?})"
