@@ -1846,6 +1846,30 @@ fn rt_gql_clauses() {
             "WITH 1 AS filter RETURN filter;",
         ),
         (
+            "WITH 1 AS all RETURN all ORDER BY all;",
+            "WITH 1 AS `all` RETURN `all` ORDER BY `all`;",
+        ),
+        (
+            "WITH 1 AS all WITH all WHERE all > 0 RETURN all UNION RETURN 2 AS all;",
+            "WITH 1 AS `all` WITH `all` WHERE `all` > 0 RETURN `all` UNION RETURN 2 AS `all`;",
+        ),
+        (
+            "MATCH (n) RETURN ALL NOT n.x AS a;",
+            "MATCH (n) RETURN NOT n.x AS a;",
+        ),
+        (
+            "RETURN ALL all(x IN [1] WHERE x > 0) AS a;",
+            "RETURN ALL(x IN [1] WHERE x > 0) AS a;",
+        ),
+        (
+            "MATCH (n) WITH n.a AS a, n.x = 1 AS eq RETURN eq;",
+            "MATCH (n) WITH n.a AS a, n.x = 1 AS eq RETURN eq;",
+        ),
+        (
+            "UNWIND [1] AS x CALL { WITH x CREATE (:A) } IN TRANSACTIONS ON ERROR RETRY FOR 2 SECONDS THEN FAIL RETURN 1 AS y;",
+            "UNWIND [1] AS x CALL { WITH x CREATE (:A) } IN TRANSACTIONS ON ERROR RETRY FOR 2 SECONDS THEN FAIL RETURN 1 AS y;",
+        ),
+        (
             "WITH [1] AS for UNWIND for AS x RETURN x;",
             "WITH [1] AS for UNWIND for AS x RETURN x;",
         ),

@@ -2123,6 +2123,30 @@ fn parse_return_clause(p: &mut Parser) {
     p.builder.finish_node();
 }
 
+/// Whether a keyword of `kind` after a projection item ends it or continues
+/// its expression (`RETURN all ORDER BY …`, `RETURN all AND x`), so an `ALL`
+/// before it is a name, not the modifier.
+fn ends_projection_item(kind: SyntaxKind) -> bool {
+    crate::parser::starts_clause(kind)
+        || matches!(
+            kind,
+            SyntaxKind::KW_AS
+                | SyntaxKind::KW_ORDER
+                | SyntaxKind::KW_SKIP
+                | SyntaxKind::KW_LIMIT
+                | SyntaxKind::KW_WHERE
+                | SyntaxKind::KW_UNION
+                | SyntaxKind::KW_AND
+                | SyntaxKind::KW_OR
+                | SyntaxKind::KW_XOR
+                | SyntaxKind::KW_IS
+                | SyntaxKind::KW_IN
+                | SyntaxKind::KW_STARTS
+                | SyntaxKind::KW_ENDS
+                | SyntaxKind::KW_CONTAINS
+        )
+}
+
 /// Whether `LET` at the current position starts Cypher 25's `letClause`:
 /// `LET name = …`.
 pub(crate) fn at_let_clause(p: &Parser) -> bool {
@@ -2920,7 +2944,12 @@ fn parse_projection_body(p: &mut Parser) {
                     | SyntaxKind::TRUE_KW
                     | SyntaxKind::FALSE_KW
                     | SyntaxKind::NULL_KW
-            ) || (kind != SyntaxKind::KW_AS && keyword_can_be_name(kind))
+            ) || (keyword_can_be_name(kind) && !ends_projection_item(kind))
+        })
+        && !peek_texts(p, 1).first().is_some_and(|word| {
+            ["GROUP", "OFFSET", "LET"]
+                .iter()
+                .any(|w| word.eq_ignore_ascii_case(w))
         })
     {
         p.bump();
