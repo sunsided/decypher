@@ -3170,10 +3170,7 @@ fn build_create_constraint(
     };
     Ok(ast_c::CreateConstraint {
         name: schema_name(c.name()),
-        if_not_exists: c
-            .syntax()
-            .children_with_tokens()
-            .any(|t| t.kind() == SyntaxKind::KW_IF),
+        if_not_exists: c.if_not_exists(),
         pattern: build_schema_pattern(c.syntax(), sp)?,
         properties: schema_properties(c.syntax())?,
         kind,

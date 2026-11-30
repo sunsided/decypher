@@ -1406,6 +1406,29 @@ fn rt_schema_commands() {
             "CREATE LOOKUP INDEX l FOR ()-[r]-() ON EACH type(r);",
             "CREATE LOOKUP INDEX l FOR ()-[r]-() ON EACH type(r);",
         ),
+        // `lookupIndexRelPattern` makes `EACH` optional for relationships.
+        (
+            "CREATE LOOKUP INDEX l FOR ()-[r]-() ON type(r);",
+            "CREATE LOOKUP INDEX l FOR ()-[r]-() ON EACH type(r);",
+        ),
+        (
+            "CREATE BTREE INDEX b FOR (n:A) ON (n.x);",
+            "CREATE BTREE INDEX b FOR (n:A) ON (n.x);",
+        ),
+        // The name may also follow `IF NOT EXISTS`, as decypher accepted
+        // before; it prints first, as in Neo4j's grammar.
+        (
+            "CREATE INDEX IF NOT EXISTS i FOR (n:A) ON (n.x);",
+            "CREATE INDEX i IF NOT EXISTS FOR (n:A) ON (n.x);",
+        ),
+        (
+            "CREATE CONSTRAINT IF NOT EXISTS c FOR (n:A) REQUIRE n.x IS UNIQUE;",
+            "CREATE CONSTRAINT c IF NOT EXISTS FOR (n:A) REQUIRE n.x IS UNIQUE;",
+        ),
+        (
+            "CREATE CONSTRAINT IF NOT EXISTS FOR (n:A) REQUIRE n.x IS NOT NULL;",
+            "CREATE CONSTRAINT IF NOT EXISTS FOR (n:A) REQUIRE n.x IS NOT NULL;",
+        ),
         (
             "CREATE FULLTEXT INDEX f FOR ()-[r:R|S]->() ON EACH [r.a, r.b];",
             "CREATE FULLTEXT INDEX f FOR ()-[r:R|S]-() ON EACH [r.a, r.b];",

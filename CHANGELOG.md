@@ -41,7 +41,8 @@ are marked **Breaking** below.
   `IndexKind` gains `Vector` and `Btree`. The parser follows Neo4j's rules:
   composite `ON (n.a, n.b)`, `ON EACH [...]` for full-text and
   `ON EACH labels(n)` / `type(r)` for lookup indexes, arrows in
-  relationship patterns, the name before `IF NOT EXISTS`, `::`, `IS ::` and
+  relationship patterns, the name before `IF NOT EXISTS` (after it is still
+  read and prints first), `::`, `IS ::` and
   `IS TYPED` type constraints, and `ON` as the older spelling of `FOR`
   (#164).
 - `SHOW TRANSACTIONS`, `SETTINGS`, `USERS`, `ROLES`, `SERVERS` and other

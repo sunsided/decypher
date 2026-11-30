@@ -3242,9 +3242,15 @@ fn parse_create_index(p: &mut Parser) {
     p.builder.finish_node();
 }
 
-/// The optional name of an index or constraint, then `IF NOT EXISTS`. `FOR`,
-/// `ON` and `IF` end the name position, so `CREATE INDEX FOR …` has none.
+/// The optional name of an index or constraint and `IF NOT EXISTS`. Neo4j's
+/// grammar puts the name first; `IF NOT EXISTS name`, which decypher
+/// accepted before, is read too. `FOR`, `ON` and `IF` end the name position,
+/// so `CREATE INDEX FOR …` has none.
 fn parse_schema_name_and_if_not_exists(p: &mut Parser) {
+    let leading_if = p.at_keyword(SyntaxKind::KW_IF);
+    if leading_if {
+        parse_if_not_exists(p);
+    }
     let at_name =
         (p.at(SyntaxKind::IDENT) || p.at(SyntaxKind::ESCAPED_IDENT) || is_keyword_as_name(p))
             && !p.at_keyword(SyntaxKind::KW_FOR)
@@ -3258,14 +3264,18 @@ fn parse_schema_name_and_if_not_exists(p: &mut Parser) {
         p.builder.finish_node();
         p.skip_trivia();
     }
-    if p.at_keyword(SyntaxKind::KW_IF) {
-        p.bump();
-        p.skip_trivia();
-        p.expect(SyntaxKind::KW_NOT);
-        p.skip_trivia();
-        p.expect(SyntaxKind::KW_EXISTS);
-        p.skip_trivia();
+    if !leading_if && p.at_keyword(SyntaxKind::KW_IF) {
+        parse_if_not_exists(p);
     }
+}
+
+fn parse_if_not_exists(p: &mut Parser) {
+    p.bump(); // IF
+    p.skip_trivia();
+    p.expect(SyntaxKind::KW_NOT);
+    p.skip_trivia();
+    p.expect(SyntaxKind::KW_EXISTS);
+    p.skip_trivia();
 }
 
 /// `OPTIONS map` or `OPTIONS $param`, if present.
