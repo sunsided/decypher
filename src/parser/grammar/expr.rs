@@ -4248,6 +4248,42 @@ fn parse_use_clause(p: &mut Parser) {
     p.start_node(SyntaxKind::USE_CLAUSE);
     p.bump(); // USE
     p.skip_trivia();
+    // `USE GRAPH name` (Neo4j's `useClause`). `GRAPH` before `.` is the
+    // namespace of `graph.byName(…)`, and alone it names a graph.
+    // A keyword can name a graph too (`USE GRAPH index`), unless it starts
+    // the next clause (`USE graph MATCH …` uses a graph named `graph`).
+    let names_graph = |kind: SyntaxKind| {
+        matches!(kind, SyntaxKind::IDENT | SyntaxKind::ESCAPED_IDENT)
+            || (keyword_can_be_name(kind)
+                && !matches!(
+                    kind,
+                    SyntaxKind::KW_MATCH
+                        | SyntaxKind::KW_OPTIONAL
+                        | SyntaxKind::KW_RETURN
+                        | SyntaxKind::KW_WITH
+                        | SyntaxKind::KW_UNWIND
+                        | SyntaxKind::KW_CREATE
+                        | SyntaxKind::KW_MERGE
+                        | SyntaxKind::KW_DELETE
+                        | SyntaxKind::KW_DETACH
+                        | SyntaxKind::KW_SET
+                        | SyntaxKind::KW_REMOVE
+                        | SyntaxKind::KW_CALL
+                        | SyntaxKind::KW_FOREACH
+                        | SyntaxKind::KW_LOAD
+                        | SyntaxKind::KW_USE
+                        | SyntaxKind::KW_FINISH
+                        | SyntaxKind::KW_ORDER
+                        | SyntaxKind::KW_SKIP
+                        | SyntaxKind::KW_LIMIT
+                        | SyntaxKind::KW_UNION
+                        | SyntaxKind::KW_SHOW
+                ))
+    };
+    if p.at(SyntaxKind::KW_GRAPH) && p.peek_next_non_trivia().is_some_and(names_graph) {
+        p.bump();
+        p.skip_trivia();
+    }
     // A graph name (`db`, `composite.part`) or a graph function call
     // (`graph.byName('g')`), parsed as an expression and checked by the AST
     // builder.
