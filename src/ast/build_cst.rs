@@ -2951,7 +2951,26 @@ fn build_call_subquery(c: CallSubqueryClause) -> Result<ast_c::CallSubquery> {
         build_regular_query(&inner_clauses, &inner_unions)?
     };
     let in_tx = c.in_transactions().map(build_in_transactions).transpose()?;
+    let scope = c
+        .syntax()
+        .children()
+        .find(|n| n.kind() == SyntaxKind::SUBQUERY_SCOPE)
+        .map(|s| {
+            if s.children_with_tokens()
+                .any(|t| t.kind() == SyntaxKind::STAR)
+            {
+                ast_c::SubqueryScope::All
+            } else {
+                ast_c::SubqueryScope::Variables(
+                    s.children()
+                        .filter_map(expressions::Variable::cast)
+                        .map(build_top_variable)
+                        .collect(),
+                )
+            }
+        });
     Ok(ast_c::CallSubquery {
+        scope,
         query,
         in_transactions: in_tx,
         span: sp,

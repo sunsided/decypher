@@ -20,6 +20,12 @@ are marked **Breaking** below.
   `WHEN`s test the operand (#166).
 - The bare type predicate `x :: INTEGER`, which prints as `x IS :: INTEGER`
   (part of #174).
+- **Breaking:** the subquery scope `CALL (a, b) { … }`, `CALL (*) { … }`
+  and `CALL () { … }` (Neo4j's `subqueryScope`), also inside `EXISTS`,
+  `COUNT` and `COLLECT`. `CallSubquery` has a new `scope:
+  Option<SubqueryScope>`; name resolution and the HIR import only the
+  listed variables (all for `*`, none for `()`), and an unknown one is an
+  unresolved variable (#167).
 
 ### Fixed
 

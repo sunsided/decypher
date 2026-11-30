@@ -29,7 +29,7 @@ use crate::ast::pattern::{
 use crate::ast::procedure::{InQueryCall, ProcedureInvocation, YieldSpec};
 use crate::ast::query::{
     CallSubquery, MultiPartQuery, OnErrorBehavior, Query, QueryBody, ReadingClause, RegularQuery,
-    SinglePartBody, SinglePartQuery, SingleQuery, SingleQueryKind, UpdatingClause,
+    SinglePartBody, SinglePartQuery, SingleQuery, SingleQueryKind, SubqueryScope, UpdatingClause,
 };
 use crate::ast::visit::Visit;
 use crate::error::{Diagnostics, Span};
@@ -361,7 +361,7 @@ impl<'cfg> LoweringContext<'cfg> {
         let branches = std::iter::once(&rq.single_query)
             .chain(rq.unions.iter().map(|u| &u.single_query))
             .map(|branch| {
-                let (mut inner, _) = self.subquery_context();
+                let (mut inner, _) = self.subquery_context(None);
                 let parts = inner.lower_single_query(branch);
                 self.finish_subquery(inner, parts)
             })
@@ -557,8 +557,14 @@ impl<'cfg> LoweringContext<'cfg> {
     /// A context for lowering a subquery into its own [`HirQuery`], with
     /// every variable visible here re-bound in its arenas. Returns the outer
     /// IDs of those imported variables alongside.
-    fn subquery_context(&self) -> (LoweringContext<'cfg>, Vec<BindingId>) {
-        let visible = self.scope_stack.visible();
+    fn subquery_context(
+        &self,
+        only: Option<&[Variable]>,
+    ) -> (LoweringContext<'cfg>, Vec<BindingId>) {
+        let mut visible = self.scope_stack.visible();
+        if let Some(only) = only {
+            visible.retain(|(name, _)| only.iter().any(|v| v.name.name == *name));
+        }
         let mut inner = LoweringContext::new(self.config);
         inner.scope_stack.push_scope(&mut inner.arenas);
         for (name, id) in &visible {
@@ -586,14 +592,31 @@ impl<'cfg> LoweringContext<'cfg> {
     /// such as `CALL { WITH x … }` resolve. Diagnostics from the subquery are
     /// reported on the enclosing query instead of being dropped. Returns the
     /// lowered subquery and the outer bindings visible to it.
-    fn lower_subquery(&mut self, query: &RegularQuery) -> (HirQuery, Vec<BindingId>) {
-        let (mut inner, imported) = self.subquery_context();
+    fn lower_subquery(
+        &mut self,
+        query: &RegularQuery,
+        only: Option<&[Variable]>,
+    ) -> (HirQuery, Vec<BindingId>) {
+        let (mut inner, imported) = self.subquery_context(only);
         let parts = inner.lower_regular_query(query);
         (self.finish_subquery(inner, parts), imported)
     }
 
     fn lower_call_subquery(&mut self, c: &CallSubquery) {
-        let (query, imported) = self.lower_subquery(&c.query);
+        // `CALL (a, b) { … }` imports only `a` and `b`.
+        let only = match &c.scope {
+            Some(SubqueryScope::Variables(vars)) => Some(vars.as_slice()),
+            Some(SubqueryScope::All) | None => None,
+        };
+        for var in only.unwrap_or_default() {
+            if self.scope_stack.resolve(&var.name.name).is_none() {
+                self.diagnostics.push(HirDiagnostic::UnknownVariable {
+                    name: var.name.name.clone(),
+                    span: var.name.span,
+                });
+            }
+        }
+        let (query, imported) = self.lower_subquery(&c.query, only);
         // The subquery's returned columns become variables of the outer query.
         let exported = c
             .query
@@ -1647,7 +1670,7 @@ impl<'cfg> LoweringContext<'cfg> {
                 // Convert pattern+where to a minimal query with its own
                 // arenas, like the full form. Variables the pattern
                 // introduces are local to the predicate.
-                let (mut inner, imported) = self.subquery_context();
+                let (mut inner, imported) = self.subquery_context(None);
                 let scope = inner.scope_stack.push_scope(&mut inner.arenas);
                 let pattern = inner.lower_pattern(pat);
                 let mut ops = vec![Operation::Match(MatchOp {
@@ -1674,7 +1697,7 @@ impl<'cfg> LoweringContext<'cfg> {
                 }
             }
             ExistsInner::RegularQuery(rq) => {
-                let (query, imported) = self.lower_subquery(rq);
+                let (query, imported) = self.lower_subquery(rq, None);
                 ExistsSubquery {
                     query: Box::new(query),
                     imported_bindings: imported,
@@ -1696,7 +1719,7 @@ impl<'cfg> LoweringContext<'cfg> {
     }
 
     fn lower_collect_subquery(&mut self, query: &RegularQuery) -> CollectSubquery {
-        let (q, imported) = self.lower_subquery(query);
+        let (q, imported) = self.lower_subquery(query, None);
         CollectSubquery {
             query: Box::new(q),
             imported_bindings: imported,

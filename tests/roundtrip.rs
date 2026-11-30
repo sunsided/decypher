@@ -1544,6 +1544,27 @@ fn rt_finish_keeps_updates() {
     }
 }
 
+/// Round-trip `rt call subquery scope`: `CALL (a, b) { … }`, `CALL (*)` and
+/// `CALL ()` keep their scope (#167).
+///
+/// Unit: `ToCypher::to_cypher` / `parse`
+/// Precondition: Each scope form, at the top level and inside `EXISTS`.
+/// Expectation: Each prints as written and round-trips.
+#[test]
+fn rt_call_subquery_scope() {
+    for query in [
+        "MATCH (n) CALL (n) { RETURN n.x AS x } RETURN x;",
+        "MATCH (n), (m) CALL (n, m) { RETURN 1 AS x } RETURN x;",
+        "MATCH (n) CALL () { RETURN 1 AS x } RETURN x;",
+        "MATCH (n) CALL (*) { RETURN n.x AS x } RETURN x;",
+        "MATCH (n) WHERE EXISTS { CALL (n) { MATCH (n)-->(m) RETURN m } RETURN m } RETURN n;",
+    ] {
+        roundtrip(query);
+        let emitted = decypher::parse(query).unwrap().to_cypher();
+        check!(emitted == query, "query: {query}");
+    }
+}
+
 /// Round-trip `rt extended case`: a simple `CASE` takes comparison, `IS`,
 /// string and type tests and comma-separated operands after `WHEN` (#166).
 ///
