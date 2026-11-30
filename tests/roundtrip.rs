@@ -1684,5 +1684,15 @@ fn rt_set_remove_is() {
         check!(emitted == printed, "query: {query}");
         roundtrip(printed);
     }
-    check!(decypher::parse("MATCH (n) SET n IS A IS B").is_err());
+    // `IS` predicates are no labels: each of these is a syntax error.
+    for query in [
+        "MATCH (n) SET n IS A IS B",
+        "MATCH (n) SET n IS NULL",
+        "MATCH (n) SET n IS NOT NULL",
+        "MATCH (n) SET n IS :: INTEGER",
+        "MATCH (n) REMOVE n IS A IS B",
+        "MATCH (n) REMOVE n IS",
+    ] {
+        check!(decypher::parse(query).is_err(), "query: {query}");
+    }
 }
