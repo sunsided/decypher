@@ -1087,16 +1087,20 @@ fn test_recovery_skips_quoted_text() {
 ///
 /// Unit: `parse_cst()`
 /// Precondition: 30 000 repetitions of a broken statement.
-/// Expectation: At most 64 errors, the last noting that later ones are
-///              dropped.
+/// Expectation: At most 64 errors; only the last (index 63) notes that later
+///              ones are dropped.
 #[test]
 fn test_error_count_is_capped() {
     let parse = decypher::parse_cst("RETURN 1 ) ".repeat(30_000).as_str());
     check!(parse.errors.len() == 64);
-    let last = parse.errors.last().unwrap();
-    check!(
-        last.notes
-            .iter()
-            .any(|n| n.message.contains("too many errors"))
-    );
+    // Only the last recorded error carries the note.
+    let noted: Vec<usize> = (parse.errors.iter().enumerate())
+        .filter(|(_, e)| {
+            e.notes
+                .iter()
+                .any(|n| n.message.contains("too many errors"))
+        })
+        .map(|(i, _)| i)
+        .collect();
+    check!(noted == vec![63]);
 }

@@ -3186,3 +3186,24 @@ fn rt_clause_order_is_kept() {
         roundtrip(query);
     }
 }
+
+/// A map comprehension's key ends at the `:` after its own `|`, not at a
+/// `:`, `|` or `,` of a comprehension, list or call nested in it.
+///
+/// Unit: `parse()` / `ToCypher` (map comprehension lookahead table)
+/// Precondition: Map comprehensions whose key or source holds another map
+///               comprehension, a list with `,`, or a call with `,`.
+/// Expectation: Each prints back as written and round-trips.
+#[test]
+fn rt_nested_map_comprehension_keys() {
+    for query in [
+        "RETURN {x IN [1] | {y IN [1] | a: 1}['k']: v};",
+        "RETURN {k: v IN {a: x IN l | x: 1} | k: v};",
+        "RETURN {k: v IN xs | f(a, b): 3};",
+        "RETURN {k: v IN xs | [1, 2]: 3};",
+    ] {
+        let printed = parse(query).unwrap().to_cypher();
+        check!(printed == query);
+        roundtrip(query);
+    }
+}
