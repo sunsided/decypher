@@ -167,7 +167,6 @@ impl<'a> Parser<'a> {
             .start_node(CypherLang::kind_to_raw(SyntaxKind::SOURCE_FILE));
 
         // Parse statements, supporting UNION between query bodies
-        let mut after_schema_command = false;
         loop {
             self.skip_trivia();
             if self.current_len() == 0 {
@@ -175,7 +174,6 @@ impl<'a> Parser<'a> {
             }
             if self.at(SyntaxKind::SEMICOLON) {
                 self.bump();
-                after_schema_command = false;
                 continue;
             }
 
@@ -204,9 +202,10 @@ impl<'a> Parser<'a> {
             }
             // `USE` (`USE db MATCH …`) and `SHOW` start statements, parsed
             // below.
-            if self.at(SyntaxKind::KW_DROP) {
+            if grammar::expr::at_admin_command(self) {
+                grammar::expr::parse_admin_command(self);
+            } else if self.at(SyntaxKind::KW_DROP) {
                 grammar::expr::parse_clause(self);
-                after_schema_command = true;
             } else if self.at(SyntaxKind::KW_CREATE) {
                 let next = self.peek_next_non_trivia();
                 if grammar::expr::at_create_index(self)
@@ -215,19 +214,11 @@ impl<'a> Parser<'a> {
                     || next == Some(SyntaxKind::KW_DATABASES)
                 {
                     grammar::expr::parse_clause(self);
-                    after_schema_command = true;
                 } else {
                     self.parse_statement();
                 }
             } else if self.is_clause_start() {
                 self.parse_statement();
-            } else if after_schema_command {
-                // shortcut: schema commands are only partly parsed (e.g.
-                // `IF NOT EXISTS`, `OPTIONS {…}` are not), so their tail is
-                // skipped up to the next `;`; parse them fully to drop this.
-                while self.current_len() > 0 && !self.at(SyntaxKind::SEMICOLON) {
-                    self.bump();
-                }
             } else {
                 // Report the rest instead of silently dropping it
                 // (`RETURN 1; FOO BAR`, `THIS IS NOT CYPHER`).
@@ -321,11 +312,21 @@ impl<'a> Parser<'a> {
 
     /// Returns true if the current token starts a clause.
     fn is_clause_start(&self) -> bool {
-        // Cypher 25's `LET name = …`; `FILTER` and `FOR` are keywords.
+        // Cypher 25's `LET name = …` and `FOR name IN …`.
         if grammar::expr::at_let_clause(self) || grammar::expr::at_for_clause(self) {
             return true;
         }
-        starts_clause(self.current_kind)
+        // GQL's `INSERT` and `NODETACH DELETE` (Neo4j's `insertClause`,
+        // `deleteClause`) are words, not keywords.
+        if self.at_bare_word("INSERT")
+            || (self.at_bare_word("NODETACH")
+                && self.peek_next_non_trivia() == Some(SyntaxKind::KW_DELETE))
+        {
+            return true;
+        }
+        // `ORDER BY`, `SKIP`/`OFFSET` and `LIMIT` also make a clause of their
+        // own (Neo4j's `orderBySkipLimitClause`).
+        self.at_bare_word("OFFSET") || starts_clause(self.current_kind)
     }
 
     /// Returns the current token kind.
@@ -823,6 +824,9 @@ pub(crate) fn starts_clause(kind: SyntaxKind) -> bool {
             | SyntaxKind::KW_DROP
             | SyntaxKind::KW_LOAD
             | SyntaxKind::KW_FINISH
+            | SyntaxKind::KW_ORDER
+            | SyntaxKind::KW_SKIP
+            | SyntaxKind::KW_LIMIT
     )
 }
 

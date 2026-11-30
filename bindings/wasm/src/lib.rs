@@ -609,6 +609,7 @@ fn label_expression_text(expr: &LabelExpr, names: &Interner<Id>) -> String {
     match expr {
         LabelExpr::Name(id) => names.name_of(*id).unwrap_or("?").to_string(),
         LabelExpr::Dynamic(_) => "$(…)".to_string(),
+        LabelExpr::DynamicAny(_) => "$any(…)".to_string(),
         LabelExpr::Wildcard => "%".to_string(),
         LabelExpr::Or(a, b) => format!("{}|{}", operand(a, false), operand(b, false)),
         LabelExpr::And(a, b) => {

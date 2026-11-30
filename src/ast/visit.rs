@@ -1133,8 +1133,26 @@ pub fn walk_union<'ast, V: Visit<'ast>>(v: &mut V, node: &'ast Union) {
 
 pub fn walk_match<'ast, V: Visit<'ast>>(v: &mut V, node: &'ast Match) {
     v.visit_pattern(&node.pattern);
+    for hint in &node.hints {
+        for variable in hint_variables(hint) {
+            v.visit_variable(variable);
+        }
+    }
     if let Some(expr) = &node.where_clause {
         v.visit_expression(expr);
+    }
+}
+
+/// The variables a planner hint names.
+fn hint_variables(hint: &Hint) -> Vec<&Variable> {
+    match hint {
+        Hint::Index { variable, .. } | Hint::Scan { variable, .. } => vec![variable],
+        Hint::Join { variables } => variables.iter().collect(),
+        Hint::Expand { steps } => steps
+            .iter()
+            .flat_map(|s| [&s.from, &s.to, &s.via])
+            .flatten()
+            .collect(),
     }
 }
 
@@ -1798,6 +1816,24 @@ pub fn walk_union_mut<V: VisitMut>(v: &mut V, node: &mut Union) {
 
 pub fn walk_match_mut<V: VisitMut>(v: &mut V, node: &mut Match) {
     v.visit_pattern(&mut node.pattern);
+    for hint in &mut node.hints {
+        match hint {
+            Hint::Index { variable, .. } | Hint::Scan { variable, .. } => {
+                v.visit_variable(variable)
+            }
+            Hint::Join { variables } => variables.iter_mut().for_each(|var| v.visit_variable(var)),
+            Hint::Expand { steps } => {
+                for step in steps {
+                    for var in [&mut step.from, &mut step.to, &mut step.via]
+                        .into_iter()
+                        .flatten()
+                    {
+                        v.visit_variable(var);
+                    }
+                }
+            }
+        }
+    }
     if let Some(expr) = &mut node.where_clause {
         v.visit_expression(expr);
     }
@@ -2393,6 +2429,8 @@ pub fn walk_schema_command<'ast, V: Visit<'ast>>(v: &mut V, node: &'ast SchemaCo
         SchemaCommand::DropIndex(di) => v.visit_drop_index(di),
         SchemaCommand::CreateConstraint(cc) => v.visit_create_constraint(cc),
         SchemaCommand::DropConstraint(dc) => v.visit_drop_constraint(dc),
+        // Kept as text: nothing inside to visit.
+        SchemaCommand::Administration(_) => {}
     }
 }
 
@@ -2590,6 +2628,7 @@ pub fn walk_schema_command_mut<V: VisitMut>(v: &mut V, node: &mut SchemaCommand)
         SchemaCommand::DropIndex(di) => v.visit_drop_index_mut(di),
         SchemaCommand::CreateConstraint(cc) => v.visit_create_constraint_mut(cc),
         SchemaCommand::DropConstraint(dc) => v.visit_drop_constraint_mut(dc),
+        SchemaCommand::Administration(_) => {}
     }
 }
 

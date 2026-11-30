@@ -8,56 +8,25 @@ are marked **Breaking** below.
 
 ## [Unreleased]
 
-### Added
+### Changed
 
-- **Breaking:** Cypher 25's `FILTER [WHERE] e`, `LET x = e, …`,
-  `FOR x IN list`, `RETURN ALL`/`WITH ALL` and `GROUP BY ()`/`ALL`/`e, …`.
-  `FILTER` and `LET` become a `With` with `star` set (they keep every
-  variable), `FOR` an `Unwind`; `With` and `Return` gain
-  `group_by: Option<GroupBy>`. The HIR accepts `GROUP BY` keys that are
-  the non-aggregating items (without an aggregate, the projection is
-  `DISTINCT`), reports a non-aggregating item that is no key, and reports
-  keys that are not projected as unsupported (#183).
-- **Breaking:** extended `WHEN` in a simple `CASE` (Neo4j's
-  `extendedCaseAlternative`): `CASE x WHEN > 0 THEN …`, `WHEN 1, 2`,
-  `WHEN IS [NOT] NULL`, `WHEN STARTS WITH 'a'`, `WHEN :: INTEGER`,
-  `WHEN IS NORMALIZED`, and Cypher 25's `WHEN IN [1]` (Cypher 5 read `IN`
-  there as a variable). The tested operand is the new
-  `Expression::CaseOperand`, printed as nothing; a comma list becomes one
-  alternative per operand. In the HIR such a `CASE` is a searched one whose
-  `WHEN`s test the operand (#166).
-- The bare type predicate `x :: INTEGER`, which prints as `x IS :: INTEGER`
-  (part of #174).
-- **Breaking:** the subquery scope `CALL (a, b) { … }`, `CALL (*) { … }`
-  and `CALL () { … }` (Neo4j's `subqueryScope`), also inside `EXISTS`,
-  `COUNT` and `COLLECT`. `CallSubquery` has a new `scope:
-  Option<SubqueryScope>`; name resolution and the HIR import only the
-  listed variables (all for `*`, none for `()`), and an unknown one is an
-  unresolved variable (#167).
-- A query may end with a unit subquery, a `CALL { … }` that returns
-  nothing (`… CALL { WITH row CREATE … } IN TRANSACTIONS`); its body is an
-  empty `SinglePartBody::Updating`, lowered with a `Finish` operation as a
-  query that ends in updates is. `FINISH` may end a subquery body (#168).
-- **Breaking:** all `IN TRANSACTIONS` parameters of Neo4j's
-  `subqueryInTransactionsParameters`, in any order: `OF expr ROW[S]` (any
-  expression, not only an integer), `IN [n] CONCURRENT TRANSACTIONS`,
-  `ON ERROR RETRY [FOR d SECONDS] [THEN CONTINUE | BREAK | FAIL]`,
-  `REPORT STATUS AS s` (binding `s` in the outer query) and Cypher 25's
-  `DISJOINT BY AUTO | NONE | (exprs)`. `InTransactions` (AST and HIR) gains
-  `concurrency`, `retry`, `report_status` and `disjoint_by` (#169).
-- **Breaking:** `OPTIONAL CALL` for procedures and subqueries (Neo4j's
-  `callClause` and `subqueryClause`). `StandaloneCall`, `InQueryCall` and
-  `CallSubquery` gain `optional`, and so do the HIR's `CallProcedureOp` and
-  `CallSubqueryOp`: a row whose call yields nothing is kept, with `null`s
-  (#170).
-- **Breaking:** `WHERE` inside a parenthesized path (Neo4j's
-  `parenthesizedPath`): `((a)-[:R]->(b) WHERE a.v < b.v)+` and
-  `((a)-->(b) WHERE …)`. `PatternElement::Parenthesized` is now
-  `{ element, where_clause }` and is kept only when it has a `WHERE`; the
-  HIR's `GraphPattern` gains `predicates`, which hold per repetition in the
-  inner pattern of a quantified group, and which a `MATCH` moves into its
-  own `predicates` otherwise (#171).
-
+- **Breaking:** the built-in function catalog follows the Neo4j 5 and
+  Cypher 25 function lists (checked against the Cypher 25 manual):
+  - Cypher 25's aggregate names `collect_list`, `percentile_cont`,
+    `percentile_disc`, `stdev_samp` and `stdev_pop` are aggregates, so they
+    group and nest like `collect` & co.
+  - New: `coll.*`, `string.indexOf`/`join`/`regexReplace`, `ln`,
+    `ceiling`, `cardinality`, `path_length`, `uuid`, `uuid.*Bits`,
+    `duration_between`, `format`, `zoned_datetime`, `local_datetime`,
+    `local_time`, `zoned_time`, `vector`, `vector_distance`, `vector_norm`,
+    `vector_dimension_count`, `property_exists`.
+  - `<temporal>.truncate` takes 1 to 3 arguments (`date.truncate('day')`).
+  - Removed, as neither manual has them: `distance` (use `point.distance`),
+    `var`, `varP`, and `length` of a string or list (use `size`).
+  - The keyword argument of `vector(v, n, INT8)`, `vector_distance(…,
+    EUCLIDEAN)` and `vector_norm(…, EUCLIDEAN)`, and the key of
+    `property_exists(n, key)`, are strings that print as written; they were
+    read as variables (#182).
 ### Fixed
 
 - **Breaking:** `FINISH` keeps the updating clauses before it. Before,
@@ -98,6 +67,122 @@ are marked **Breaking** below.
 - `SHOW TRANSACTIONS`, `SETTINGS`, `USERS`, `ROLES`, `SERVERS` and other
   `SHOW` commands without an AST are `Unsupported`; they used to parse as
   `SHOW INDEXES` (#164).
+- A list slice without bounds (`l[..]`) is the whole list; it was an
+  internal error, "missing rhs". An empty index (`l[]`) is a syntax error
+  (#213).
+
+- The removed parameter syntax `{name}` is a syntax error (expected `:`)
+  with a hint to write `$name`; it was an internal error, "missing value".
+  A map entry without `:` is the same syntax error (#184).
+
+### Added
+
+- **Breaking:** Cypher 25's `FILTER [WHERE] e`, `LET x = e, …`,
+  `FOR x IN list`, `RETURN ALL`/`WITH ALL` and `GROUP BY ()`/`ALL`/`e, …`.
+  `FILTER` and `LET` become a `With` with `star` set (they keep every
+  variable), `FOR` an `Unwind`; `With` and `Return` gain
+  `group_by: Option<GroupBy>`. The HIR accepts `GROUP BY` keys that are
+  the non-aggregating items (without an aggregate, the projection is
+  `DISTINCT`), reports a non-aggregating item that is no key, and reports
+  keys that are not projected, or items computed from the keys, as
+  unsupported (#183).
+
+- **Breaking:** planner hints after a `MATCH` pattern (Neo4j's `hint`):
+  `USING [TEXT | RANGE | POINT | BTREE] INDEX [SEEK] n:A(x, …)`,
+  `USING JOIN ON n, …`, `USING SCAN n:A` and `USING EXPAND …`. `Match`
+  gains `hints: Vec<Hint>`; the HIR leaves them out, as they do not change
+  the result, but reports a hint on an unknown variable (#172).
+- `OFFSET` as Cypher 25's spelling of `SKIP` (printed as `SKIP`), and
+  `ORDER BY` / `SKIP` / `LIMIT` as a clause of their own (Neo4j's
+  `orderBySkipLimitClause`): `MATCH (n) ORDER BY n.x LIMIT 5 RETURN n`. Such
+  a clause is a `With` with `star` set, printed as `WITH * ORDER BY …`
+  (#173).
+- Cypher 25's types in type predicates and constraints:
+  `TIMESTAMP WITH[OUT] TIMEZONE`, `TIME WITH TIMEZONE` (also
+  `… TIME ZONE`), `UUID`, and `VECTOR`, `VECTOR(n)`, `VECTOR<T>(n)` and
+  `VECTOR(n, T)`. `IS :: TIMESTAMP WITH TIMEZONE` used to fail with
+  "expected RETURN after `WITH`" (#174; the bare `x :: T` came with #166).
+- **Breaking:** match modes, path modes and more path selector forms:
+  `MATCH REPEATABLE ELEMENTS …` / `DIFFERENT RELATIONSHIPS` (also the
+  singular `… BINDINGS` forms), Cypher 25's path modes `WALK`, `TRAIL` and
+  `ACYCLIC` (alone or after a selector), `SHORTEST k PATH GROUP`, and a
+  parameter as the count (`SHORTEST $k`, `ANY $k`). In the AST, `Match`
+  gains `mode`, `PathSelector` gains `mode`, `PathSelectorKind` gains
+  `Unspecified` and its counts are `SelectorCount`; in the HIR, `MatchOp`
+  gains `mode`, `PathPattern` gains `mode`, and the counts of
+  `PathSelector` are `PathCount` (fixed or a parameter) (#175).
+- **Breaking:** the dynamic labels and types `$any(…)` and `$all(…)`
+  (Neo4j's `dynamicAnyAllExpression`), on nodes, relationships and in label
+  predicates. `LabelExpression::Dynamic` gains `quantifier`; in the HIR,
+  `$any(…)` is the new `LabelExpr::DynamicAny`, and `$all(…)` is
+  `LabelExpr::Dynamic`, like `$(…)` (#176).
+- `SET n IS A` and `REMOVE n IS A` (Neo4j's `SetLabelsIs` /
+  `RemoveLabelsIs`), the same as `SET n:A` / `REMOVE n:A`, and printed that
+  way (#177).
+- `USE GRAPH name` (Neo4j's `useClause`), the same as `USE name` and
+  printed that way (#178).
+- Underscore digit separators in number literals: `1_000`, `1_000.5`,
+  `0xFF_FF`, `0o7_7`; a `_` counts only between two digits. Values print
+  without them (#179).
+- Every keyword, `TRUE`, `FALSE`, `NULL` and `WHERE` included, as a
+  property key, label or relationship type (Neo4j's `symbolicNameString`):
+  `n.null`, `(n:Where)`, `[r:NULL]`, `WHERE n:Null`, `SET n:Null`. Such
+  names print escaped (`` n.`null` ``) (#180).
+- **Breaking:** GQL's `INSERT pattern` (Neo4j's `insertClause`), parsed and
+  lowered as `CREATE` and printed as written (`Create` gains `insert`), and
+  `NODETACH DELETE`, a plain `DELETE` (#181).
+- **Breaking:** administration commands that decypher has no AST for are
+  kept as written in the new `SchemaCommand::Administration { text, span }`:
+  users, roles, privileges (`GRANT`/`DENY`/`REVOKE`), databases (`CREATE`,
+  `DROP`, `ALTER`, `START`, `STOP`), aliases, servers, `TERMINATE
+  TRANSACTIONS`, and `SHOW` kinds other than the plain `INDEXES`,
+  `CONSTRAINTS`, `FUNCTIONS`, `PROCEDURES` and `DATABASES` (`SHOW
+  TRANSACTIONS`, `SHOW RANGE INDEXES`, …). They print back unchanged. Before,
+  most were syntax errors, `SHOW TRANSACTIONS` & co. were `Unsupported`, and
+  `CREATE DATABASE foo` failed with "empty input" (#188).
+- The statement loop no longer skips the rest of a schema command up to the
+  next `;`: an unparsed tail (`DROP INDEX idx garbage`) is a syntax error
+  (#188).
+
+- **Breaking:** extended `WHEN` in a simple `CASE` (Neo4j's
+  `extendedCaseAlternative`): `CASE x WHEN > 0 THEN …`, `WHEN 1, 2`,
+  `WHEN IS [NOT] NULL`, `WHEN STARTS WITH 'a'`, `WHEN :: INTEGER`,
+  `WHEN IS NORMALIZED`, and Cypher 25's `WHEN IN [1]` (Cypher 5 read `IN`
+  there as a variable). The tested operand is the new
+  `Expression::CaseOperand`, printed as nothing; a comma list becomes one
+  alternative per operand. In the HIR such a `CASE` is a searched one whose
+  `WHEN`s test the operand (#166).
+- The bare type predicate `x :: INTEGER`, which prints as `x IS :: INTEGER`
+  (part of #174).
+- **Breaking:** the subquery scope `CALL (a, b) { … }`, `CALL (*) { … }`
+  and `CALL () { … }` (Neo4j's `subqueryScope`), also inside `EXISTS`,
+  `COUNT` and `COLLECT`. `CallSubquery` has a new `scope:
+  Option<SubqueryScope>`; name resolution and the HIR import only the
+  listed variables (all for `*`, none for `()`), and an unknown one is an
+  unresolved variable (#167).
+- A query may end with a unit subquery, a `CALL { … }` that returns
+  nothing (`… CALL { WITH row CREATE … } IN TRANSACTIONS`); its body is an
+  empty `SinglePartBody::Updating`, lowered with a `Finish` operation as a
+  query that ends in updates is. `FINISH` may end a subquery body (#168).
+- **Breaking:** all `IN TRANSACTIONS` parameters of Neo4j's
+  `subqueryInTransactionsParameters`, in any order: `OF expr ROW[S]` (any
+  expression, not only an integer), `IN [n] CONCURRENT TRANSACTIONS`,
+  `ON ERROR RETRY [FOR d SECONDS] [THEN CONTINUE | BREAK | FAIL]`,
+  `REPORT STATUS AS s` (binding `s` in the outer query) and Cypher 25's
+  `DISJOINT BY AUTO | NONE | (exprs)`. `InTransactions` (AST and HIR) gains
+  `concurrency`, `retry`, `report_status` and `disjoint_by` (#169).
+- **Breaking:** `OPTIONAL CALL` for procedures and subqueries (Neo4j's
+  `callClause` and `subqueryClause`). `StandaloneCall`, `InQueryCall` and
+  `CallSubquery` gain `optional`, and so do the HIR's `CallProcedureOp` and
+  `CallSubqueryOp`: a row whose call yields nothing is kept, with `null`s
+  (#170).
+- **Breaking:** `WHERE` inside a parenthesized path (Neo4j's
+  `parenthesizedPath`): `((a)-[:R]->(b) WHERE a.v < b.v)+` and
+  `((a)-->(b) WHERE …)`. `PatternElement::Parenthesized` is now
+  `{ element, where_clause }` and is kept only when it has a `WHERE`; the
+  HIR's `GraphPattern` gains `predicates`, which hold per repetition in the
+  inner pattern of a quantified group, and which a `MATCH` moves into its
+  own `predicates` otherwise (#171).
 
 ## [0.4.2] - 2026-11-30
 

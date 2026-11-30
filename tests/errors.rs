@@ -7,6 +7,7 @@
 use assert2::check;
 use decypher::CypherError;
 use decypher::ErrorKind;
+use decypher::ast::ToCypher;
 use decypher::parse;
 
 /// An empty string produces an `EmptyInput` error.
@@ -621,12 +622,11 @@ fn test_incomplete_clauses_are_rejected() {
 ///              error, instead of a different command.
 #[test]
 fn test_schema_commands_that_would_lose_meaning() {
+    // `SHOW TRANSACTIONS` & co. are administration commands, kept as
+    // written (#188), not `SHOW INDEXES`.
     for query in ["SHOW TRANSACTIONS", "SHOW SETTINGS", "SHOW USERS"] {
-        let err = parse(query).unwrap_err();
-        check!(
-            matches!(err.kind, ErrorKind::Unsupported { .. }),
-            "query: {query}, error: {err}"
-        );
+        let printed = parse(query).unwrap().to_cypher();
+        check!(printed == format!("{query};"), "query: {query}");
     }
     let err = parse("CREATE INDEX i FOR (n:A) ON EACH [n.x]").unwrap_err();
     check!(matches!(
@@ -657,6 +657,31 @@ fn test_clause_after_finish() {
         );
         check!(&query[err.span.start..err.span.end] == clause);
     }
+}
+
+/// The removed `{param}` syntax is a syntax error with a hint to `$param`,
+/// not an internal error (#184).
+///
+/// Unit: `parse()`
+/// Precondition: `{name}` as an expression and as a property value; a map
+///               entry without `:`.
+/// Expectation: `UnexpectedToken` expecting `:`; the `{name}` forms carry a
+///              help note naming `$name`.
+#[test]
+fn test_legacy_parameter_syntax() {
+    for query in ["RETURN {param}", "MATCH (n {name: {name}}) RETURN n"] {
+        let err = parse(query).unwrap_err();
+        check!(
+            matches!(err.kind, ErrorKind::UnexpectedToken { .. }),
+            "query: {query}, error: {err}"
+        );
+        check!(
+            err.notes.iter().any(|n| n.message.contains("$name")),
+            "query: {query}"
+        );
+    }
+    let err = parse("RETURN {a 1}").unwrap_err();
+    check!(matches!(err.kind, ErrorKind::UnexpectedToken { .. }));
 }
 
 /// `CREATE` and `MERGE` reject the `WHERE` of a parenthesized path, as they
