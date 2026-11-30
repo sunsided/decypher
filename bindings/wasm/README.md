@@ -91,6 +91,12 @@ know:
   JavaScript string indices; otherwise convert with
   `new TextDecoder().decode(new TextEncoder().encode(source).slice(start, end))`,
   or use the `range` of diagnostics, which is already UTF-16.
+- **Integers beyond ±(2^53 − 1) are decimal strings.** A JavaScript number
+  cannot hold them exactly, so `RETURN 9223372036854775807` yields
+  `{ "Integer": "9223372036854775807" }` (hex and octal literals come back in
+  decimal too) and `BigInt(value)` recovers the exact value. The same holds
+  for quantifier bounds, `*min..max` and `SHORTEST k`. Integers within the
+  range, and all spans, are plain numbers.
 
 A small generic walker usually beats matching the full shape; see
 [`examples/node/lint.js`](examples/node/lint.js), which collects every label,

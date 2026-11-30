@@ -21,6 +21,8 @@
 pub(crate) mod build_cst;
 pub mod clause;
 pub mod expr;
+#[cfg(feature = "js-safe-integers")]
+pub(crate) mod js_int;
 pub mod names;
 pub mod pattern;
 pub mod print;

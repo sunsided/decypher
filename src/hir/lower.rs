@@ -30,8 +30,8 @@ use crate::ast::pattern::{
 use crate::ast::procedure::{InQueryCall, ProcedureInvocation, YieldSpec};
 use crate::ast::query::{
     CallSubquery, DisjointBy, LocalDefinition, LocalFunction, LocalFunctionBody, MultiPartQuery,
-    NextStatement, OnErrorBehavior, Query, QueryBody, ReadingClause, RegularQuery, SinglePartBody,
-    SinglePartQuery, SingleQuery, SingleQueryKind, SubqueryScope, UpdatingClause,
+    NextStatement, OnErrorBehavior, Query, QueryBody, QueryClause, ReadingClause, RegularQuery,
+    SinglePartBody, SinglePartQuery, SingleQuery, SingleQueryKind, SubqueryScope, UpdatingClause,
 };
 use crate::ast::visit::Visit;
 use crate::error::{Diagnostics, Span};
@@ -162,6 +162,10 @@ struct LoweringContext<'cfg> {
     /// Whether a `NEXT` follows the query being lowered, so that its final
     /// `RETURN` feeds the next query like a `WITH`.
     feeds_next: bool,
+    /// While entering the body of a `CALL { … }` without a scope clause: the
+    /// variables each `UNION` branch of its first query imports with its
+    /// importing `WITH`.
+    branch_imports: Option<Vec<Vec<Variable>>>,
 }
 
 /// Tracks variable bindings in a stack of scope frames during lowering.
@@ -342,6 +346,7 @@ impl<'cfg> LoweringContext<'cfg> {
             path_variables: Vec::new(),
             creating: false,
             feeds_next: false,
+            branch_imports: None,
         }
     }
 
@@ -357,8 +362,7 @@ impl<'cfg> LoweringContext<'cfg> {
             }
             QueryBody::Standalone(call) => {
                 let scope = self.scope_stack.push_scope(&mut self.arenas);
-                let op = self.lower_standalone_call(call);
-                self.current_part_ops.push(op);
+                self.lower_standalone_call(call);
                 let out_scope = self.scope_stack.push_scope(&mut self.arenas);
                 parts.push(QueryPart {
                     input_scope: scope,
@@ -449,6 +453,7 @@ impl<'cfg> LoweringContext<'cfg> {
     }
 
     fn lower_regular_query(&mut self, rq: &RegularQuery) -> Vec<QueryPart> {
+        let branch_imports = self.branch_imports.take();
         let union = match rq {
             RegularQuery::Union(union) => union,
             RegularQuery::When(when) => {
@@ -465,12 +470,17 @@ impl<'cfg> LoweringContext<'cfg> {
             return self.lower_single_query(&union.single_query);
         }
         // Each branch is a query of its own over the scope the union starts
-        // from, so it gets its own arenas like a subquery.
+        // from, so it gets its own arenas like a subquery. In the body of
+        // `CALL { … }`, a branch sees only what it imports.
         let branches = rq
             .branches()
             .into_iter()
-            .map(|branch| {
-                let (mut inner, _) = self.subquery_context(None);
+            .enumerate()
+            .map(|(i, branch)| {
+                let only = branch_imports
+                    .as_ref()
+                    .map(|imports| imports.get(i).map_or(&[][..], Vec::as_slice));
+                let (mut inner, _) = self.subquery_context(only);
                 let parts = inner.lower_single_query(branch);
                 self.finish_subquery(inner, parts)
             })
@@ -518,9 +528,7 @@ impl<'cfg> LoweringContext<'cfg> {
         let mark = self.scope_stack.mark();
         let in_scope = self.scope_stack.push_scope(&mut self.arenas);
 
-        for rc in &sp.reading_clauses {
-            self.lower_reading_clause(rc);
-        }
+        self.lower_query_clauses(&sp.clauses);
         let out_scope = self.lower_single_part_body(&sp.body);
 
         let part = QueryPart {
@@ -538,12 +546,7 @@ impl<'cfg> LoweringContext<'cfg> {
         let mut in_scope = self.scope_stack.push_scope(&mut self.arenas);
 
         for part in &mp.parts {
-            for rc in &part.reading_clauses {
-                self.lower_reading_clause(rc);
-            }
-            for uc in &part.updating_clauses {
-                self.lower_updating_clause(uc);
-            }
+            self.lower_query_clauses(&part.clauses);
             // The next part sees only the columns of the WITH.
             let out_scope = self.lower_with(&part.with);
             parts.push(QueryPart {
@@ -554,9 +557,7 @@ impl<'cfg> LoweringContext<'cfg> {
             in_scope = out_scope;
         }
 
-        for rc in &mp.final_part.reading_clauses {
-            self.lower_reading_clause(rc);
-        }
+        self.lower_query_clauses(&mp.final_part.clauses);
         let out_scope = self.lower_single_part_body(&mp.final_part.body);
         parts.push(QueryPart {
             input_scope: in_scope,
@@ -568,27 +569,23 @@ impl<'cfg> LoweringContext<'cfg> {
         parts
     }
 
-    /// Lowers the updating clauses and `RETURN` ending a query, returning the
-    /// scope of its result columns.
+    /// Lowers the reading and updating clauses of a query part, in order.
+    fn lower_query_clauses(&mut self, clauses: &[QueryClause]) {
+        for clause in clauses {
+            match clause {
+                QueryClause::Reading(rc) => self.lower_reading_clause(rc),
+                QueryClause::Updating(uc) => self.lower_updating_clause(uc),
+            }
+        }
+    }
+
+    /// Lowers the `RETURN` ending a query, if any, returning the scope of
+    /// its result columns.
     fn lower_single_part_body(&mut self, body: &SinglePartBody) -> ScopeId {
         let feeds_next = std::mem::take(&mut self.feeds_next);
         let ret = match body {
             SinglePartBody::Return(ret) => Some(ret),
-            SinglePartBody::Updating {
-                updating,
-                return_clause,
-            } => {
-                for uc in updating {
-                    self.lower_updating_clause(uc);
-                }
-                return_clause.as_ref()
-            }
-            SinglePartBody::Finish { updating, .. } => {
-                for uc in updating {
-                    self.lower_updating_clause(uc);
-                }
-                None
-            }
+            SinglePartBody::Finish(_) | SinglePartBody::None => None,
         };
         match ret {
             // `RETURN … NEXT` passes its columns on like a `WITH`.
@@ -740,32 +737,8 @@ impl<'cfg> LoweringContext<'cfg> {
     }
 
     fn lower_in_query_call(&mut self, i: &InQueryCall) {
-        let mut proc_op = self.lower_procedure_invocation(&i.call, i.optional);
-        let mut predicate = None;
-        if let Some(yield_items) = &i.yield_items {
-            for item in &yield_items.items {
-                // `YIELD field` binds `field`; `YIELD field AS alias` binds `alias`.
-                let (name, span) = match &item.alias {
-                    Some(alias) => (&alias.name.name, alias.name.span),
-                    None => (&item.procedure_field.name, item.procedure_field.span),
-                };
-                let alias = self.bind_new(name, BindingKind::YieldAlias, span);
-                proc_op.yields.push(ProcedureYield {
-                    field: item.procedure_field.name.clone(),
-                    alias,
-                });
-            }
-            predicate = yield_items
-                .where_clause
-                .as_ref()
-                .map(|w| self.lower_expr(w));
-        }
-        self.current_part_ops
-            .push(Operation::CallProcedure(proc_op));
-        if let Some(predicate) = predicate {
-            self.current_part_ops
-                .push(Operation::Filter(FilterOp { predicate }));
-        }
+        let proc_op = self.lower_procedure_invocation(&i.call, i.optional);
+        self.push_procedure_call(proc_op, i.yield_items.as_ref());
     }
 
     /// A context for lowering a subquery into its own [`HirQuery`], with
@@ -799,13 +772,13 @@ impl<'cfg> LoweringContext<'cfg> {
         }
     }
 
-    /// Lowers the body of a `CALL`, `EXISTS`, `COUNT` or `COLLECT` subquery.
+    /// Lowers the body of an `EXISTS`, `COUNT` or `COLLECT` subquery.
     ///
     /// The subquery gets its own arenas, but the outer variables visible at
     /// the call site are seeded into its root scope, so correlated references
-    /// such as `CALL { WITH x … }` resolve. Diagnostics from the subquery are
-    /// reported on the enclosing query instead of being dropped. Returns the
-    /// lowered subquery and the outer bindings visible to it.
+    /// resolve. Diagnostics from the subquery are reported on the enclosing
+    /// query instead of being dropped. Returns the lowered subquery and the
+    /// outer bindings visible to it.
     fn lower_subquery(
         &mut self,
         query: &NextStatement,
@@ -817,20 +790,41 @@ impl<'cfg> LoweringContext<'cfg> {
     }
 
     fn lower_call_subquery(&mut self, c: &CallSubquery) {
-        // `CALL (a, b) { … }` imports only `a` and `b`.
+        // `CALL (a, b) { … }` imports only `a` and `b`, `CALL (*) { … }`
+        // everything, and `CALL { … }` what the importing `WITH` of each
+        // branch imports.
+        let branch_imports: Option<Vec<Vec<Variable>>> =
+            c.importing_with_variables().map(|imports| {
+                imports
+                    .into_iter()
+                    .map(|vars| vars.into_iter().cloned().collect())
+                    .collect()
+            });
+        let all_imports: Vec<Variable> =
+            branch_imports.iter().flatten().flatten().cloned().collect();
         let only = match &c.scope {
             Some(SubqueryScope::Variables(vars)) => Some(vars.as_slice()),
-            Some(SubqueryScope::All) | None => None,
+            Some(SubqueryScope::All) => None,
+            None => Some(all_imports.as_slice()),
         };
-        for var in only.unwrap_or_default() {
-            if self.scope_stack.resolve(&var.name.name).is_none() {
-                self.diagnostics.push(HirDiagnostic::UnknownVariable {
-                    name: var.name.name.clone(),
-                    span: var.name.span,
-                });
+        if let Some(SubqueryScope::Variables(vars)) = &c.scope {
+            for var in vars {
+                if self.scope_stack.resolve(&var.name.name).is_none() {
+                    self.diagnostics.push(HirDiagnostic::UnknownVariable {
+                        name: var.name.name.clone(),
+                        span: var.name.span,
+                    });
+                }
             }
         }
-        let (query, imported) = self.lower_subquery(&c.query, only);
+        for (reason, span) in c.invalid_importing_withs() {
+            self.diagnostics
+                .push(HirDiagnostic::InvalidClauseComposition { reason, span });
+        }
+        let (mut inner, imported) = self.subquery_context(only);
+        inner.branch_imports = branch_imports;
+        let parts = inner.lower_next_statement(&c.query);
+        let query = self.finish_subquery(inner, parts);
         // The subquery's returned columns become variables of the outer query.
         let exported = c
             .query
@@ -942,8 +936,9 @@ impl<'cfg> LoweringContext<'cfg> {
                 property,
                 key,
                 value,
-                ..
+                operator,
             } => {
+                self.report_property_merge(*operator, property);
                 let entity = self.lower_expr(property);
                 let key_id = self.lower_expr(key);
                 let val = self.lower_expr(value);
@@ -958,15 +953,10 @@ impl<'cfg> LoweringContext<'cfg> {
                 value,
                 operator,
             } => {
+                self.report_property_merge(*operator, property);
                 let target = self.lower_expr(property);
                 let val = self.lower_expr(value);
-                match operator {
-                    SetOperator::Assign => HirSetItem::SetProperty { target, value: val },
-                    SetOperator::Add => HirSetItem::MergeProperties {
-                        entity: Id(usize::MAX), // placeholder - need property base
-                        value: val,
-                    },
-                }
+                HirSetItem::SetProperty { target, value: val }
             }
             SetItem::Variable {
                 variable,
@@ -991,6 +981,19 @@ impl<'cfg> LoweringContext<'cfg> {
                     .collect();
                 HirSetItem::SetLabels { node, labels }
             }
+        }
+    }
+
+    /// Reports `+=` on a property (`n.p += {…}`): it merges a map into the
+    /// entity of a variable only. The parser rejects it, so only a built AST
+    /// gets here.
+    fn report_property_merge(&mut self, operator: SetOperator, property: &Expression) {
+        if operator == SetOperator::Add {
+            self.diagnostics
+                .push(HirDiagnostic::InvalidClauseComposition {
+                    reason: "`+=` takes a variable, not a property",
+                    span: property.span(),
+                });
         }
     }
 
@@ -1024,59 +1027,34 @@ impl<'cfg> LoweringContext<'cfg> {
         }
     }
 
+    /// Lowers a `FOREACH`. Its variable and whatever its updates bind live
+    /// in a scope of their own, invisible after the clause; the updates are
+    /// lowered like top-level clauses into the `FOREACH`'s own operations.
     fn lower_foreach(&mut self, f: &Foreach) {
         let list = self.lower_expr(&f.list);
+        self.scope_stack.push_scope(&mut self.arenas);
         let var = self.bind_new(
             &f.variable.name.name,
             BindingKind::ForeachVar,
             f.variable.name.span,
         );
-        let mut ops = Vec::new();
+        let outer_ops = std::mem::take(&mut self.current_part_ops);
         for update in &f.updates {
             match update {
-                ForeachUpdate::Create(c) => {
-                    let pattern = self.lower_created_pattern(|this| this.lower_pattern(&c.pattern));
-                    ops.push(Operation::Create(CreateOp { pattern }));
-                }
-                ForeachUpdate::Merge(m) => {
-                    let pattern = self
-                        .lower_created_pattern(|this| this.lower_pattern_part_as_graph(&m.pattern));
-                    ops.push(Operation::Merge(MergeOp {
-                        pattern,
-                        on_create: Vec::new(),
-                        on_match: Vec::new(),
-                    }));
-                }
-                ForeachUpdate::Delete(d) => {
-                    let targets = d.targets.iter().map(|t| self.lower_expr(t)).collect();
-                    ops.push(Operation::Delete(DeleteOp {
-                        detach: d.detach,
-                        targets,
-                    }));
-                }
-                ForeachUpdate::Set(s) => {
-                    let items: Vec<HirSetItem> =
-                        s.items.iter().map(|si| self.lower_set_item(si)).collect();
-                    ops.push(Operation::Set(SetOp { items }));
-                }
-                ForeachUpdate::Remove(r) => {
-                    let items = r
-                        .items
-                        .iter()
-                        .map(|ri| self.lower_remove_item(ri))
-                        .collect();
-                    ops.push(Operation::Remove(RemoveOp { items }));
-                }
-                ForeachUpdate::Foreach(inner) => {
-                    self.lower_foreach(inner);
-                    // Collect any operations pushed
-                }
+                ForeachUpdate::Create(c) => self.lower_create(c),
+                ForeachUpdate::Merge(m) => self.lower_merge(m),
+                ForeachUpdate::Delete(d) => self.lower_delete(d),
+                ForeachUpdate::Set(s) => self.lower_set(s),
+                ForeachUpdate::Remove(r) => self.lower_remove(r),
+                ForeachUpdate::Foreach(inner) => self.lower_foreach(inner),
             }
         }
+        let operations = std::mem::replace(&mut self.current_part_ops, outer_ops);
+        self.scope_stack.pop_scope();
         self.current_part_ops.push(Operation::Foreach(ForeachOp {
             variable: var,
             list,
-            operations: ops,
+            operations,
         }));
     }
 
@@ -1232,17 +1210,48 @@ impl<'cfg> LoweringContext<'cfg> {
         }
     }
 
-    fn lower_standalone_call(&mut self, call: &crate::ast::procedure::StandaloneCall) -> Operation {
+    fn lower_standalone_call(&mut self, call: &crate::ast::procedure::StandaloneCall) {
         let proc_op = self.lower_procedure_invocation(&call.call, call.optional);
-        if let Some(yield_spec) = &call.yield_items {
-            match yield_spec {
-                YieldSpec::Star { .. } => {}
-                YieldSpec::Items(_yi) => {
-                    // Already handled in lower_procedure_invocation
-                }
+        let yield_items = match &call.yield_items {
+            Some(YieldSpec::Items(items)) => Some(items),
+            // `YIELD *` yields fields the HIR does not know.
+            Some(YieldSpec::Star { .. }) | None => None,
+        };
+        self.push_procedure_call(proc_op, yield_items);
+    }
+
+    /// Binds the `YIELD`ed fields of a procedure call, then pushes the call
+    /// and, for `YIELD … WHERE`, the filter on its rows.
+    fn push_procedure_call(
+        &mut self,
+        mut proc_op: CallProcedureOp,
+        yield_items: Option<&crate::ast::procedure::YieldItems>,
+    ) {
+        let mut predicate = None;
+        if let Some(yield_items) = yield_items {
+            for item in &yield_items.items {
+                // `YIELD field` binds `field`; `YIELD field AS alias` binds `alias`.
+                let (name, span) = match &item.alias {
+                    Some(alias) => (&alias.name.name, alias.name.span),
+                    None => (&item.procedure_field.name, item.procedure_field.span),
+                };
+                let alias = self.bind_new(name, BindingKind::YieldAlias, span);
+                proc_op.yields.push(ProcedureYield {
+                    field: item.procedure_field.name.clone(),
+                    alias,
+                });
             }
+            predicate = yield_items
+                .where_clause
+                .as_ref()
+                .map(|w| self.lower_expr(w));
         }
-        Operation::CallProcedure(proc_op)
+        self.current_part_ops
+            .push(Operation::CallProcedure(proc_op));
+        if let Some(predicate) = predicate {
+            self.current_part_ops
+                .push(Operation::Filter(FilterOp { predicate }));
+        }
     }
 
     fn lower_procedure_invocation(
@@ -2765,10 +2774,14 @@ impl<'cfg> LoweringContext<'cfg> {
         let mut aggregates = Vec::new();
         let mut computed = Vec::new();
         let mut outputs = Vec::new();
-        for (column, (name, span)) in columns {
+        // Each key's printed expression and its column, which the computed
+        // items read instead of the variables gone after aggregation.
+        let mut key_columns = Vec::new();
+        for ((column, (name, span)), pi) in columns.into_iter().zip(items) {
             match column {
                 Column::Key(expression) => {
                     let alias = self.scope_stack.bind(&mut self.arenas, &name, kind, span);
+                    key_columns.push((pi.expression.to_cypher(), alias));
                     grouping_keys.push(ProjectionItem { expression, alias });
                     outputs.push(Some(alias));
                 }
@@ -2803,10 +2816,12 @@ impl<'cfg> LoweringContext<'cfg> {
                 alias,
             });
         }
+        self.projected_columns = key_columns;
         let computed: Vec<_> = computed
             .into_iter()
             .map(|(expr, name, span)| (self.lower_expr(&expr), name, span))
             .collect();
+        self.projected_columns.clear();
         self.scope_stack.pop_scope();
 
         let needs_projection = distinct || !computed.is_empty();

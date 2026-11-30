@@ -8,145 +8,10 @@ are marked **Breaking** below.
 
 ## [Unreleased]
 
-### Changed
-
-- **Breaking:** the built-in function catalog follows the Neo4j 5 and
-  Cypher 25 function lists (checked against the Cypher 25 manual):
-  - Cypher 25's aggregate names `collect_list`, `percentile_cont`,
-    `percentile_disc`, `stdev_samp` and `stdev_pop` are aggregates, so they
-    group and nest like `collect` & co.
-  - New: `coll.*`, `string.indexOf`/`join`/`regexReplace`, `ln`,
-    `ceiling`, `cardinality`, `path_length`, `uuid`, `uuid.*Bits`,
-    `duration_between`, `format`, `zoned_datetime`, `local_datetime`,
-    `local_time`, `zoned_time`, `vector`, `vector_distance`, `vector_norm`,
-    `vector_dimension_count`, `property_exists`.
-  - `<temporal>.truncate` takes 1 to 3 arguments (`date.truncate('day')`).
-  - Removed, as neither manual has them: `distance` (use `point.distance`),
-    `var`, `varP`, and `length` of a string or list (use `size`).
-  - The keyword argument of `vector(v, n, INT8)`, `vector_distance(…,
-    EUCLIDEAN)` and `vector_norm(…, EUCLIDEAN)`, and the key of
-    `property_exists(n, key)`, are strings that print as written; they were
-    read as variables (#182).
-
-### Fixed
-
-- **Breaking:** a local function or procedure name may be defined only once
-  per query, as in Neo4j: a second `DEFINE FUNCTION` or `DEFINE PROCEDURE`
-  of the same name is a `DuplicateLocalDefinition` error, also in a nested
-  or sibling query body, and also when one is a function and the other a
-  procedure. A local definition may still shadow a built-in. Local names
-  are case-sensitive, so a call `F()` no longer resolves to a local `f`.
-  New variants: `ErrorKind::DuplicateLocalDefinition` and
-  `hir::HirDiagnostic::DuplicateLocalDefinition` (#224).
-- **Breaking:** calls to local functions and procedures are checked against
-  their definitions, as calls to built-ins are: the argument count
-  (`InvalidNumberOfArguments`; parameters with a default are optional),
-  arguments against declared parameter types (`InvalidArgumentType`), and
-  `YIELD` fields against the declared outputs, or else the columns of the
-  body's `RETURN` (the new `ErrorKind::UnknownProcedureField` and
-  `hir::HirDiagnostic::UnknownProcedureField`). A declared result type is
-  the type of the call. A parameter without a default after one with a
-  default is reported (the new `ErrorKind::RequiredParameterAfterDefault`
-  and `hir::HirDiagnostic::RequiredParameterAfterDefault`) (#223).
-- A conditional query whose branches do not all return, such as
-  `WHEN $p THEN RETURN 1 AS x ELSE CREATE ()`, is a `UnionColumnMismatch`, as
-  Neo4j requires the same number and names of columns in every `WHEN`/`ELSE`
-  part; it was accepted (#222).
-- **Breaking:** an index, constraint or database name in a command may be a
-  keyword or a parameter, as Neo4j's `commandNameExpression` allows:
-  `DROP INDEX node`, `DROP CONSTRAINT $c IF EXISTS`, `CREATE INDEX $n FOR …`,
-  `CREATE CONSTRAINT $c …`. `SHOW DATABASE` takes an optional name
-  (`SHOW DATABASE`, `SHOW DATABASE neo4j`, `SHOW DATABASE $db`); without
-  one it failed with an internal error. The new `CommandName` enum
-  (`Name(SymbolicName)` or `Parameter(Parameter)`) is the type of
-  `DropIndex::name` and `DropConstraint::name`, and of `CreateIndex::name`
-  and `CreateConstraint::name` inside their `Option`. `ShowKind::Database`
-  holds an `Option<CommandName>`, which the visitors walk
-  (`walk_show_kind`). `FOREACH (node IN …)` accepts a keyword as its
-  variable.
-- Incomplete input is a syntax error, not an internal error: a `SET` item
-  without a target or operator (`SET = 1`, `SET n.x`, `SET :A`), `UNWIND …
-  AS`, `LOAD CSV … AS` and `FOREACH (IN …)` without a variable, `FOREACH`
-  without `(`, a `$` without a name, `.key` or `.*` in a map literal
-  (`{.name}`; they belong to map projections), a map projection element
-  that is not `key: expr`, `.key`, `variable` or `.*` (`p {id(p)}`), and
-  `DROP INDEX` or `DROP CONSTRAINT` without a name. The removed
-  `DROP INDEX ON :A(x)` form gets a help note.
-- **Breaking:** `FINISH` keeps the updating clauses before it. Before,
-  `MATCH (n) SET n.x = 1 FINISH` printed as `MATCH (n) FINISH`, and the HIR
-  had no `Set`; the same for `CREATE`, `MERGE`, `DELETE`, `REMOVE` and
-  `FOREACH`. `SinglePartBody::Finish` is now a struct variant with
-  `updating` and `finish`, and the HIR lowers the updates before its
-  `Finish` operation. A clause after `FINISH` (`MATCH (n) FINISH RETURN n`)
-  is an `InvalidClauseComposition` error; it used to be dropped (#163).
-- **Breaking:** `Inf`, `Infinity` and `NaN` (in any case) are float
-  literals, as in Neo4j's grammar, where they come before a variable. Before,
-  `RETURN Inf` read a variable and failed with `unresolved variable`, and the
-  printer's `Infinity` and `NaN` did not parse back as numbers. A variable
-  of that name now needs backticks; `nan(…)` and `inf.x` read as before
-  (#165).
-- **Breaking:** the normal form of `normalize(source, NFKD)` is a keyword:
-  the new `Expression::Normalize { source, form, span }` prints it without
-  backticks and lowers to `normalize(source, 'NFKD')` in the HIR. Before, it
-  was read as a variable and printed as `` `NFKD` ``. The one-argument
-  `normalize(source)` stays a function call, and `` `NFKD` `` a variable
-  (#165).
-- **Breaking:** `CREATE INDEX` and `CREATE CONSTRAINT` keep what they say.
-  Before, `CREATE INDEX idx FOR (n:A) ON (n.x)` printed as
-  `CREATE INDEX idx FOR n`, constraints lost their label and property and
-  printed invalid Cypher (`NODE KEY IS UNIQUE (…)`, `PROPERTY TYPE IS (…)`),
-  and `IS NOT NULL` became `IS UNIQUE` after one round trip. Both now hold a
-  `SchemaPattern` (node or relationship, variable, labels or types), the
-  properties as expressions, `IF NOT EXISTS` and `OPTIONS` (a map or a
-  parameter); `ConstraintKind` is `Unique`, `Key` (each with an optional
-  `NODE`/`RELATIONSHIP`), `NotNull` and `PropertyType { type_name }`.
-  `IndexKind` gains `Vector` and `Btree`. The parser follows Neo4j's rules:
-  composite `ON (n.a, n.b)`, `ON EACH [...]` for full-text and
-  `ON EACH labels(n)` / `type(r)` for lookup indexes, arrows in
-  relationship patterns, the name before `IF NOT EXISTS` (after it is still
-  read and prints first), `::`, `IS ::` and
-  `IS TYPED` type constraints, and `ON` as the older spelling of `FOR`
-  (#164).
-- `SHOW TRANSACTIONS`, `SETTINGS`, `USERS`, `ROLES`, `SERVERS` and other
-  `SHOW` commands without an AST are `Unsupported`; they used to parse as
-  `SHOW INDEXES` (#164).
-- A list slice without bounds (`l[..]`) is the whole list; it was an
-  internal error, "missing rhs". An empty index (`l[]`) is a syntax error
-  (#213).
-- **Breaking:** `RETURN *` after `SHOW … YIELD` keeps its star; it was
-  dropped, so `RETURN *, name AS n` printed as `RETURN name AS n`.
-  `schema::ReturnBody` gains `star: bool` (#204).
-
-- The removed parameter syntax `{name}` is a syntax error (expected `:`)
-  with a hint to write `$name`; it was an internal error, "missing value".
-  A map entry without `:` is the same syntax error (#184).
-- Displaying the diagnostics of `parse_all` panicked when a second error
-  followed the first ("end byte index 17 is out of bounds" for
-  `RETURN ); RETURN )`): later errors kept the re-parsed rest as their
-  source. They now carry the whole input, their notes move with them, and
-  `Span::snippet_line` clamps a span that does not fit its source.
-- Parsing was quadratic on input that opens many `{`s
-  (`{k: v IN {k: v IN …`, `{x IN [1] | 1 {x IN …`): deciding whether a map
-  comprehension follows scanned to the end of input at every `{`. The
-  answers now come from one pass.
-- A block comment without `*/` is an `UnterminatedComment` error at the
-  `/*`; `RETURN 1 /* MATCH (n) DELETE n` parsed as `RETURN 1`.
-- `\u` escapes take exactly 4 hex digits and `\U` exactly 8, as in Neo4j:
-  `'\u000A0041'` is a newline then `0041`, not U+A0041. Fewer digits are an
-  `InvalidEscape` error.
-- Nested `reduce(…)` and quantified path groups (`((a)-->(b)){1,2}`)
-  overflowed a 2 MB stack in debug builds about 90 levels deep, below the
-  nesting limit. Their AST builders now keep the frames on the recursive
-  path small, so the deepest accepted input fits again (about 1.3 MB).
-- Multi-error recovery (`parse_all`) resynchronised at a `;` inside a
-  backtick-quoted name or an interpolated string, and at a clause keyword
-  inside a string; it also missed lower-case keywords. It now uses the
-  lexer.
-- The parser records at most 64 errors per parse, the last with a note that
-  later errors are dropped; garbage input made one error every few tokens.
-
 ### Added
 
+- `js-safe-integers` feature: with `serde`, AST integers beyond
+  ±(2^53 − 1) serialise as decimal strings. The wasm bindings enable it.
 - **Breaking:** Cypher 25's interpolated strings, `s'Hello {name}!'` and
   `S"sum: {1 + 2}"`, with nesting and `\{` / `\}` escapes; `s` right before
   a quote starts one, so `s + 'x'` stays a variable. The lexer gains modes
@@ -186,7 +51,6 @@ are marked **Breaking** below.
   `DISTINCT`), reports a non-aggregating item that is no key, and reports
   keys that are not projected, or items computed from the keys, as
   unsupported (#183).
-
 - **Breaking:** planner hints after a `MATCH` pattern (Neo4j's `hint`):
   `USING [TEXT | RANGE | POINT | BTREE] INDEX [SEEK] n:A(x, …)`,
   `USING JOIN ON n, …`, `USING SCAN n:A` and `USING EXPAND …`. `Match`
@@ -240,10 +104,6 @@ are marked **Breaking** below.
   TRANSACTIONS`, `SHOW RANGE INDEXES`, …). They print back unchanged. Before,
   most were syntax errors, `SHOW TRANSACTIONS` & co. were `Unsupported`, and
   `CREATE DATABASE foo` failed with "empty input" (#188).
-- The statement loop no longer skips the rest of a schema command up to the
-  next `;`: an unparsed tail (`DROP INDEX idx garbage`) is a syntax error
-  (#188).
-
 - **Breaking:** extended `WHEN` in a simple `CASE` (Neo4j's
   `extendedCaseAlternative`): `CASE x WHEN > 0 THEN …`, `WHEN 1, 2`,
   `WHEN IS [NOT] NULL`, `WHEN STARTS WITH 'a'`, `WHEN :: INTEGER`,
@@ -315,6 +175,228 @@ are marked **Breaking** below.
   HIR has no definitions: it reports them as unsupported, after checking
   their bodies and defaults. An empty braced query, `{ }`, is now a syntax
   error instead of an internal error (#183).
+
+### Changed
+
+- **Breaking:** a query part keeps its reading and updating clauses in
+  source order, as Cypher 25 allows them in any order: `CREATE (a) MATCH (b)
+  RETURN b` printed as `MATCH (b) CREATE (a) RETURN b`, and lowered its
+  operations in that order, too. `SinglePartQuery` and `MultiPartQueryPart`
+  now have one `clauses: Vec<QueryClause>` (new enum, `Reading` or
+  `Updating`) instead of `reading_clauses` and `updating_clauses`/the
+  updating clauses of the body; `SinglePartBody` is `Return`, `Finish` or
+  `None` (the part ends after its last clause). The serialised JSON of the
+  wasm/npm package changes the same way. A part without `RETURN` must now
+  end with an updating clause, a unit `CALL { … }`, or a procedure call
+  after an update: `CREATE (a) MATCH (b)` is an error.
+
+- **Breaking:** the built-in function catalog follows the Neo4j 5 and
+  Cypher 25 function lists (checked against the Cypher 25 manual):
+  - Cypher 25's aggregate names `collect_list`, `percentile_cont`,
+    `percentile_disc`, `stdev_samp` and `stdev_pop` are aggregates, so they
+    group and nest like `collect` & co.
+  - New: `coll.*`, `string.indexOf`/`join`/`regexReplace`, `ln`,
+    `ceiling`, `cardinality`, `path_length`, `uuid`, `uuid.*Bits`,
+    `duration_between`, `format`, `zoned_datetime`, `local_datetime`,
+    `local_time`, `zoned_time`, `vector`, `vector_distance`, `vector_norm`,
+    `vector_dimension_count`, `property_exists`.
+  - `<temporal>.truncate` takes 1 to 3 arguments (`date.truncate('day')`).
+  - Removed, as neither manual has them: `distance` (use `point.distance`),
+    `var`, `varP`, and `length` of a string or list (use `size`).
+  - The keyword argument of `vector(v, n, INT8)`, `vector_distance(…,
+    EUCLIDEAN)` and `vector_norm(…, EUCLIDEAN)`, and the key of
+    `property_exists(n, key)`, are strings that print as written; they were
+    read as variables (#182).
+- **Breaking:** removed syntax kinds the parser never produced, so the
+  raw `u16` value (`SyntaxKind::into_u16`) of most kinds changes:
+  `BACKTICK`, `KW_CALL_SUBQUERY`, `QUERY`, `REGULAR_QUERY`, `SINGLE_QUERY`,
+  `SINGLE_PART_QUERY`, `MULTI_PART_QUERY`, `READING_CLAUSE`,
+  `UPDATING_CLAUSE`, `STRING_LIST_NULL_EXPR`, `ATOM`, `LITERAL`,
+  `NAMESPACE`, `PROPERTY_EXPRESSION`, `PARTIAL_COMPARISON` and
+  `ESCAPED_CHAR`. With them go the typed CST wrappers `cst::InQueryCall`
+  (and `cst::Clause::InQueryCall`), `cst::Namespace`,
+  `cst::PropertyExpression`, and `FunctionName::namespace` and
+  `ProcedureName::namespace`. An in-query `CALL` is a `STANDALONE_CALL`
+  node.
+- **Breaking:** removed error variants that nothing constructed:
+  `ErrorKind::UnexpectedEof`, `UnterminatedString`, `InvalidAssignment`,
+  `DistinctNotAllowed` and `InvalidReference`, and
+  `SemaError::DistinctNotAllowed` and `InvalidReference`.
+- Floats print through `Debug` instead of `ryu`, which is no longer a
+  dependency: `1.5e-5` prints as `1.5e-5`, not `0.000015`. Both parse to
+  the same value.
+- **Breaking:** an index, constraint or database name in a command may be a
+  keyword or a parameter, as Neo4j's `commandNameExpression` allows:
+  `DROP INDEX node`, `DROP CONSTRAINT $c IF EXISTS`, `CREATE INDEX $n FOR …`,
+  `CREATE CONSTRAINT $c …`. `SHOW DATABASE` takes an optional name
+  (`SHOW DATABASE`, `SHOW DATABASE neo4j`, `SHOW DATABASE $db`); without
+  one it failed with an internal error. The new `CommandName` enum
+  (`Name(SymbolicName)` or `Parameter(Parameter)`) is the type of
+  `DropIndex::name` and `DropConstraint::name`, and of `CreateIndex::name`
+  and `CreateConstraint::name` inside their `Option`. `ShowKind::Database`
+  holds an `Option<CommandName>`, which the visitors walk
+  (`walk_show_kind`). `FOREACH (node IN …)` accepts a keyword as its
+  variable.
+- **Breaking:** `FINISH` keeps the updating clauses before it. Before,
+  `MATCH (n) SET n.x = 1 FINISH` printed as `MATCH (n) FINISH`, and the HIR
+  had no `Set`; the same for `CREATE`, `MERGE`, `DELETE`, `REMOVE` and
+  `FOREACH`. `SinglePartBody::Finish` is now a struct variant with
+  `updating` and `finish`, and the HIR lowers the updates before its
+  `Finish` operation. A clause after `FINISH` (`MATCH (n) FINISH RETURN n`)
+  is an `InvalidClauseComposition` error; it used to be dropped (#163).
+- **Breaking:** the normal form of `normalize(source, NFKD)` is a keyword:
+  the new `Expression::Normalize { source, form, span }` prints it without
+  backticks and lowers to `normalize(source, 'NFKD')` in the HIR. Before, it
+  was read as a variable and printed as `` `NFKD` ``. The one-argument
+  `normalize(source)` stays a function call, and `` `NFKD` `` a variable
+  (#165).
+- **Breaking:** `CREATE INDEX` and `CREATE CONSTRAINT` keep what they say.
+  Before, `CREATE INDEX idx FOR (n:A) ON (n.x)` printed as
+  `CREATE INDEX idx FOR n`, constraints lost their label and property and
+  printed invalid Cypher (`NODE KEY IS UNIQUE (…)`, `PROPERTY TYPE IS (…)`),
+  and `IS NOT NULL` became `IS UNIQUE` after one round trip. Both now hold a
+  `SchemaPattern` (node or relationship, variable, labels or types), the
+  properties as expressions, `IF NOT EXISTS` and `OPTIONS` (a map or a
+  parameter); `ConstraintKind` is `Unique`, `Key` (each with an optional
+  `NODE`/`RELATIONSHIP`), `NotNull` and `PropertyType { type_name }`.
+  `IndexKind` gains `Vector` and `Btree`. The parser follows Neo4j's rules:
+  composite `ON (n.a, n.b)`, `ON EACH [...]` for full-text and
+  `ON EACH labels(n)` / `type(r)` for lookup indexes, arrows in
+  relationship patterns, the name before `IF NOT EXISTS` (after it is still
+  read and prints first), `::`, `IS ::` and
+  `IS TYPED` type constraints, and `ON` as the older spelling of `FOR`
+  (#164).
+- **Breaking:** `RETURN *` after `SHOW … YIELD` keeps its star; it was
+  dropped, so `RETURN *, name AS n` printed as `RETURN name AS n`.
+  `schema::ReturnBody` gains `star: bool` (#204).
+
+### Fixed
+
+- The wasm `parse()` threw "can't be represented as a JavaScript number" on
+  valid queries with an integer beyond ±(2^53 − 1), such as
+  `RETURN 9223372036854775807`. Such integers are now decimal strings in the
+  AST; others stay numbers. A result that still cannot be converted comes
+  back as `{ ok: false, errors }` instead of an exception.
+- **Breaking:** `CALL { … }` without a scope clause sees only the outer
+  variables its leading importing `WITH` names, as the Cypher 25 and
+  Cypher 5 manuals require ("Variables from the outer scope must be
+  explicitly imported"); it used to see all of them. `MATCH (a) CALL {
+  RETURN a.x AS z } RETURN z` is now an unresolved-variable error, and in
+  `MATCH (a) CALL { MATCH (a)-->(b) RETURN b } RETURN b` the inner `a` is a
+  new variable. Each `UNION` branch imports on its own; `WITH *` imports
+  nothing. An importing `WITH` that mixes in other items (`WITH n, 1 AS x`)
+  or has `DISTINCT`, `ORDER BY`, `WHERE`, `SKIP` or `LIMIT` is an
+  `InvalidClauseComposition` error. `EXISTS`, `COUNT` and `COLLECT`
+  subqueries still see outer variables. New variant:
+  `sema::SemaError::InvalidClauseComposition`.
+- A clause after `RETURN` (`MATCH (n) RETURN n CREATE (m)`) is an
+  `InvalidClauseComposition` error; it used to be moved before the `RETURN`.
+- A nested `FOREACH` is lowered into the `FOREACH` around it instead of
+  ahead of it, and a `MERGE` inside `FOREACH` keeps its `ON CREATE` and
+  `ON MATCH` actions (#231).
+- The variable of a `FOREACH`, and the variables its updates bind, are no
+  longer visible after it (`FOREACH (x IN l | …) RETURN x` is an error) (#231).
+- An aggregating item built from a grouping key (`RETURN n.a, n.a + count(*)`)
+  reads the key's column instead of a variable gone after aggregation (#231).
+- A standalone `CALL proc() YIELD x [WHERE …]` lowers its yields and its
+  filter; unknown variables in that `WHERE` are reported (#231).
+- `+=` on a property (`SET n.p += {…}`, `SET n[$k] += {…}`) is a syntax
+  error: it takes a variable only. The HIR no longer emits a placeholder
+  binding for it (#231).
+- The variables of a quantified path pattern are typed as lists outside the
+  group, so `((x)-->(y))+ RETURN x.name` or a later `MATCH (x)` is an error (#231).
+- `sema::analyze` binds the row variable of `LOAD CSV` (#231).
+- `count(DISTINCT *)` is a syntax error instead of being read as `count(*)` (#231).
+- `SKIP` and `LIMIT` reject string, boolean and `null` literals
+  (`LIMIT 'a'`), as they already rejected floats (#231).
+- Every "does a clause start here" check now uses the one top-level list,
+  bare-word clauses included. `CALL { LOAD CSV … }` parses; after
+  `USE graph`, `FILTER`, `LET`, `FOR`, `OFFSET` and `WHEN` are no longer read
+  as the graph name, and `USE graph INSERT (n)` and `USE graph NEXT …` are
+  no longer misread as a graph function call or a graph named `NEXT`;
+  `RETURN all NEXT RETURN …` reads `all` as a name, as before `UNION`.
+- A keyword usable as a name is now a variable in `REMOVE from:L`, in a
+  named path (`MATCH from = (a)-->(b)`), in a pattern comprehension
+  (`[from = (a)-->() | from]`) and after `USE`, as everywhere else.
+- `reduce(= 0, …)` without an accumulator name reports "expected variable"
+  instead of parsing an empty name.
+- **Breaking:** a local function or procedure name may be defined only once
+  per query, as in Neo4j: a second `DEFINE FUNCTION` or `DEFINE PROCEDURE`
+  of the same name is a `DuplicateLocalDefinition` error, also in a nested
+  or sibling query body, and also when one is a function and the other a
+  procedure. A local definition may still shadow a built-in. Local names
+  are case-sensitive, so a call `F()` no longer resolves to a local `f`.
+  New variants: `ErrorKind::DuplicateLocalDefinition` and
+  `hir::HirDiagnostic::DuplicateLocalDefinition` (#224).
+- **Breaking:** calls to local functions and procedures are checked against
+  their definitions, as calls to built-ins are: the argument count
+  (`InvalidNumberOfArguments`; parameters with a default are optional),
+  arguments against declared parameter types (`InvalidArgumentType`), and
+  `YIELD` fields against the declared outputs, or else the columns of the
+  body's `RETURN` (the new `ErrorKind::UnknownProcedureField` and
+  `hir::HirDiagnostic::UnknownProcedureField`). A declared result type is
+  the type of the call. A parameter without a default after one with a
+  default is reported (the new `ErrorKind::RequiredParameterAfterDefault`
+  and `hir::HirDiagnostic::RequiredParameterAfterDefault`) (#223).
+- A conditional query whose branches do not all return, such as
+  `WHEN $p THEN RETURN 1 AS x ELSE CREATE ()`, is a `UnionColumnMismatch`, as
+  Neo4j requires the same number and names of columns in every `WHEN`/`ELSE`
+  part; it was accepted (#222).
+- Incomplete input is a syntax error, not an internal error: a `SET` item
+  without a target or operator (`SET = 1`, `SET n.x`, `SET :A`), `UNWIND …
+  AS`, `LOAD CSV … AS` and `FOREACH (IN …)` without a variable, `FOREACH`
+  without `(`, a `$` without a name, `.key` or `.*` in a map literal
+  (`{.name}`; they belong to map projections), a map projection element
+  that is not `key: expr`, `.key`, `variable` or `.*` (`p {id(p)}`), and
+  `DROP INDEX` or `DROP CONSTRAINT` without a name. The removed
+  `DROP INDEX ON :A(x)` form gets a help note.
+- **Breaking:** `Inf`, `Infinity` and `NaN` (in any case) are float
+  literals, as in Neo4j's grammar, where they come before a variable. Before,
+  `RETURN Inf` read a variable and failed with `unresolved variable`, and the
+  printer's `Infinity` and `NaN` did not parse back as numbers. A variable
+  of that name now needs backticks; `nan(…)` and `inf.x` read as before
+  (#165).
+- `SHOW TRANSACTIONS`, `SETTINGS`, `USERS`, `ROLES`, `SERVERS` and other
+  `SHOW` commands without an AST are `Unsupported`; they used to parse as
+  `SHOW INDEXES` (#164).
+- A list slice without bounds (`l[..]`) is the whole list; it was an
+  internal error, "missing rhs". An empty index (`l[]`) is a syntax error
+  (#213).
+- The removed parameter syntax `{name}` is a syntax error (expected `:`)
+  with a hint to write `$name`; it was an internal error, "missing value".
+  A map entry without `:` is the same syntax error (#184).
+- `VisitMut` keeps edits to the final part of a multi-part query: a rename
+  of `n` turned `MATCH (n) WITH n RETURN n` into
+  `MATCH (renamed) WITH renamed RETURN n`, as the walker visited a copy of
+  that part. `visit_single_query` no longer fires a second time on that
+  copy.
+- The statement loop no longer skips the rest of a schema command up to the
+  next `;`: an unparsed tail (`DROP INDEX idx garbage`) is a syntax error
+  (#188).
+- Displaying the diagnostics of `parse_all` panicked when a second error
+  followed the first ("end byte index 17 is out of bounds" for
+  `RETURN ); RETURN )`): later errors kept the re-parsed rest as their
+  source. They now carry the whole input, their notes move with them, and
+  `Span::snippet_line` clamps a span that does not fit its source.
+- Parsing was quadratic on input that opens many `{`s
+  (`{k: v IN {k: v IN …`, `{x IN [1] | 1 {x IN …`): deciding whether a map
+  comprehension follows scanned to the end of input at every `{`. The
+  answers now come from one pass.
+- A block comment without `*/` is an `UnterminatedComment` error at the
+  `/*`; `RETURN 1 /* MATCH (n) DELETE n` parsed as `RETURN 1`.
+- `\u` escapes take exactly 4 hex digits and `\U` exactly 8, as in Neo4j:
+  `'\u000A0041'` is a newline then `0041`, not U+A0041. Fewer digits are an
+  `InvalidEscape` error.
+- Nested `reduce(…)` and quantified path groups (`((a)-->(b)){1,2}`)
+  overflowed a 2 MB stack in debug builds about 90 levels deep, below the
+  nesting limit. Their AST builders now keep the frames on the recursive
+  path small, so the deepest accepted input fits again (about 1.3 MB).
+- Multi-error recovery (`parse_all`) resynchronised at a `;` inside a
+  backtick-quoted name or an interpolated string, and at a clause keyword
+  inside a string; it also missed lower-case keywords. It now uses the
+  lexer.
+- The parser records at most 64 errors per parse, the last with a note that
+  later errors are dropped; garbage input made one error every few tokens.
 
 ## [0.4.2] - 2026-11-30
 
