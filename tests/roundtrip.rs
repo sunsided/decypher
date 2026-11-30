@@ -2000,3 +2000,37 @@ fn rt_dynamic_any_all() {
         check!(emitted == query, "query: {query}");
     }
 }
+
+/// Round-trip `rt set remove is`: `SET n IS A` and `REMOVE n IS A` mean
+/// `SET n:A` and `REMOVE n:A` (#177).
+///
+/// Unit: `ToCypher::to_cypher` / `parse`
+/// Precondition: Neo4j's `SetLabelsIs` / `RemoveLabelsIs`, with more labels
+///               after the first and a dynamic one.
+/// Expectation: Each prints with `:` and round-trips; `IS` only replaces
+///              the first `:`.
+#[test]
+fn rt_set_remove_is() {
+    for (query, printed) in [
+        ("MATCH (n) SET n IS A;", "MATCH (n) SET n:A;"),
+        ("MATCH (n) SET n IS A:B;", "MATCH (n) SET n:A:B;"),
+        ("MATCH (n) SET n IS $('A');", "MATCH (n) SET n:$('A');"),
+        ("MATCH (n) REMOVE n IS A;", "MATCH (n) REMOVE n:A;"),
+        ("MATCH (n) REMOVE n IS A:B;", "MATCH (n) REMOVE n:A:B;"),
+    ] {
+        let emitted = decypher::parse(query).unwrap().to_cypher();
+        check!(emitted == printed, "query: {query}");
+        roundtrip(printed);
+    }
+    // `IS` predicates are no labels: each of these is a syntax error.
+    for query in [
+        "MATCH (n) SET n IS A IS B",
+        "MATCH (n) SET n IS NULL",
+        "MATCH (n) SET n IS NOT NULL",
+        "MATCH (n) SET n IS :: INTEGER",
+        "MATCH (n) REMOVE n IS A IS B",
+        "MATCH (n) REMOVE n IS",
+    ] {
+        check!(decypher::parse(query).is_err(), "query: {query}");
+    }
+}

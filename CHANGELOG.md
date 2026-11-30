@@ -39,6 +39,9 @@ are marked **Breaking** below.
   predicates. `LabelExpression::Dynamic` gains `quantifier`; in the HIR,
   `$any(…)` is the new `LabelExpr::DynamicAny`, and `$all(…)` is
   `LabelExpr::Dynamic`, like `$(…)` (#176).
+- `SET n IS A` and `REMOVE n IS A` (Neo4j's `SetLabelsIs` /
+  `RemoveLabelsIs`), the same as `SET n:A` / `REMOVE n:A`, and printed that
+  way (#177).
 - **Breaking:** extended `WHEN` in a simple `CASE` (Neo4j's
   `extendedCaseAlternative`): `CASE x WHEN > 0 THEN …`, `WHEN 1, 2`,
   `WHEN IS [NOT] NULL`, `WHEN STARTS WITH 'a'`, `WHEN :: INTEGER`,

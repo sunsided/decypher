@@ -2473,8 +2473,12 @@ fn parse_set_item(p: &mut Parser) {
         p.bump();
         p.skip_trivia();
         expr_bp(p, Prec::MIN);
-    } else if p.at(SyntaxKind::COLON) {
-        while p.at(SyntaxKind::COLON) {
+    } else if p.at(SyntaxKind::COLON) || p.at(SyntaxKind::KW_IS) {
+        // `SET n:A:B`, or `SET n IS A:B` (Neo4j's `nodeLabelsIs`), whose `IS`
+        // takes the place of the first `:`.
+        let mut first = true;
+        while p.at(SyntaxKind::COLON) || (first && p.at(SyntaxKind::KW_IS)) {
+            first = false;
             p.start_node(SyntaxKind::NODE_LABELS);
             p.bump();
             p.skip_trivia();
@@ -2557,14 +2561,27 @@ fn parse_remove_item(p: &mut Parser) {
         p.builder.finish_node();
         p.skip_trivia();
         // A label or property must follow: `REMOVE n` removes nothing.
-        if !p.at(SyntaxKind::COLON) && !p.at(SyntaxKind::DOT) && !p.at(SyntaxKind::L_BRACKET) {
+        if !p.at(SyntaxKind::COLON)
+            && !p.at(SyntaxKind::KW_IS)
+            && !p.at(SyntaxKind::DOT)
+            && !p.at(SyntaxKind::L_BRACKET)
+        {
             p.error_here(&[
                 Expected::Symbol(Cow::Borrowed(":")),
                 Expected::Symbol(Cow::Borrowed(".")),
                 Expected::Symbol(Cow::Borrowed("[")),
             ]);
         }
-        // `REMOVE n:A:B` removes several labels, as `SET n:A:B` sets them.
+        // `REMOVE n:A:B` removes several labels, as `SET n:A:B` sets them;
+        // `REMOVE n IS A:B` is the same (Neo4j's `nodeLabelsIs`).
+        if p.at(SyntaxKind::KW_IS) {
+            p.start_node(SyntaxKind::NODE_LABELS);
+            p.bump();
+            p.skip_trivia();
+            parse_set_or_remove_label(p);
+            p.builder.finish_node();
+            p.skip_trivia();
+        }
         while p.at(SyntaxKind::COLON) {
             p.start_node(SyntaxKind::NODE_LABELS);
             p.bump();
