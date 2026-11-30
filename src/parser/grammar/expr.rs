@@ -5338,7 +5338,6 @@ fn keyword_can_be_name(kind: SyntaxKind) -> bool {
             | SyntaxKind::KW_XOR
             | SyntaxKind::KW_YIELD
             | SyntaxKind::KW_COUNT
-            | SyntaxKind::KW_CALL_SUBQUERY
             | SyntaxKind::KW_IN_TRANSACTIONS
             | SyntaxKind::KW_CONCURRENTLY
             | SyntaxKind::KW_FROM
