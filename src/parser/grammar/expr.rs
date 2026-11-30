@@ -3156,6 +3156,7 @@ fn is_clause_start_for_subquery(p: &Parser) -> bool {
             | SyntaxKind::KW_OPTIONAL
             | SyntaxKind::KW_DETACH
             | SyntaxKind::KW_USE
+            | SyntaxKind::KW_FINISH
     )
 }
 

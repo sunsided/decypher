@@ -8,6 +8,13 @@ are marked **Breaking** below.
 
 ## [Unreleased]
 
+### Added
+
+- A query may end with a unit subquery, a `CALL { … }` that returns
+  nothing (`… CALL { WITH row CREATE … } IN TRANSACTIONS`); its body is an
+  empty `SinglePartBody::Updating`, lowered with a `Finish` operation as a
+  query that ends in updates is. `FINISH` may end a subquery body (#168).
+
 ### Fixed
 
 - **Breaking:** `FINISH` keeps the updating clauses before it. Before,

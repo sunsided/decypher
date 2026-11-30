@@ -1543,3 +1543,27 @@ fn rt_finish_keeps_updates() {
         check!(emitted == query, "query: {query}, emitted: {emitted}");
     }
 }
+
+/// Round-trip `rt unit subquery at end`: a query may end with a `CALL { … }`
+/// that returns nothing, and a subquery body may end with `FINISH` (#168).
+///
+/// Unit: `ToCypher::to_cypher` / `parse`
+/// Precondition: Single-part and multi-part queries ending in a unit
+///               subquery, with and without `IN TRANSACTIONS`.
+/// Expectation: Each prints as written and round-trips; a subquery that
+///              returns rows still needs a `RETURN` after it.
+#[test]
+fn rt_unit_subquery_at_end() {
+    for query in [
+        "UNWIND [1] AS x CALL { WITH x CREATE (:A {x: x}) };",
+        "LOAD CSV FROM 'f' AS row CALL { WITH row CREATE (:A) } IN TRANSACTIONS OF 10 ROWS;",
+        "MATCH (n) WITH n CALL { WITH n SET n.x = 1 };",
+        "MATCH (n) CALL { WITH n SET n.x = 1 FINISH };",
+        "MATCH (n) CALL { WITH n FINISH } RETURN n;",
+    ] {
+        roundtrip(query);
+        let emitted = decypher::parse(query).unwrap().to_cypher();
+        check!(emitted == query, "query: {query}");
+    }
+    check!(decypher::parse("MATCH (n) CALL { WITH n RETURN n.x AS x }").is_err());
+}

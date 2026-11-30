@@ -166,6 +166,32 @@ fn clause_keyword(c: &Clause) -> &'static str {
 /// Builds the body of a single-part query (or the final part of a
 /// multi-part query) from its updating clauses and optional `RETURN`.
 /// Returns `None` when there is neither.
+/// Whether a query part may end with its reading clauses: its last one is a
+/// unit subquery, a `CALL { … }` that returns nothing (Neo4j's "a query
+/// cannot conclude with CALL" check allows exactly that).
+fn ends_in_unit_subquery(reading: &[ast_c::ReadingClause]) -> bool {
+    matches!(
+        reading.last(),
+        Some(ast_c::ReadingClause::CallSubquery(call)) if call.query.returned_columns().is_empty()
+    )
+}
+
+/// The body of a query part, or `None` if it needs a `RETURN`: a part that
+/// ends in a unit subquery has an empty `Updating` body.
+fn single_part_body_after(
+    reading: &[ast_c::ReadingClause],
+    updating: Vec<ast_c::UpdatingClause>,
+    ret: Option<ast_c::Return>,
+) -> Option<ast_c::SinglePartBody> {
+    if updating.is_empty() && ret.is_none() && ends_in_unit_subquery(reading) {
+        return Some(ast_c::SinglePartBody::Updating {
+            updating,
+            return_clause: None,
+        });
+    }
+    single_part_body(updating, ret)
+}
+
 fn single_part_body(
     updating: Vec<ast_c::UpdatingClause>,
     ret: Option<ast_c::Return>,
@@ -398,7 +424,7 @@ fn build_single_query_parts(clauses: Vec<Clause>) -> Result<ast_c::SingleQuery> 
             }
         }
 
-        let body = single_part_body(updating, ret).ok_or(missing)?;
+        let body = single_part_body_after(&reading, updating, ret).ok_or(missing)?;
 
         Ok(ast_c::SingleQuery {
             use_clause: None,
@@ -475,11 +501,11 @@ fn build_single_query_parts(clauses: Vec<Clause>) -> Result<ast_c::SingleQuery> 
 
         // A final part made only of updating clauses (e.g. `WITH … FOREACH …`)
         // has no RETURN to close it.
-        if final_part.is_none() && !updating.is_empty() {
+        if final_part.is_none() && (!updating.is_empty() || ends_in_unit_subquery(&reading)) {
             final_part = Some(ast_c::SinglePartQuery {
-                reading_clauses: std::mem::take(&mut reading),
-                body: single_part_body(std::mem::take(&mut updating), None)
+                body: single_part_body_after(&reading, std::mem::take(&mut updating), None)
                     .ok_or_else(|| missing.clone())?,
+                reading_clauses: std::mem::take(&mut reading),
             });
         }
         let final_part = final_part.ok_or(missing)?;
