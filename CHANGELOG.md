@@ -19,8 +19,8 @@ are marked **Breaking** below.
   updating clauses of the body; `SinglePartBody` is `Return`, `Finish` or
   `None` (the part ends after its last clause). The serialised JSON of the
   wasm/npm package changes the same way. A part without `RETURN` must now
-  end with an updating clause or a unit `CALL { … }`: `CREATE (a) MATCH (b)`
-  is an error, as in Neo4j. `VisitMut` now visits the final part of a
+  end with an updating clause, a unit `CALL { … }`, or a procedure call
+  after an update: `CREATE (a) MATCH (b)` is an error. `VisitMut` now visits the final part of a
   multi-part query in place; it used to visit a copy.
 
 - **Breaking:** the built-in function catalog follows the Neo4j 5 and

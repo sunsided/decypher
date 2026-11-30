@@ -177,11 +177,21 @@ fn clause_keyword(c: &Clause) -> &'static str {
 /// or is a unit subquery, a `CALL { … }` that returns nothing (Neo4j's "a
 /// query cannot conclude with CALL" check allows exactly that).
 fn may_end_without_return(clauses: &[ast_c::QueryClause]) -> bool {
+    let updates = || {
+        clauses
+            .iter()
+            .any(|c| matches!(c, ast_c::QueryClause::Updating(_)))
+    };
     match clauses.last() {
         Some(ast_c::QueryClause::Updating(_)) => true,
         Some(ast_c::QueryClause::Reading(ast_c::ReadingClause::CallSubquery(call))) => {
             call.query.final_return().is_none()
         }
+        // shortcut: a procedure call may end a part that updates
+        // (`SET … CALL db.foo()`), as before clauses kept their order, but
+        // not a read-only one; the manual does not say which may end a
+        // query, so check Neo4j before widening or narrowing this.
+        Some(ast_c::QueryClause::Reading(ast_c::ReadingClause::InQueryCall(_))) => updates(),
         _ => false,
     }
 }

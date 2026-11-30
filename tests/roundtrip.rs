@@ -2908,6 +2908,8 @@ fn rt_clause_order_is_kept() {
         "MATCH (n) CALL (n) { SET n.x = 1 MATCH (m) RETURN m } RETURN m;",
         "MATCH (n) WHERE EXISTS { CREATE (a) MATCH (b) } RETURN n;",
         "MATCH (n) CALL (n) { SET n.x = 1 };",
+        "MATCH (n) SET n.x = 1 CALL db.foo();",
+        "MATCH (n) WITH n SET n.x = 1 CALL db.foo();",
     ] {
         let printed = parse(query).unwrap().to_cypher();
         check!(printed == query);
