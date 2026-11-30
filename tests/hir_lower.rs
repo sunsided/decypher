@@ -1320,6 +1320,15 @@ fn analyze_local_definitions() {
             "query: {query}"
         );
     }
+    // An aggregate in a default or an expression body has no projection to
+    // aggregate in.
+    for query in [
+        "DEFINE FUNCTION f(x = count(*)) = x RETURN f() AS r",
+        "DEFINE FUNCTION f(x) = count(*) + x RETURN f(1) AS r",
+    ] {
+        let err = analyze(query).unwrap_err().to_string();
+        check!(err.contains("count"), "query: {query}, error: {err}");
+    }
 }
 
 /// `MATCH (n) SET n[$key] = $value RETURN n` lowers to a SetDynamicProperty item.
