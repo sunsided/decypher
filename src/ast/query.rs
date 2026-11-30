@@ -11,7 +11,7 @@ use crate::ast::clause::{
     Create, Delete, Finish, Foreach, LoadCsv, Match, Merge, Remove, Return, Set, Unwind, With,
 };
 use crate::ast::expr::Expression;
-use crate::ast::names::Variable;
+use crate::ast::names::{SymbolicName, Variable};
 use crate::ast::procedure::{InQueryCall, StandaloneCall};
 use crate::ast::schema::{SchemaCommand, Show, Use};
 use crate::error::Span;
@@ -263,11 +263,130 @@ pub enum UpdatingClause {
 ///
 /// Also the body of a braced query and of `CALL`, `EXISTS`, `COUNT` and
 /// `COLLECT` subqueries. Without `NEXT` it holds exactly one query.
+///
+/// With its [`definitions`](Self::definitions), it is Neo4j's
+/// `queryWithLocalDefinitions`: `DEFINE FUNCTION …` and `DEFINE PROCEDURE …`
+/// before the queries, which see the names they define.
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize))]
 pub struct NextStatement {
+    /// The local definitions before the queries (Cypher 25), in order;
+    /// usually empty. Each sees the ones before it.
+    pub definitions: Vec<LocalDefinition>,
     /// The queries joined by `NEXT`, in order; never empty.
     pub parts: Vec<RegularQuery>,
+}
+
+/// `DEFINE FUNCTION …` or `DEFINE PROCEDURE …` (Cypher 25): a function or
+/// procedure known by name in the query after it.
+#[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize))]
+pub enum LocalDefinition {
+    /// `DEFINE FUNCTION name(params) [:: type] (= expr | { query })`
+    Function(LocalFunction),
+    /// `DEFINE PROCEDURE name(params) [:: (fields)] { query }`
+    Procedure(LocalProcedure),
+}
+
+impl LocalDefinition {
+    /// The qualified name parts, e.g. `["my", "ns", "f"]`.
+    pub fn name(&self) -> &[SymbolicName] {
+        match self {
+            LocalDefinition::Function(f) => &f.name,
+            LocalDefinition::Procedure(p) => &p.name,
+        }
+    }
+
+    /// The parameters, in order.
+    pub fn parameters(&self) -> &[LocalField] {
+        match self {
+            LocalDefinition::Function(f) => &f.parameters,
+            LocalDefinition::Procedure(p) => &p.parameters,
+        }
+    }
+
+    /// The query body: a procedure's, or a function's `{ … }`; `None` for a
+    /// function's `= expr`.
+    pub fn query_body(&self) -> Option<&NextStatement> {
+        match self {
+            LocalDefinition::Function(LocalFunction {
+                body: LocalFunctionBody::Query(q),
+                ..
+            })
+            | LocalDefinition::Procedure(LocalProcedure { body: q, .. }) => Some(q),
+            LocalDefinition::Function(_) => None,
+        }
+    }
+
+    /// Byte-offset span of the whole definition, from `DEFINE` on.
+    pub fn span(&self) -> Span {
+        match self {
+            LocalDefinition::Function(f) => f.span,
+            LocalDefinition::Procedure(p) => p.span,
+        }
+    }
+}
+
+/// `DEFINE FUNCTION name(params) [:: type] (= expr | { query })`
+#[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize))]
+pub struct LocalFunction {
+    /// The qualified name parts, e.g. `["my", "ns", "f"]`.
+    pub name: Vec<SymbolicName>,
+    /// The parameters, in order; each may have a type and a default.
+    pub parameters: Vec<LocalField>,
+    /// The declared result type, normalised like
+    /// [`Expression::IsTyped`]'s `type_name` (`INTEGER`, `LIST<STRING>`).
+    pub return_type: Option<String>,
+    /// The body that computes the result.
+    pub body: LocalFunctionBody,
+    /// Byte-offset span of the whole definition, from `DEFINE` on.
+    pub span: Span,
+}
+
+/// The body of a [`LocalFunction`].
+#[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize))]
+pub enum LocalFunctionBody {
+    /// `= expr`
+    Expression(Expression),
+    /// `{ query }`, which may have local definitions of its own.
+    Query(Box<NextStatement>),
+}
+
+/// `DEFINE PROCEDURE name(params) [:: (fields)] { query }`
+#[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize))]
+pub struct LocalProcedure {
+    /// The qualified name parts, e.g. `["my", "ns", "p"]`.
+    pub name: Vec<SymbolicName>,
+    /// The parameters, in order; each may have a type and a default.
+    pub parameters: Vec<LocalField>,
+    /// The declared output fields of `:: (field, …)`, which have no
+    /// defaults; `None` without a declaration.
+    pub outputs: Option<Vec<LocalField>>,
+    /// The query the procedure runs, which may have local definitions of
+    /// its own.
+    pub body: Box<NextStatement>,
+    /// Byte-offset span of the whole definition, from `DEFINE` on.
+    pub span: Span,
+}
+
+/// A parameter or output field of a local definition:
+/// `name [:: type] [= default]`.
+#[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize))]
+pub struct LocalField {
+    /// The name, a variable inside the definition's body.
+    pub name: Variable,
+    /// The declared type, normalised like [`Expression::IsTyped`]'s
+    /// `type_name`; `TYPED` and the bare form print as `::`.
+    pub type_name: Option<String>,
+    /// The default of an optional parameter, evaluated in the enclosing
+    /// scope; always `None` for an output field.
+    pub default: Option<Expression>,
+    /// Byte-offset span of the field.
+    pub span: Span,
 }
 
 impl NextStatement {

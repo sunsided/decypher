@@ -298,8 +298,70 @@ impl ToCypher for UpdatingClause {
     }
 }
 
+impl ToCypher for LocalDefinition {
+    fn write_cypher(&self, w: &mut dyn fmt::Write) -> fmt::Result {
+        match self {
+            LocalDefinition::Function(f) => {
+                write!(w, "DEFINE FUNCTION ")?;
+                write_invocation_name(&f.name, w)?;
+                write_local_fields(&f.parameters, w)?;
+                if let Some(ty) = &f.return_type {
+                    write!(w, " :: {ty}")?;
+                }
+                match &f.body {
+                    LocalFunctionBody::Expression(e) => {
+                        write!(w, " = ")?;
+                        e.write_cypher(w)
+                    }
+                    LocalFunctionBody::Query(q) => write_braced_query(q, w),
+                }
+            }
+            LocalDefinition::Procedure(p) => {
+                write!(w, "DEFINE PROCEDURE ")?;
+                write_invocation_name(&p.name, w)?;
+                write_local_fields(&p.parameters, w)?;
+                if let Some(outputs) = &p.outputs {
+                    write!(w, " :: ")?;
+                    write_local_fields(outputs, w)?;
+                }
+                write_braced_query(&p.body, w)
+            }
+        }
+    }
+}
+
+/// Writes ` { query }`, the body of a local definition.
+fn write_braced_query(query: &NextStatement, w: &mut dyn fmt::Write) -> fmt::Result {
+    write!(w, " {{ ")?;
+    query.write_cypher(w)?;
+    write!(w, " }}")
+}
+
+/// Writes `(name :: TYPE = default, …)`, the fields of a local definition.
+fn write_local_fields(fields: &[LocalField], w: &mut dyn fmt::Write) -> fmt::Result {
+    write!(w, "(")?;
+    for (i, field) in fields.iter().enumerate() {
+        if i > 0 {
+            write!(w, ", ")?;
+        }
+        field.name.write_cypher(w)?;
+        if let Some(ty) = &field.type_name {
+            write!(w, " :: {ty}")?;
+        }
+        if let Some(default) = &field.default {
+            write!(w, " = ")?;
+            default.write_cypher(w)?;
+        }
+    }
+    write!(w, ")")
+}
+
 impl ToCypher for NextStatement {
     fn write_cypher(&self, w: &mut dyn fmt::Write) -> fmt::Result {
+        for definition in &self.definitions {
+            definition.write_cypher(w)?;
+            write!(w, " ")?;
+        }
         for (i, part) in self.parts.iter().enumerate() {
             if i > 0 {
                 write!(w, " NEXT ")?;

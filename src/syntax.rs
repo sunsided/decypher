@@ -381,6 +381,19 @@ pub enum SyntaxKind {
     INTERPOLATED_EXPR_START,
     // The closing quote of an interpolated string.
     INTERPOLATED_END,
+    // `DEFINE FUNCTION …` or `DEFINE PROCEDURE …` before a query (Cypher 25
+    // local definitions), holding a `LOCAL_FUNCTION` or `LOCAL_PROCEDURE`.
+    LOCAL_DEFINITION,
+    // `FUNCTION name(params) [:: type] (= expr | { query })` of a
+    // `LOCAL_DEFINITION`.
+    LOCAL_FUNCTION,
+    // `PROCEDURE name(params) [:: (fields)] { query }` of a
+    // `LOCAL_DEFINITION`.
+    LOCAL_PROCEDURE,
+    // The parenthesised parameters or output fields of a local definition.
+    LOCAL_FIELDS,
+    // One `name [[::] type] [= default]` of `LOCAL_FIELDS`.
+    LOCAL_FIELD,
 
     /* Error node */
     ERROR,

@@ -783,3 +783,50 @@ fn test_no_internal_errors() {
         }
     }
 }
+
+/// Malformed local definitions (`DEFINE FUNCTION`, `DEFINE PROCEDURE`) are
+/// syntax errors.
+///
+/// Unit: `parse()`
+/// Precondition: `DEFINE` alone or before another word; a definition
+///               without a name, parentheses, body, type or default; a
+///               default on a procedure output field; definitions with no
+///               query after them, at the top level and in `CALL { … }`;
+///               `DEFINE` after a clause.
+/// Expectation: Each is an `UnexpectedToken` error, never
+///              `ErrorKind::Internal`.
+#[test]
+fn test_malformed_local_definitions() {
+    for query in [
+        "DEFINE",
+        "DEFINE RETURN 1",
+        "DEFINE TABLE f() = 1 RETURN f()",
+        "DEFINE FUNCTION",
+        "DEFINE FUNCTION () = 1 RETURN 1",
+        "DEFINE FUNCTION f = 1 RETURN f()",
+        "DEFINE FUNCTION f(x RETURN f(1)",
+        "DEFINE FUNCTION f() RETURN f()",
+        "DEFINE FUNCTION f()",
+        "DEFINE FUNCTION f() = RETURN 1",
+        "DEFINE FUNCTION f(x ::) = x RETURN 1",
+        "DEFINE FUNCTION f() :: = 1 RETURN 1",
+        "DEFINE FUNCTION f(x =) = x RETURN 1",
+        "DEFINE FUNCTION f() { } RETURN 1",
+        "{ } RETURN 1",
+        "DEFINE PROCEDURE p() RETURN 1",
+        "DEFINE PROCEDURE p() :: (m = 1) { RETURN 1 AS m } RETURN 1",
+        "DEFINE PROCEDURE p { RETURN 1 AS m } RETURN 1",
+        "DEFINE FUNCTION f() = 1",
+        "CALL { DEFINE FUNCTION f() = 1 } RETURN 1",
+        "RETURN 1 AS x DEFINE FUNCTION f() = 1 RETURN f()",
+    ] {
+        let result = parse(query);
+        check!(result.is_err(), "query: {query}");
+        if let Err(err) = result {
+            check!(
+                matches!(err.kind, ErrorKind::UnexpectedToken { .. }),
+                "query: {query}\nerror: {err}"
+            );
+        }
+    }
+}

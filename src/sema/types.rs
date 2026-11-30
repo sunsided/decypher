@@ -104,12 +104,20 @@ const PATH: Ty = Ty::of(ValueTypes::PATH);
 /// The types of the visible variables; a missing one is not known.
 type Vars = HashMap<String, Ty>;
 
+/// Whether `name` is one of the local definition names in `locals`,
+/// ignoring case as the catalog does.
+fn is_local(locals: &[String], name: &str) -> bool {
+    locals.iter().any(|local| local.eq_ignore_ascii_case(name))
+}
+
 /// The type errors in `query`, checking calls against `catalog`.
 pub(super) fn type_errors(query: &Query, catalog: &Catalog) -> Vec<StructuralError> {
     let mut checker = TypeChecker {
         catalog,
         vars: Vars::new(),
         next_start: Vars::new(),
+        local_functions: Vec::new(),
+        local_procedures: Vec::new(),
         errors: Vec::new(),
     };
     checker.visit_query(query);
@@ -123,6 +131,12 @@ struct TypeChecker<'a> {
     /// The variables a nested query starts with: none for a `CALL { … }`
     /// body, the outer ones for `EXISTS`, `COUNT` and `COLLECT`.
     next_start: Vars,
+    /// The qualified names of the local functions (`DEFINE FUNCTION`) in
+    /// scope, which the catalog does not check.
+    local_functions: Vec<String>,
+    /// The qualified names of the local procedures (`DEFINE PROCEDURE`) in
+    /// scope, which the catalog does not check.
+    local_procedures: Vec<String>,
     errors: Vec<StructuralError>,
 }
 
@@ -312,6 +326,11 @@ impl<'a> TypeChecker<'a> {
 
     fn check_function_call(&mut self, call: &FunctionInvocation) {
         let name = qualified_name(call);
+        // shortcut: a local function's arguments are not checked against its
+        // parameters; add a signature for it to check them.
+        if is_local(&self.local_functions, &name) {
+            return;
+        }
         let catalog = self.catalog;
         match catalog.function(&name) {
             Some(signature) => {
@@ -327,6 +346,9 @@ impl<'a> TypeChecker<'a> {
 
     fn check_procedure_call(&mut self, call: &ProcedureInvocation) {
         let name = qualified_name(&call.name);
+        if is_local(&self.local_procedures, &name) {
+            return;
+        }
         let catalog = self.catalog;
         match catalog.procedure(&name) {
             // Implicit arguments come from parameters of the same names.
@@ -450,7 +472,9 @@ impl<'a> TypeChecker<'a> {
     /// The static result type of a function call.
     fn result_of(&self, call: &FunctionInvocation) -> Ty {
         let name = qualified_name(call);
-        let Some(signature) = self.catalog.function(&name) else {
+        // A local function hides a built-in of the same name.
+        let local = is_local(&self.local_functions, &name);
+        let Some(signature) = self.catalog.function(&name).filter(|_| !local) else {
             return Ty::ANY;
         };
         let argument = || {
@@ -583,6 +607,10 @@ impl<'ast> Visit<'ast> for TypeChecker<'_> {
     fn visit_next_statement(&mut self, node: &'ast NextStatement) {
         let start = std::mem::take(&mut self.next_start);
         let outer = std::mem::replace(&mut self.vars, start);
+        let locals = (self.local_functions.len(), self.local_procedures.len());
+        for definition in &node.definitions {
+            self.visit_local_definition(definition);
+        }
         for (i, part) in node.parts.iter().enumerate() {
             // `NEXT` passes on the columns of a `RETURN`, else nothing.
             if i > 0 && node.parts[i - 1].final_return().is_none() {
@@ -592,6 +620,49 @@ impl<'ast> Visit<'ast> for TypeChecker<'_> {
         }
         // The final columns, for `CALL { … }` and braced queries.
         self.next_start = std::mem::replace(&mut self.vars, outer);
+        self.local_functions.truncate(locals.0);
+        self.local_procedures.truncate(locals.1);
+    }
+
+    fn visit_local_definition(&mut self, node: &'ast LocalDefinition) {
+        // Defaults are evaluated where the definition stands.
+        for default in node.parameters().iter().filter_map(|p| p.default.as_ref()) {
+            self.visit_expression(default);
+        }
+        // The name is known from here on, in its own body too, so a
+        // recursive call is not reported.
+        let name = node
+            .name()
+            .iter()
+            .map(|part| part.name.as_str())
+            .collect::<Vec<_>>()
+            .join(".");
+        match node {
+            LocalDefinition::Function(_) => self.local_functions.push(name),
+            LocalDefinition::Procedure(_) => self.local_procedures.push(name),
+        }
+        // The body sees only the parameters.
+        let outer_start = std::mem::take(&mut self.next_start);
+        self.nested(|this| {
+            this.vars = node
+                .parameters()
+                .iter()
+                .map(|p| (p.name.name.name.clone(), Ty::ANY))
+                .collect();
+            match node {
+                LocalDefinition::Function(LocalFunction {
+                    body: LocalFunctionBody::Expression(e),
+                    ..
+                }) => this.visit_expression(e),
+                _ => {
+                    if let Some(body) = node.query_body() {
+                        this.next_start = this.vars.clone();
+                        this.visit_next_statement(body);
+                    }
+                }
+            }
+        });
+        self.next_start = outer_start;
     }
 
     fn visit_regular_query(&mut self, node: &'ast RegularQuery) {

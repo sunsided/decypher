@@ -29,9 +29,9 @@ use crate::ast::pattern::{
 };
 use crate::ast::procedure::{InQueryCall, ProcedureInvocation, YieldSpec};
 use crate::ast::query::{
-    CallSubquery, DisjointBy, MultiPartQuery, NextStatement, OnErrorBehavior, Query, QueryBody,
-    ReadingClause, RegularQuery, SinglePartBody, SinglePartQuery, SingleQuery, SingleQueryKind,
-    SubqueryScope, UpdatingClause,
+    CallSubquery, DisjointBy, LocalDefinition, LocalFunction, LocalFunctionBody, MultiPartQuery,
+    NextStatement, OnErrorBehavior, Query, QueryBody, ReadingClause, RegularQuery, SinglePartBody,
+    SinglePartQuery, SingleQuery, SingleQueryKind, SubqueryScope, UpdatingClause,
 };
 use crate::ast::visit::Visit;
 use crate::error::{Diagnostics, Span};
@@ -380,6 +380,9 @@ impl<'cfg> LoweringContext<'cfg> {
     /// starts from a `WITH`: the columns of its final `RETURN`, lowered as a
     /// `WITH`, or nothing if it ends without one.
     fn lower_next_statement(&mut self, ns: &NextStatement) -> Vec<QueryPart> {
+        for definition in &ns.definitions {
+            self.check_local_definition(definition);
+        }
         let mark = self.scope_stack.mark();
         // A braced query followed by `NEXT` feeds it with its last query.
         let feeds_next = std::mem::take(&mut self.feeds_next);
@@ -396,6 +399,53 @@ impl<'cfg> LoweringContext<'cfg> {
         self.feeds_next = false;
         self.scope_stack.reset(mark);
         parts
+    }
+
+    /// Reports a local definition (`DEFINE FUNCTION`, `DEFINE PROCEDURE`) as
+    /// unsupported, after lowering its defaults here and its body in a
+    /// context of its own, so that their name errors are reported too.
+    fn check_local_definition(&mut self, definition: &LocalDefinition) {
+        // shortcut: the HIR has no function or procedure definitions, and
+        // calls to them would look like calls to unknown built-ins, so the
+        // definition is reported rather than lowered; add a definition table
+        // (or inline the calls) to lower it.
+        let feature = match definition {
+            LocalDefinition::Function(_) => "local function definitions (DEFINE FUNCTION)",
+            LocalDefinition::Procedure(_) => "local procedure definitions (DEFINE PROCEDURE)",
+        };
+        self.diagnostics.push(HirDiagnostic::UnsupportedFeature {
+            feature: feature.to_string(),
+            span: definition.span(),
+        });
+        // Defaults are evaluated where the definition stands.
+        for default in definition
+            .parameters()
+            .iter()
+            .filter_map(|p| p.default.as_ref())
+        {
+            self.lower_expr(default);
+        }
+        // The body sees only its parameters.
+        let mut inner = LoweringContext::new(self.config);
+        inner.scope_stack.push_scope(&mut inner.arenas);
+        for parameter in definition.parameters() {
+            let name = &parameter.name.name;
+            inner.bind_new(&name.name, BindingKind::Value, name.span);
+        }
+        match definition {
+            LocalDefinition::Function(LocalFunction {
+                body: LocalFunctionBody::Expression(e),
+                ..
+            }) => {
+                inner.lower_expr(e);
+            }
+            _ => {
+                if let Some(body) = definition.query_body() {
+                    inner.lower_next_statement(body);
+                }
+            }
+        }
+        self.diagnostics.extend(inner.diagnostics);
     }
 
     fn lower_regular_query(&mut self, rq: &RegularQuery) -> Vec<QueryPart> {

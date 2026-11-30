@@ -513,6 +513,9 @@ impl<'ast> Visit<'ast> for NameResolver<'_> {
         // A subquery body does not refer to the columns of an enclosing
         // projection by repeating its expressions.
         let outer_projected = std::mem::take(&mut self.projected);
+        for definition in &node.definitions {
+            self.visit_local_definition(definition);
+        }
         for (i, part) in node.parts.iter().enumerate() {
             // After `NEXT`, only the columns of the previous `RETURN` are in
             // scope, which visiting it left; without one, nothing is.
@@ -522,6 +525,40 @@ impl<'ast> Visit<'ast> for NameResolver<'_> {
             self.visit_regular_query(part);
         }
         self.projected = outer_projected;
+    }
+
+    fn visit_local_definition(&mut self, node: &'ast LocalDefinition) {
+        // Defaults are resolved where the definition stands.
+        for default in node.parameters().iter().filter_map(|p| p.default.as_ref()) {
+            self.visit_expression(default);
+        }
+        // The body sees its parameters and nothing of the enclosing query.
+        let outer = std::mem::take(&mut self.scopes);
+        for parameter in node.parameters() {
+            let name = &parameter.name.name;
+            if let Err(first_span) = self
+                .scopes
+                .bind(&name.name, SymbolKind::Parameter, name.span)
+            {
+                self.emit(SemaError::RedeclaredVariable {
+                    name: name.name.clone(),
+                    first_span,
+                    redecl_span: name.span,
+                });
+            }
+        }
+        match node {
+            LocalDefinition::Function(LocalFunction {
+                body: LocalFunctionBody::Expression(e),
+                ..
+            }) => self.visit_expression(e),
+            _ => {
+                if let Some(body) = node.query_body() {
+                    self.visit_next_statement(body);
+                }
+            }
+        }
+        self.scopes = outer;
     }
 
     fn visit_regular_query(&mut self, node: &'ast RegularQuery) {

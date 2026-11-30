@@ -2811,3 +2811,70 @@ fn rt_query_composition() {
         check!(decypher::parse(query).is_err(), "query: {query}");
     }
 }
+
+/// Local definitions (`DEFINE FUNCTION`, `DEFINE PROCEDURE`, Cypher 25)
+/// print as written and round-trip, at the top level and in subqueries.
+///
+/// Unit: `parse()` / `ToCypher::to_cypher`
+/// Precondition: Functions with typed, defaulted and namespaced parameters,
+///               expression and query bodies; a procedure with output
+///               fields; several definitions; definitions in `CALL`,
+///               `EXISTS`, `COUNT` and braced queries; the bare and `TYPED`
+///               type forms; `define` as a variable.
+/// Expectation: Each prints as the expected text, which round-trips; the
+///              bare and `TYPED` forms print as `::`; a query without
+///              `DEFINE` stays a plain single query.
+#[test]
+fn rt_local_definitions() {
+    for (query, printed) in [
+        (
+            "DEFINE FUNCTION double(x :: INTEGER) :: INTEGER = x * 2 RETURN double(21) AS r",
+            "DEFINE FUNCTION double(x :: INTEGER) :: INTEGER = x * 2 RETURN double(21) AS r;",
+        ),
+        (
+            "DEFINE FUNCTION greet(name = 'world') = 'hi ' + name RETURN greet() AS g",
+            "DEFINE FUNCTION greet(name = 'world') = 'hi ' + name RETURN greet() AS g;",
+        ),
+        (
+            "DEFINE FUNCTION my.ns.f(a, b) { RETURN a + b AS s } RETURN my.ns.f(1, 2) AS s",
+            "DEFINE FUNCTION my.ns.f(a, b) { RETURN a + b AS s } RETURN my.ns.f(1, 2) AS s;",
+        ),
+        (
+            "DEFINE PROCEDURE p(n :: INTEGER) :: (m :: INTEGER) { RETURN n + 1 AS m } CALL p(1) YIELD m RETURN m",
+            "DEFINE PROCEDURE p(n :: INTEGER) :: (m :: INTEGER) { RETURN n + 1 AS m } CALL p(1) YIELD m RETURN m;",
+        ),
+        (
+            "DEFINE FUNCTION f() = 1 DEFINE FUNCTION g() = f() + 1 RETURN g() AS x",
+            "DEFINE FUNCTION f() = 1 DEFINE FUNCTION g() = f() + 1 RETURN g() AS x;",
+        ),
+        (
+            "CALL { DEFINE FUNCTION f() = 1 RETURN f() AS x } RETURN x",
+            "CALL { DEFINE FUNCTION f() = 1 RETURN f() AS x } RETURN x;",
+        ),
+        (
+            "define function f(x integer = 1, y typed string) typed list<integer> = [x] return f() as z",
+            "DEFINE FUNCTION f(x :: INTEGER = 1, y :: STRING) :: LIST<INTEGER> = [x] RETURN f() AS z;",
+        ),
+        (
+            "MATCH (n) WHERE EXISTS { DEFINE FUNCTION f(x) = x > 1 RETURN f(n.v) AS b } RETURN COUNT { DEFINE FUNCTION g() = 1 RETURN g() AS c } AS k",
+            "MATCH (n) WHERE EXISTS { DEFINE FUNCTION f(x) = x > 1 RETURN f(n.v) AS b } RETURN COUNT { DEFINE FUNCTION g() = 1 RETURN g() AS c } AS k;",
+        ),
+        (
+            "{ DEFINE PROCEDURE p() { RETURN 1 AS one } CALL p() YIELD one RETURN one } NEXT RETURN one",
+            "{ DEFINE PROCEDURE p() { RETURN 1 AS one } CALL p() YIELD one RETURN one } NEXT RETURN one;",
+        ),
+        (
+            "WITH 1 AS define RETURN define",
+            "WITH 1 AS define RETURN define;",
+        ),
+    ] {
+        let emitted = decypher::parse(query).unwrap().to_cypher();
+        check!(emitted == printed, "query: {query}");
+        roundtrip(printed);
+    }
+    let ast = decypher::parse("WITH 1 AS define RETURN define").unwrap();
+    check!(matches!(
+        ast.statements.as_slice(),
+        [decypher::ast::QueryBody::SingleQuery(_)]
+    ));
+}

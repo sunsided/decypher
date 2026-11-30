@@ -250,6 +250,24 @@ are marked **Breaking** below.
   a `WITH`; it reports `WHEN` as unsupported, after checking that its
   branches return the same columns. Braced queries nest at most 15 levels,
   like `CALL { … }` (#183).
+- **Breaking:** Cypher 25's local definitions before a query, at the top
+  level and in braced queries and `CALL`, `EXISTS`, `COUNT` and `COLLECT`
+  bodies: `DEFINE FUNCTION name(params) [:: type] (= expr | { query })` and
+  `DEFINE PROCEDURE name(params) [:: (fields)] { query }`, with namespaced
+  names and parameters of the form `name [[:: | TYPED] type] [= default]`.
+  `define` stays usable as a variable. `NextStatement` gains
+  `definitions: Vec<LocalDefinition>` (an enum of `LocalFunction` and
+  `LocalProcedure`, with `LocalField` parameters and output fields and a
+  `LocalFunctionBody`); a top-level query with definitions is a
+  `QueryBody::Composite`. New CST kinds `LOCAL_DEFINITION`,
+  `LOCAL_FUNCTION`, `LOCAL_PROCEDURE`, `LOCAL_FIELDS` and `LOCAL_FIELD`, a
+  new `SymbolKind::Parameter`, and `Visit::visit_local_definition`.
+  Analysis resolves a body against its parameters only and defaults in the
+  enclosing scope; the names are known to the query after them (and to
+  later definitions), so a strict catalog does not report their calls. The
+  HIR has no definitions: it reports them as unsupported, after checking
+  their bodies and defaults. An empty braced query, `{ }`, is now a syntax
+  error instead of an internal error (#183).
 
 ## [0.4.2] - 2026-11-30
 
