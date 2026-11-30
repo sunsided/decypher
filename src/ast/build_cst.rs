@@ -103,6 +103,26 @@ fn duplicate_return(r: &ReturnClause) -> CypherError {
     }
 }
 
+/// `FINISH` ends a query: a clause after it would be dropped from the AST, so
+/// it is reported instead.
+fn finish_is_last(clauses: &[Clause]) -> Result<()> {
+    let Some(at) = clauses.iter().position(|c| matches!(c, Clause::Finish(_))) else {
+        return Ok(());
+    };
+    match clauses.get(at + 1) {
+        Some(next) => Err(CypherError {
+            kind: ErrorKind::InvalidClauseComposition {
+                reason: "FINISH must be the last clause of a query",
+            },
+            span: span_of(next.syntax()),
+            source_label: None,
+            notes: Vec::new(),
+            source: None,
+        }),
+        None => Ok(()),
+    }
+}
+
 /// The error for a query part that ends without `RETURN` or an updating
 /// clause (e.g. `MATCH (n)`), pointing at the clause the `RETURN` should follow.
 fn missing_return(last: Option<&Clause>) -> CypherError {
@@ -313,6 +333,7 @@ fn with_use_clause(
 }
 
 fn build_single_query_parts(clauses: Vec<Clause>) -> Result<ast_c::SingleQuery> {
+    finish_is_last(&clauses)?;
     let missing = missing_return(clauses.last());
     let with_indices: Vec<_> = clauses
         .iter()
@@ -361,7 +382,10 @@ fn build_single_query_parts(clauses: Vec<Clause>) -> Result<ast_c::SingleQuery> 
                         use_clause: None,
                         kind: ast_c::SingleQueryKind::SinglePart(ast_c::SinglePartQuery {
                             reading_clauses: reading,
-                            body: ast_c::SinglePartBody::Finish(build_finish(f)?),
+                            body: ast_c::SinglePartBody::Finish {
+                                updating,
+                                finish: build_finish(f)?,
+                            },
                         }),
                     });
                 }
@@ -432,7 +456,10 @@ fn build_single_query_parts(clauses: Vec<Clause>) -> Result<ast_c::SingleQuery> 
                 Clause::Finish(f) => {
                     final_part = Some(ast_c::SinglePartQuery {
                         reading_clauses: std::mem::take(&mut reading),
-                        body: ast_c::SinglePartBody::Finish(build_finish(f)?),
+                        body: ast_c::SinglePartBody::Finish {
+                            updating: std::mem::take(&mut updating),
+                            finish: build_finish(f)?,
+                        },
                     });
                 }
                 // A query cannot end with `WITH`; this used to rebuild it as a
@@ -2497,6 +2524,7 @@ fn build_subquery_single_query_from_clauses(clauses: Vec<Clause>) -> Result<ast_
 }
 
 fn build_subquery_single_query_parts(clauses: Vec<Clause>) -> Result<ast_c::SingleQuery> {
+    finish_is_last(&clauses)?;
     let missing = missing_return(clauses.last());
     let with_indices: Vec<_> = clauses
         .iter()
@@ -2545,7 +2573,10 @@ fn build_subquery_single_query_parts(clauses: Vec<Clause>) -> Result<ast_c::Sing
                         use_clause: None,
                         kind: ast_c::SingleQueryKind::SinglePart(ast_c::SinglePartQuery {
                             reading_clauses: reading,
-                            body: ast_c::SinglePartBody::Finish(build_finish(f)?),
+                            body: ast_c::SinglePartBody::Finish {
+                                updating,
+                                finish: build_finish(f)?,
+                            },
                         }),
                     });
                 }
@@ -2613,7 +2644,10 @@ fn build_subquery_single_query_parts(clauses: Vec<Clause>) -> Result<ast_c::Sing
                 Clause::Finish(f) => {
                     final_part = Some(ast_c::SinglePartQuery {
                         reading_clauses: std::mem::take(&mut reading),
-                        body: ast_c::SinglePartBody::Finish(build_finish(f)?),
+                        body: ast_c::SinglePartBody::Finish {
+                            updating: std::mem::take(&mut updating),
+                            finish: build_finish(f)?,
+                        },
                     });
                 }
                 // A subquery cannot end with `WITH` either; rebuilding it as a

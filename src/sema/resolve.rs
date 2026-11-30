@@ -228,7 +228,9 @@ impl<'ast> Visit<'ast> for NameResolver<'_> {
                             self.visit_return(ret);
                         }
                     }
-                    SinglePartBody::Finish(_) => {}
+                    SinglePartBody::Finish { updating, .. } => {
+                        crate::ast::visit::walk_updating_clauses(self, updating);
+                    }
                 }
             }
             SingleQueryKind::SinglePart(_) => {

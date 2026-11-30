@@ -85,8 +85,14 @@ pub enum SinglePartBody {
         /// An optional trailing `RETURN`.
         return_clause: Option<Return>,
     },
-    /// Ends with a `FINISH` clause (GQL extension).
-    Finish(Finish),
+    /// Has zero or more updating clauses and ends with a `FINISH` clause
+    /// (GQL extension).
+    Finish {
+        /// The ordered list of updating clauses before `FINISH`.
+        updating: Vec<UpdatingClause>,
+        /// The `FINISH` clause.
+        finish: Finish,
+    },
 }
 
 /// A multi-part query: a sequence of WITH-separated parts plus a final part.
@@ -215,7 +221,7 @@ impl RegularQuery {
         let ret = match body {
             SinglePartBody::Return(ret) => Some(ret),
             SinglePartBody::Updating { return_clause, .. } => return_clause.as_ref(),
-            SinglePartBody::Finish(_) => None,
+            SinglePartBody::Finish { .. } => None,
         };
         let mut columns: Vec<(String, Span)> = Vec::new();
         for item in ret.map(|r| r.items.as_slice()).unwrap_or_default() {

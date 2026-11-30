@@ -986,6 +986,37 @@ pub fn walk_query<'ast, V: Visit<'ast>>(v: &mut V, node: &'ast Query) {
     }
 }
 
+/// Visits the updating clauses before a `FINISH`, in order.
+pub(crate) fn walk_updating_clauses<'ast, V: Visit<'ast>>(
+    v: &mut V,
+    updating: &'ast [UpdatingClause],
+) {
+    for uc in updating {
+        match uc {
+            UpdatingClause::Create(c) => v.visit_create(c),
+            UpdatingClause::Merge(m) => v.visit_merge(m),
+            UpdatingClause::Delete(d) => v.visit_delete(d),
+            UpdatingClause::Set(s) => v.visit_set(s),
+            UpdatingClause::Remove(r) => v.visit_remove(r),
+            UpdatingClause::Foreach(f) => v.visit_foreach(f),
+        }
+    }
+}
+
+/// Visits the updating clauses before a `FINISH`, in order (mutable).
+fn walk_updating_clauses_mut<V: VisitMut>(v: &mut V, updating: &mut [UpdatingClause]) {
+    for uc in updating {
+        match uc {
+            UpdatingClause::Create(c) => v.visit_create(c),
+            UpdatingClause::Merge(m) => v.visit_merge(m),
+            UpdatingClause::Delete(d) => v.visit_delete(d),
+            UpdatingClause::Set(s) => v.visit_set(s),
+            UpdatingClause::Remove(r) => v.visit_remove(r),
+            UpdatingClause::Foreach(f) => v.visit_foreach_mut(f),
+        }
+    }
+}
+
 pub fn walk_single_query<'ast, V: Visit<'ast>>(v: &mut V, node: &'ast SingleQuery) {
     if let Some(use_clause) = &node.use_clause {
         v.visit_use(use_clause);
@@ -1021,7 +1052,10 @@ pub fn walk_single_query<'ast, V: Visit<'ast>>(v: &mut V, node: &'ast SingleQuer
                         v.visit_return(ret);
                     }
                 }
-                SinglePartBody::Finish(f) => v.visit_finish(f),
+                SinglePartBody::Finish { updating, finish } => {
+                    walk_updating_clauses(v, updating);
+                    v.visit_finish(finish);
+                }
             }
         }
         SingleQueryKind::MultiPart(mp) => {
@@ -1077,7 +1111,10 @@ pub fn walk_single_query<'ast, V: Visit<'ast>>(v: &mut V, node: &'ast SingleQuer
                         v.visit_return(ret);
                     }
                 }
-                SinglePartBody::Finish(f) => v.visit_finish(f),
+                SinglePartBody::Finish { updating, finish } => {
+                    walk_updating_clauses(v, updating);
+                    v.visit_finish(finish);
+                }
             }
         }
     }
@@ -1704,7 +1741,10 @@ pub fn walk_single_query_mut<V: VisitMut>(v: &mut V, node: &mut SingleQuery) {
                         v.visit_return(ret);
                     }
                 }
-                SinglePartBody::Finish(f) => v.visit_finish_mut(f),
+                SinglePartBody::Finish { updating, finish } => {
+                    walk_updating_clauses_mut(v, updating);
+                    v.visit_finish_mut(finish);
+                }
             }
         }
         SingleQueryKind::MultiPart(mp) => {

@@ -428,7 +428,12 @@ impl<'cfg> LoweringContext<'cfg> {
                 }
                 return_clause.as_ref()
             }
-            SinglePartBody::Finish(_) => None,
+            SinglePartBody::Finish { updating, .. } => {
+                for uc in updating {
+                    self.lower_updating_clause(uc);
+                }
+                None
+            }
         };
         match ret {
             Some(ret) => self.lower_return(ret),
