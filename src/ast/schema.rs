@@ -4,8 +4,8 @@
 //! `DROP CONSTRAINT`, `SHOW …`, and `USE` commands that manage the graph
 //! schema rather than querying data.
 
-use crate::ast::expr::{Expression, MapLiteral};
-use crate::ast::names::{PropertyKeyName, SymbolicName, Variable};
+use crate::ast::expr::Expression;
+use crate::ast::names::{SymbolicName, Variable};
 use crate::error::Span;
 
 /// A DDL schema command.
@@ -22,20 +22,25 @@ pub enum SchemaCommand {
     DropConstraint(DropConstraint),
 }
 
-/// `CREATE [kind] INDEX [name] FOR (n:Label) ON (n.prop) [OPTIONS …]`
+/// `CREATE [kind] INDEX [name] [IF NOT EXISTS] FOR pattern ON properties
+/// [OPTIONS …]`
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize))]
 pub struct CreateIndex {
-    /// Optional index kind (`RANGE`, `TEXT`, `POINT`, `LOOKUP`, `FULLTEXT`).
+    /// The index kind, if written (`RANGE`, `TEXT`, `POINT`, `VECTOR`,
+    /// `LOOKUP`, `FULLTEXT`, `BTREE`).
     pub kind: Option<IndexKind>,
-    /// `true` when `IF NOT EXISTS` was specified.
-    pub if_not_exists: bool,
     /// Optional index name.
     pub name: Option<SymbolicName>,
-    /// The label or relationship-type target.
-    pub target: SymbolicName,
-    /// Optional `OPTIONS` map.
-    pub options: Option<MapLiteral>,
+    /// `true` when `IF NOT EXISTS` was specified.
+    pub if_not_exists: bool,
+    /// The node or relationship pattern after `FOR`.
+    pub pattern: SchemaPattern,
+    /// The indexed properties (`n.a`, …); for a `LOOKUP` index, the single
+    /// `labels(n)` or `type(r)` call after `ON EACH`.
+    pub properties: Vec<Expression>,
+    /// Optional `OPTIONS` map or parameter.
+    pub options: Option<Expression>,
     /// Byte-offset span of the command.
     pub span: Span,
 }
@@ -44,16 +49,45 @@ pub struct CreateIndex {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize))]
 pub enum IndexKind {
-    /// A range (B-tree) index — the default.
+    /// A range index — the default.
     Range,
     /// A text index on string-typed properties (not a full-text index — see [`IndexKind::Fulltext`]).
     Text,
     /// A spatial point index.
     Point,
-    /// A token-lookup index.
+    /// A vector index.
+    Vector,
+    /// A token-lookup index (`ON EACH labels(n)` / `ON EACH type(r)`).
     Lookup,
-    /// A full-text index spanning multiple properties.
+    /// A full-text index (`ON EACH [n.a, n.b]`).
     Fulltext,
+    /// The removed B-tree index of Neo4j 4, still parsed by Cypher 5.
+    Btree,
+}
+
+/// Whether a schema pattern or constraint targets nodes or relationships.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize))]
+pub enum SchemaEntity {
+    /// `(n:Label)`
+    Node,
+    /// `()-[r:TYPE]-()`
+    Relationship,
+}
+
+/// The pattern after `FOR` in an index or constraint command.
+#[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize))]
+pub struct SchemaPattern {
+    /// Node or relationship.
+    pub entity: SchemaEntity,
+    /// The variable the properties refer to.
+    pub variable: Variable,
+    /// The labels or relationship types: one, none for a `LOOKUP` index,
+    /// and any number (`A|B`) for a `FULLTEXT` index.
+    pub labels: Vec<SymbolicName>,
+    /// Byte-offset span of the pattern.
+    pub span: Span,
 }
 
 /// `DROP INDEX name [IF EXISTS]`
@@ -68,37 +102,48 @@ pub struct DropIndex {
     pub span: Span,
 }
 
-/// `CREATE CONSTRAINT [name] FOR (n:Label) REQUIRE … [IF NOT EXISTS]`
+/// `CREATE CONSTRAINT [name] [IF NOT EXISTS] FOR pattern REQUIRE properties
+/// kind [OPTIONS …]`
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize))]
 pub struct CreateConstraint {
     /// Optional constraint name.
     pub name: Option<SymbolicName>,
-    /// The node variable the constraint applies to.
-    pub variable: Variable,
+    /// `true` when `IF NOT EXISTS` was specified.
+    pub if_not_exists: bool,
+    /// The node or relationship pattern after `FOR`.
+    pub pattern: SchemaPattern,
+    /// The constrained properties (`n.a`, …).
+    pub properties: Vec<Expression>,
     /// The kind of constraint.
     pub kind: ConstraintKind,
+    /// Optional `OPTIONS` map or parameter.
+    pub options: Option<Expression>,
     /// Byte-offset span of the command.
     pub span: Span,
 }
 
-/// The semantic kind of a `CREATE CONSTRAINT` command.
+/// The kind of a `CREATE CONSTRAINT` command.
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize))]
 pub enum ConstraintKind {
-    /// `IS UNIQUE` — property uniqueness constraint.
-    Unique,
-    /// `IS NODE KEY` — composite node key constraint.
-    NodeKey {
-        /// The properties that together form the node key.
-        properties: Vec<PropertyKeyName>,
+    /// `IS [NODE | RELATIONSHIP] UNIQUE` — property uniqueness.
+    Unique {
+        /// The `NODE` or `RELATIONSHIP` (also `REL`) written before `UNIQUE`.
+        entity: Option<SchemaEntity>,
     },
-    /// `IS NOT NULL` — property existence constraint.
+    /// `IS [NODE | RELATIONSHIP] KEY` — existence and uniqueness together.
+    Key {
+        /// The `NODE` or `RELATIONSHIP` (also `REL`) written before `KEY`.
+        entity: Option<SchemaEntity>,
+    },
+    /// `IS NOT NULL` — property existence.
     NotNull,
-    /// `IS :: Type` — property type constraint.
+    /// `IS :: type` (also `::` and `IS TYPED`) — property type.
     PropertyType {
-        /// The allowed property type names.
-        types: Vec<SymbolicName>,
+        /// The type, normalised as in [`Expression::IsTyped`]
+        /// (`INTEGER`, `LIST<STRING NOT NULL>`, `INTEGER | FLOAT`, …).
+        type_name: String,
     },
 }
 

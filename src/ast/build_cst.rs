@@ -2911,82 +2911,138 @@ fn build_schema_command(cmd: cst_c::schema_cst::SchemaCommand) -> Result<ast_c::
 
 fn build_create_index(c: cst_c::schema_cst::CreateIndex) -> Result<ast_c::CreateIndex> {
     let sp = span_of(c.syntax());
-    let if_not_exists = c.if_not_exists();
-    let name = c
-        .name()
-        .and_then(|n| n.symbolic_name())
-        .map(|s| ast_c::SymbolicName {
-            name: symbolic_name_text(&s),
-            span: span_of(s.syntax()),
+    let kind = c
+        .syntax()
+        .children()
+        .find(|n| n.kind() == SyntaxKind::INDEX_KIND)
+        .map(
+            |k| match k.text().to_string().trim().to_ascii_uppercase().as_str() {
+                "TEXT" => ast_c::IndexKind::Text,
+                "POINT" => ast_c::IndexKind::Point,
+                "VECTOR" => ast_c::IndexKind::Vector,
+                "LOOKUP" => ast_c::IndexKind::Lookup,
+                "FULLTEXT" => ast_c::IndexKind::Fulltext,
+                "BTREE" => ast_c::IndexKind::Btree,
+                _ => ast_c::IndexKind::Range,
+            },
+        );
+    // `ON EACH` belongs to full-text and token-lookup indexes, and each of
+    // them needs it (a relationship lookup may leave it out).
+    let each = c
+        .syntax()
+        .children_with_tokens()
+        .any(|t| t.kind() == SyntaxKind::KW_EACH);
+    let pattern = build_schema_pattern(c.syntax(), sp)?;
+    let each_ok = match kind {
+        Some(ast_c::IndexKind::Fulltext) => each,
+        Some(ast_c::IndexKind::Lookup) => {
+            each || pattern.entity == ast_c::SchemaEntity::Relationship
+        }
+        _ => !each,
+    };
+    if !each_ok {
+        return Err(CypherError {
+            kind: ErrorKind::InvalidClauseComposition {
+                reason: "ON EACH is required by FULLTEXT and LOOKUP indexes and not allowed for others",
+            },
+            span: sp,
+            source_label: None,
+            notes: Vec::new(),
+            source: None,
         });
-    let options = c
-        .options()
-        .and_then(|o| o.map())
-        .map(build_map_literal_cst)
-        .transpose()?;
-    // Extract target from FOR pattern (NODE_PATTERN or RELATIONSHIP_DETAIL)
-    let target = c
-        .label()
-        .and_then(|l| l.variable())
-        .map(build_top_variable)
-        .map(|v| v.name)
-        .or_else(|| {
-            c.syntax()
-                .children()
-                .find(|n| n.kind() == SyntaxKind::RELATIONSHIP_DETAIL)
-                .and_then(cst_c::RelationshipDetail::cast)
-                .and_then(|d| d.variable())
-                .map(|v| ast_c::SymbolicName {
-                    name: symbolic_name_text(
-                        &v.name().unwrap_or_else(|| panic!("rel var missing name")),
-                    ),
-                    span: span_of(v.syntax()),
-                })
-        })
-        .unwrap_or_else(|| ast_c::SymbolicName {
-            name: String::new(),
-            span: Span::new(0, 0),
-        });
+    }
     Ok(ast_c::CreateIndex {
-        kind: None,
-        if_not_exists,
-        name,
-        target,
-        options,
+        kind,
+        name: schema_name(c.name()),
+        if_not_exists: c.if_not_exists(),
+        pattern,
+        properties: schema_properties(c.syntax())?,
+        options: schema_options(c.syntax())?,
         span: sp,
     })
 }
 
-fn build_map_literal_cst(m: MapLiteral) -> Result<ast_c::MapLiteral> {
-    let sp = span_of(m.syntax());
-    let entries: Result<Vec<_>> = m
-        .entries()
-        .map(|e| {
-            let key = e
-                .key()
-                .map(|k| {
-                    k.symbolic_name()
-                        .map(|s| ast_c::PropertyKeyName {
-                            name: ast_c::SymbolicName {
-                                name: symbolic_name_text(&s),
-                                span: span_of(s.syntax()),
-                            },
-                        })
-                        .ok_or_else(|| internal("missing prop key", span_of(k.syntax())))
-                })
-                .transpose()?
-                .ok_or_else(|| internal("missing key", span_of(e.syntax())))?;
-            let value = e
-                .value()
+fn schema_name(name: Option<cst_c::schema_cst::SchemaName>) -> Option<ast_c::SymbolicName> {
+    name.and_then(|n| n.symbolic_name())
+        .map(|s| ast_c::SymbolicName {
+            name: symbolic_name_text(&s),
+            span: span_of(s.syntax()),
+        })
+}
+
+/// The expressions in the `PROPERTIES` node of an index or constraint.
+fn schema_properties(
+    command: &rowan::SyntaxNode<crate::syntax::CypherLang>,
+) -> Result<Vec<ast_c::Expression>> {
+    command
+        .children()
+        .find(|n| n.kind() == SyntaxKind::PROPERTIES)
+        .map(|props| {
+            expressions::comma_separated_exprs(&props)
+                .into_iter()
                 .map(build_expression)
-                .transpose()?
-                .ok_or_else(|| internal("missing value", span_of(e.syntax())))?;
-            Ok((key, value))
+                .collect()
+        })
+        .unwrap_or_else(|| Ok(Vec::new()))
+}
+
+/// The map or parameter after `OPTIONS`, if any.
+fn schema_options(
+    command: &rowan::SyntaxNode<crate::syntax::CypherLang>,
+) -> Result<Option<ast_c::Expression>> {
+    command
+        .children()
+        .find(|n| n.kind() == SyntaxKind::OPTIONS_CLAUSE)
+        .and_then(|o| expressions::comma_separated_exprs(&o).into_iter().next())
+        .map(build_expression)
+        .transpose()
+}
+
+/// The `(n:Label)` or `()-[r:TYPE]-()` pattern of an index or constraint.
+fn build_schema_pattern(
+    command: &rowan::SyntaxNode<crate::syntax::CypherLang>,
+    sp: Span,
+) -> Result<ast_c::SchemaPattern> {
+    let nodes: Vec<_> = command
+        .children()
+        .filter(|n| n.kind() == SyntaxKind::NODE_PATTERN)
+        .collect();
+    let first = nodes
+        .first()
+        .ok_or_else(|| internal("missing schema pattern", sp))?;
+    let relationship = command
+        .children()
+        .find(|n| n.kind() == SyntaxKind::RELATIONSHIP_DETAIL);
+    let (entity, holder, names_kind) = match &relationship {
+        Some(rel) => (
+            ast_c::SchemaEntity::Relationship,
+            rel,
+            SyntaxKind::RELATIONSHIP_TYPES,
+        ),
+        None => (ast_c::SchemaEntity::Node, first, SyntaxKind::NODE_LABELS),
+    };
+    let variable = holder
+        .children()
+        .find_map(expressions::Variable::cast)
+        .map(build_top_variable)
+        .ok_or_else(|| internal("missing schema pattern variable", sp))?;
+    let labels = holder
+        .children()
+        .filter(|n| n.kind() == names_kind)
+        .flat_map(|n| n.descendants())
+        .filter_map(cst_c::SymbolicName::cast)
+        .map(|s| ast_c::SymbolicName {
+            name: symbolic_name_text(&s),
+            span: span_of(s.syntax()),
         })
         .collect();
-    Ok(ast_c::MapLiteral {
-        entries: entries?,
-        span: sp,
+    let last = nodes.last().unwrap_or(first);
+    let start = span_of(first).start;
+    Ok(ast_c::SchemaPattern {
+        entity,
+        variable,
+        labels,
+        span: Span::new(start, span_of(last).end),
     })
 }
 
@@ -3012,131 +3068,51 @@ fn build_create_constraint(
     c: cst_c::schema_cst::CreateConstraint,
 ) -> Result<ast_c::CreateConstraint> {
     let sp = span_of(c.syntax());
-    let name = c
-        .name()
-        .and_then(|n| n.symbolic_name())
-        .map(|s| ast_c::SymbolicName {
-            name: symbolic_name_text(&s),
-            span: span_of(s.syntax()),
-        });
-    // Extract variable from FOR pattern (NODE_PATTERN or RELATIONSHIP_DETAIL)
-    let variable = c
+    let kind_node = c
         .syntax()
         .children()
-        .find(|n| n.kind() == SyntaxKind::NODE_PATTERN)
-        .and_then(|np| cst_c::NodePattern::cast(np).and_then(|n| n.variable()))
-        .map(|v| ast_c::Variable {
-            name: ast_c::SymbolicName {
-                name: symbolic_name_text(&v.name().unwrap()),
-                span: span_of(v.syntax()),
-            },
-        })
-        .or_else(|| {
-            c.syntax()
-                .children()
-                .find(|n| n.kind() == SyntaxKind::RELATIONSHIP_DETAIL)
-                .and_then(cst_c::RelationshipDetail::cast)
-                .and_then(|d| d.variable())
-                .map(|v| ast_c::Variable {
-                    name: ast_c::SymbolicName {
-                        name: symbolic_name_text(&v.name().unwrap()),
-                        span: span_of(v.syntax()),
-                    },
-                })
-        })
-        .unwrap_or_else(|| ast_c::Variable {
-            name: ast_c::SymbolicName {
-                name: String::new(),
-                span: Span::new(0, 0),
-            },
-        });
-    // Determine constraint kind from REQUIRE expression's CONSTRAINT_KIND
-    let kind = c
-        .constraint_kind()
-        .map(|ck| {
-            let syntax = ck.syntax();
-            let tokens: Vec<_> = syntax
-                .children_with_tokens()
-                .filter_map(|e| e.into_token())
-                .collect();
-            // Helper: extract property names from property chains under a node
-            let extract_props = |node: &rowan::SyntaxNode<crate::syntax::CypherLang>| {
-                node.children()
-                    .filter(|n| n.kind() == SyntaxKind::PROPERTY_LOOKUP)
-                    .filter_map(|pl| {
-                        pl.children()
-                            .find(|n| n.kind() == SyntaxKind::PROPERTY_KEY_NAME)
-                            .and_then(|pk| {
-                                pk.children()
-                                    .find(|n| n.kind() == SyntaxKind::SYMBOLIC_NAME)
-                            })
-                            .and_then(|sn| cst_c::SymbolicName::cast(sn.clone()))
-                            .map(|sn| ast_c::PropertyKeyName {
-                                name: ast_c::SymbolicName {
-                                    name: symbolic_name_text(&sn),
-                                    span: span_of(sn.syntax()),
-                                },
-                            })
-                    })
-                    .collect::<Vec<_>>()
-            };
-            // For composite: look inside PROPERTIES → LIST_LITERAL
-            let composite_props = c.properties().and_then(|p| p.list_literal()).map(|ll| {
-                ll.elements()
-                    .filter_map(|expr| {
-                        expr.syntax()
-                            .children()
-                            .find(|n| n.kind() == SyntaxKind::PROPERTY_LOOKUP)
-                            .and_then(|pl| {
-                                pl.children()
-                                    .find(|n| n.kind() == SyntaxKind::PROPERTY_KEY_NAME)
-                                    .and_then(|pk| {
-                                        pk.children()
-                                            .find(|n| n.kind() == SyntaxKind::SYMBOLIC_NAME)
-                                    })
-                                    .and_then(|sn| cst_c::SymbolicName::cast(sn.clone()))
-                                    .map(|sn| ast_c::PropertyKeyName {
-                                        name: ast_c::SymbolicName {
-                                            name: symbolic_name_text(&sn),
-                                            span: span_of(sn.syntax()),
-                                        },
-                                    })
-                            })
-                    })
-                    .collect::<Vec<_>>()
-            });
-            if tokens.iter().any(|t| t.kind() == SyntaxKind::KW_UNIQUE) {
-                ast_c::ConstraintKind::Unique
-            } else if tokens.iter().any(|t| t.kind() == SyntaxKind::NULL_KW) {
-                ast_c::ConstraintKind::NotNull
-            } else if tokens.iter().any(|t| t.kind() == SyntaxKind::KW_KEY) {
-                let props = if let Some(p) = composite_props {
-                    p
-                } else {
-                    extract_props(c.syntax())
-                };
-                ast_c::ConstraintKind::NodeKey { properties: props }
-            } else {
-                // Property type or default
-                let types: Vec<ast_c::SymbolicName> = ck
-                    .property_types()
-                    .map(|sn| ast_c::SymbolicName {
-                        name: symbolic_name_text(&sn),
-                        span: span_of(sn.syntax()),
-                    })
-                    .collect();
-                if types.is_empty() {
-                    ast_c::ConstraintKind::Unique
-                } else {
-                    ast_c::ConstraintKind::PropertyType { types }
-                }
+        .find(|n| n.kind() == SyntaxKind::CONSTRAINT_KIND)
+        .ok_or_else(|| internal("missing constraint kind", sp))?;
+    let kind = if let Some(type_expr) = kind_node
+        .children()
+        .find(|n| n.kind() == SyntaxKind::TYPE_EXPR)
+    {
+        ast_c::ConstraintKind::PropertyType {
+            type_name: normalize_type_text(&type_expr),
+        }
+    } else {
+        let tokens: Vec<_> = kind_node
+            .children_with_tokens()
+            .filter_map(|e| e.into_token())
+            .collect();
+        let entity = tokens.iter().find_map(|t| match t.kind() {
+            SyntaxKind::KW_NODE => Some(ast_c::SchemaEntity::Node),
+            SyntaxKind::IDENT
+                if t.text().eq_ignore_ascii_case("REL")
+                    || t.text().eq_ignore_ascii_case("RELATIONSHIP") =>
+            {
+                Some(ast_c::SchemaEntity::Relationship)
             }
-        })
-        .unwrap_or(ast_c::ConstraintKind::Unique);
+            _ => None,
+        });
+        if tokens.iter().any(|t| t.kind() == SyntaxKind::KW_NOT) {
+            ast_c::ConstraintKind::NotNull
+        } else if tokens.iter().any(|t| t.kind() == SyntaxKind::KW_KEY) {
+            ast_c::ConstraintKind::Key { entity }
+        } else {
+            ast_c::ConstraintKind::Unique { entity }
+        }
+    };
     Ok(ast_c::CreateConstraint {
-        name,
-        variable,
+        name: schema_name(c.name()),
+        if_not_exists: c
+            .syntax()
+            .children_with_tokens()
+            .any(|t| t.kind() == SyntaxKind::KW_IF),
+        pattern: build_schema_pattern(c.syntax(), sp)?,
+        properties: schema_properties(c.syntax())?,
         kind,
+        options: schema_options(c.syntax())?,
         span: sp,
     })
 }
@@ -3238,7 +3214,17 @@ fn build_show_kind(k: ShowKind) -> Result<ast_c::ShowKind> {
             Ok(ast_c::ShowKind::Database(name))
         }
     } else {
-        Ok(ast_c::ShowKind::Indexes)
+        // `SHOW TRANSACTIONS`, `SETTINGS`, `USERS`, … have no AST yet; they
+        // used to become `SHOW INDEXES`.
+        Err(CypherError {
+            kind: ErrorKind::Unsupported {
+                production: std::borrow::Cow::Owned(format!("SHOW {}", text.trim())),
+            },
+            span: span_of(k.syntax()),
+            source_label: None,
+            notes: Vec::new(),
+            source: None,
+        })
     }
 }
 

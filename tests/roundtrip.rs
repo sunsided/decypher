@@ -1362,3 +1362,85 @@ fn rt_dynamic_labels_and_keys_in_set_and_remove() {
         check!(emitted == query, "emitted: {emitted}");
     }
 }
+
+/// Round-trip `rt schema commands`: index and constraint commands keep their
+/// pattern, properties, kind, `IF NOT EXISTS` and `OPTIONS` (#164).
+///
+/// Unit: `ToCypher::to_cypher` / `parse`
+/// Precondition: Every index kind and constraint kind of Neo4j 5 / Cypher 25,
+///               node and relationship patterns, composite properties.
+/// Expectation: Each prints as written (or in its canonical spelling) and
+///              round-trips.
+#[test]
+fn rt_schema_commands() {
+    for (query, printed) in [
+        (
+            "CREATE INDEX idx FOR (n:A) ON (n.x);",
+            "CREATE INDEX idx FOR (n:A) ON (n.x);",
+        ),
+        (
+            "CREATE INDEX FOR (n:A) ON (n.x);",
+            "CREATE INDEX FOR (n:A) ON (n.x);",
+        ),
+        (
+            "CREATE RANGE INDEX r IF NOT EXISTS FOR (n:A) ON (n.x, n.y) OPTIONS {indexProvider: 'range-1.0'};",
+            "CREATE RANGE INDEX r IF NOT EXISTS FOR (n:A) ON (n.x, n.y) OPTIONS {indexProvider: 'range-1.0'};",
+        ),
+        (
+            "CREATE TEXT INDEX t FOR ()-[r:R]-() ON (r.name);",
+            "CREATE TEXT INDEX t FOR ()-[r:R]-() ON (r.name);",
+        ),
+        (
+            "CREATE POINT INDEX p FOR (n:Place) ON (n.loc) OPTIONS $opts;",
+            "CREATE POINT INDEX p FOR (n:Place) ON (n.loc) OPTIONS $opts;",
+        ),
+        (
+            "CREATE VECTOR INDEX v FOR (n:Doc) ON (n.embedding);",
+            "CREATE VECTOR INDEX v FOR (n:Doc) ON (n.embedding);",
+        ),
+        (
+            "CREATE LOOKUP INDEX l FOR (n) ON EACH labels(n);",
+            "CREATE LOOKUP INDEX l FOR (n) ON EACH labels(n);",
+        ),
+        (
+            "CREATE LOOKUP INDEX l FOR ()-[r]-() ON EACH type(r);",
+            "CREATE LOOKUP INDEX l FOR ()-[r]-() ON EACH type(r);",
+        ),
+        (
+            "CREATE FULLTEXT INDEX f FOR ()-[r:R|S]->() ON EACH [r.a, r.b];",
+            "CREATE FULLTEXT INDEX f FOR ()-[r:R|S]-() ON EACH [r.a, r.b];",
+        ),
+        (
+            "CREATE CONSTRAINT c FOR (n:A) REQUIRE n.x IS UNIQUE;",
+            "CREATE CONSTRAINT c FOR (n:A) REQUIRE n.x IS UNIQUE;",
+        ),
+        (
+            "CREATE CONSTRAINT c IF NOT EXISTS FOR (n:A) REQUIRE (n.x, n.y) IS NODE KEY;",
+            "CREATE CONSTRAINT c IF NOT EXISTS FOR (n:A) REQUIRE (n.x, n.y) IS NODE KEY;",
+        ),
+        (
+            "CREATE CONSTRAINT FOR (n:A) REQUIRE n.x IS NOT NULL;",
+            "CREATE CONSTRAINT FOR (n:A) REQUIRE n.x IS NOT NULL;",
+        ),
+        (
+            "CREATE CONSTRAINT c FOR (n:A) REQUIRE n.x :: LIST<STRING NOT NULL>;",
+            "CREATE CONSTRAINT c FOR (n:A) REQUIRE n.x IS :: LIST<STRING NOT NULL>;",
+        ),
+        (
+            "CREATE CONSTRAINT c FOR (n:A) REQUIRE n.x IS TYPED INTEGER | FLOAT;",
+            "CREATE CONSTRAINT c FOR (n:A) REQUIRE n.x IS :: INTEGER | FLOAT;",
+        ),
+        (
+            "CREATE CONSTRAINT c FOR ()-[r:R]-() REQUIRE r.x IS REL UNIQUE;",
+            "CREATE CONSTRAINT c FOR ()-[r:R]-() REQUIRE r.x IS RELATIONSHIP UNIQUE;",
+        ),
+        (
+            "CREATE CONSTRAINT c ON (n:A) REQUIRE n.x IS KEY OPTIONS {indexProvider: 'range-1.0'};",
+            "CREATE CONSTRAINT c FOR (n:A) REQUIRE n.x IS KEY OPTIONS {indexProvider: 'range-1.0'};",
+        ),
+    ] {
+        let emitted = decypher::parse(query).unwrap().to_cypher();
+        check!(emitted == printed, "query: {query}");
+        roundtrip(printed);
+    }
+}

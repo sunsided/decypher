@@ -611,3 +611,28 @@ fn test_incomplete_clauses_are_rejected() {
         check!(parse(input).is_ok(), "input: {input}");
     }
 }
+
+/// Schema commands that would lose their meaning are reported (#164).
+///
+/// Unit: `parse()`
+/// Precondition: `SHOW` kinds without an AST, `ON EACH` on a range index, a
+///               pattern without a variable.
+/// Expectation: `Unsupported`, `InvalidClauseComposition`, and a syntax
+///              error, instead of a different command.
+#[test]
+fn test_schema_commands_that_would_lose_meaning() {
+    for query in ["SHOW TRANSACTIONS", "SHOW SETTINGS", "SHOW USERS"] {
+        let err = parse(query).unwrap_err();
+        check!(
+            matches!(err.kind, ErrorKind::Unsupported { .. }),
+            "query: {query}, error: {err}"
+        );
+    }
+    let err = parse("CREATE INDEX i FOR (n:A) ON EACH [n.x]").unwrap_err();
+    check!(matches!(
+        err.kind,
+        ErrorKind::InvalidClauseComposition { .. }
+    ));
+    check!(parse("CREATE INDEX FOR (:A) ON (n.x)").is_err());
+    check!(parse("CREATE CONSTRAINT FOR (n:A) REQUIRE n.x").is_err());
+}
