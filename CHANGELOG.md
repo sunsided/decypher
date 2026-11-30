@@ -29,6 +29,45 @@ are marked **Breaking** below.
     read as variables (#182).
 ### Fixed
 
+- **Breaking:** `FINISH` keeps the updating clauses before it. Before,
+  `MATCH (n) SET n.x = 1 FINISH` printed as `MATCH (n) FINISH`, and the HIR
+  had no `Set`; the same for `CREATE`, `MERGE`, `DELETE`, `REMOVE` and
+  `FOREACH`. `SinglePartBody::Finish` is now a struct variant with
+  `updating` and `finish`, and the HIR lowers the updates before its
+  `Finish` operation. A clause after `FINISH` (`MATCH (n) FINISH RETURN n`)
+  is an `InvalidClauseComposition` error; it used to be dropped (#163).
+- **Breaking:** `Inf`, `Infinity` and `NaN` (in any case) are float
+  literals, as in Neo4j's grammar, where they come before a variable. Before,
+  `RETURN Inf` read a variable and failed with `unresolved variable`, and the
+  printer's `Infinity` and `NaN` did not parse back as numbers. A variable
+  of that name now needs backticks; `nan(…)` and `inf.x` read as before
+  (#165).
+- **Breaking:** the normal form of `normalize(source, NFKD)` is a keyword:
+  the new `Expression::Normalize { source, form, span }` prints it without
+  backticks and lowers to `normalize(source, 'NFKD')` in the HIR. Before, it
+  was read as a variable and printed as `` `NFKD` ``. The one-argument
+  `normalize(source)` stays a function call, and `` `NFKD` `` a variable
+  (#165).
+- **Breaking:** `CREATE INDEX` and `CREATE CONSTRAINT` keep what they say.
+  Before, `CREATE INDEX idx FOR (n:A) ON (n.x)` printed as
+  `CREATE INDEX idx FOR n`, constraints lost their label and property and
+  printed invalid Cypher (`NODE KEY IS UNIQUE (…)`, `PROPERTY TYPE IS (…)`),
+  and `IS NOT NULL` became `IS UNIQUE` after one round trip. Both now hold a
+  `SchemaPattern` (node or relationship, variable, labels or types), the
+  properties as expressions, `IF NOT EXISTS` and `OPTIONS` (a map or a
+  parameter); `ConstraintKind` is `Unique`, `Key` (each with an optional
+  `NODE`/`RELATIONSHIP`), `NotNull` and `PropertyType { type_name }`.
+  `IndexKind` gains `Vector` and `Btree`. The parser follows Neo4j's rules:
+  composite `ON (n.a, n.b)`, `ON EACH [...]` for full-text and
+  `ON EACH labels(n)` / `type(r)` for lookup indexes, arrows in
+  relationship patterns, the name before `IF NOT EXISTS` (after it is still
+  read and prints first), `::`, `IS ::` and
+  `IS TYPED` type constraints, and `ON` as the older spelling of `FOR`
+  (#164).
+- `SHOW TRANSACTIONS`, `SETTINGS`, `USERS`, `ROLES`, `SERVERS` and other
+  `SHOW` commands without an AST are `Unsupported`; they used to parse as
+  `SHOW INDEXES` (#164).
+
 - The removed parameter syntax `{name}` is a syntax error (expected `:`)
   with a hint to write `$name`; it was an internal error, "missing value".
   A map entry without `:` is the same syntax error (#184).
@@ -131,47 +170,6 @@ are marked **Breaking** below.
   HIR's `GraphPattern` gains `predicates`, which hold per repetition in the
   inner pattern of a quantified group, and which a `MATCH` moves into its
   own `predicates` otherwise (#171).
-
-### Fixed
-
-- **Breaking:** `FINISH` keeps the updating clauses before it. Before,
-  `MATCH (n) SET n.x = 1 FINISH` printed as `MATCH (n) FINISH`, and the HIR
-  had no `Set`; the same for `CREATE`, `MERGE`, `DELETE`, `REMOVE` and
-  `FOREACH`. `SinglePartBody::Finish` is now a struct variant with
-  `updating` and `finish`, and the HIR lowers the updates before its
-  `Finish` operation. A clause after `FINISH` (`MATCH (n) FINISH RETURN n`)
-  is an `InvalidClauseComposition` error; it used to be dropped (#163).
-- **Breaking:** `Inf`, `Infinity` and `NaN` (in any case) are float
-  literals, as in Neo4j's grammar, where they come before a variable. Before,
-  `RETURN Inf` read a variable and failed with `unresolved variable`, and the
-  printer's `Infinity` and `NaN` did not parse back as numbers. A variable
-  of that name now needs backticks; `nan(…)` and `inf.x` read as before
-  (#165).
-- **Breaking:** the normal form of `normalize(source, NFKD)` is a keyword:
-  the new `Expression::Normalize { source, form, span }` prints it without
-  backticks and lowers to `normalize(source, 'NFKD')` in the HIR. Before, it
-  was read as a variable and printed as `` `NFKD` ``. The one-argument
-  `normalize(source)` stays a function call, and `` `NFKD` `` a variable
-  (#165).
-- **Breaking:** `CREATE INDEX` and `CREATE CONSTRAINT` keep what they say.
-  Before, `CREATE INDEX idx FOR (n:A) ON (n.x)` printed as
-  `CREATE INDEX idx FOR n`, constraints lost their label and property and
-  printed invalid Cypher (`NODE KEY IS UNIQUE (…)`, `PROPERTY TYPE IS (…)`),
-  and `IS NOT NULL` became `IS UNIQUE` after one round trip. Both now hold a
-  `SchemaPattern` (node or relationship, variable, labels or types), the
-  properties as expressions, `IF NOT EXISTS` and `OPTIONS` (a map or a
-  parameter); `ConstraintKind` is `Unique`, `Key` (each with an optional
-  `NODE`/`RELATIONSHIP`), `NotNull` and `PropertyType { type_name }`.
-  `IndexKind` gains `Vector` and `Btree`. The parser follows Neo4j's rules:
-  composite `ON (n.a, n.b)`, `ON EACH [...]` for full-text and
-  `ON EACH labels(n)` / `type(r)` for lookup indexes, arrows in
-  relationship patterns, the name before `IF NOT EXISTS` (after it is still
-  read and prints first), `::`, `IS ::` and
-  `IS TYPED` type constraints, and `ON` as the older spelling of `FOR`
-  (#164).
-- `SHOW TRANSACTIONS`, `SETTINGS`, `USERS`, `ROLES`, `SERVERS` and other
-  `SHOW` commands without an AST are `Unsupported`; they used to parse as
-  `SHOW INDEXES` (#164).
 
 ## [0.4.2] - 2026-11-30
 
