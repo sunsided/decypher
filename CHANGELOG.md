@@ -258,6 +258,24 @@ are marked **Breaking** below.
 
 ### Fixed
 
+- A nested `FOREACH` is lowered into the `FOREACH` around it instead of
+  ahead of it, and a `MERGE` inside `FOREACH` keeps its `ON CREATE` and
+  `ON MATCH` actions (#231).
+- The variable of a `FOREACH`, and the variables its updates bind, are no
+  longer visible after it (`FOREACH (x IN l | …) RETURN x` is an error) (#231).
+- An aggregating item built from a grouping key (`RETURN n.a, n.a + count(*)`)
+  reads the key's column instead of a variable gone after aggregation (#231).
+- A standalone `CALL proc() YIELD x [WHERE …]` lowers its yields and its
+  filter; unknown variables in that `WHERE` are reported (#231).
+- `+=` on a property (`SET n.p += {…}`, `SET n[$k] += {…}`) is a syntax
+  error: it takes a variable only. The HIR no longer emits a placeholder
+  binding for it (#231).
+- The variables of a quantified path pattern are typed as lists outside the
+  group, so `((x)-->(y))+ RETURN x.name` or a later `MATCH (x)` is an error (#231).
+- `sema::analyze` binds the row variable of `LOAD CSV` (#231).
+- `count(DISTINCT *)` is a syntax error instead of being read as `count(*)` (#231).
+- `SKIP` and `LIMIT` reject string, boolean and `null` literals
+  (`LIMIT 'a'`), as they already rejected floats (#231).
 - Every "does a clause start here" check now uses the one top-level list,
   bare-word clauses included. `CALL { LOAD CSV … }` parses; after
   `USE graph`, `FILTER`, `LET`, `FOR`, `OFFSET` and `WHEN` are no longer read

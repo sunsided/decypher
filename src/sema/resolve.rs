@@ -261,6 +261,22 @@ impl<'ast> Visit<'ast> for NameResolver<'_> {
         walk_merge(self, node);
     }
 
+    fn visit_load_csv(&mut self, node: &'ast LoadCsv) {
+        // The source is evaluated first, then the row variable is bound.
+        self.visit_expression(&node.source);
+        if let Err(first_span) = self.scopes.bind(
+            &node.variable.name.name,
+            SymbolKind::UnwindBound,
+            node.variable.name.span,
+        ) {
+            self.emit(SemaError::RedeclaredVariable {
+                name: node.variable.name.name.clone(),
+                first_span,
+                redecl_span: node.variable.name.span,
+            });
+        }
+    }
+
     fn visit_unwind(&mut self, node: &'ast Unwind) {
         // Unwind expression is evaluated first, then variable is bound
         self.visit_expression(&node.expression);

@@ -257,11 +257,17 @@ impl StructureChecker<'_> {
                         "SKIP" => "SKIP cannot be negative",
                         _ => "LIMIT cannot be negative",
                     }),
+                    Some(NumberLiteral::Integer(_)) => None,
+                    // A string, boolean or `null` literal is no integer either.
                     Some(NumberLiteral::Float(_)) => Some(match clause {
                         "SKIP" => "SKIP must be an integer",
                         _ => "LIMIT must be an integer",
                     }),
-                    _ => None,
+                    None if matches!(expr, Expression::Literal(_)) => Some(match clause {
+                        "SKIP" => "SKIP must be an integer",
+                        _ => "LIMIT must be an integer",
+                    }),
+                    None => None,
                 }
             };
             if let Some(reason) = reason {
