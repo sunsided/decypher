@@ -70,6 +70,14 @@ pub trait Visit<'ast> {
     {
         walk_union_query(self, node)
     }
+    /// Visits a `DEFINE FUNCTION` or `DEFINE PROCEDURE`: its name, each
+    /// parameter's name and default, the output fields, then the body.
+    fn visit_local_definition(&mut self, node: &'ast LocalDefinition)
+    where
+        Self: Sized,
+    {
+        walk_local_definition(self, node)
+    }
     /// Visits each `WHEN` condition and branch query, then the `ELSE` query.
     fn visit_when(&mut self, node: &'ast When)
     where
@@ -574,6 +582,15 @@ pub trait VisitMut {
         Self: Sized,
     {
         walk_union_query_mut(self, node)
+    }
+    /// Visits a `DEFINE FUNCTION` or `DEFINE PROCEDURE`: its name, each
+    /// parameter's name and default, the output fields, then the body
+    /// (mutable).
+    fn visit_local_definition(&mut self, node: &mut LocalDefinition)
+    where
+        Self: Sized,
+    {
+        walk_local_definition_mut(self, node)
     }
     /// Visits each `WHEN` condition and branch query, then the `ELSE` query
     /// (mutable).
@@ -1183,10 +1200,39 @@ pub fn walk_single_query<'ast, V: Visit<'ast>>(v: &mut V, node: &'ast SingleQuer
     }
 }
 
-/// Visits each query of a [`NextStatement`], in order.
+/// Visits each local definition of a [`NextStatement`], then each query,
+/// in order.
 pub fn walk_next_statement<'ast, V: Visit<'ast>>(v: &mut V, node: &'ast NextStatement) {
+    for definition in &node.definitions {
+        v.visit_local_definition(definition);
+    }
     for part in &node.parts {
         v.visit_regular_query(part);
+    }
+}
+
+/// Visits the name, each parameter's name and default, the output fields
+/// and the body of a [`LocalDefinition`].
+pub fn walk_local_definition<'ast, V: Visit<'ast>>(v: &mut V, node: &'ast LocalDefinition) {
+    for part in node.name() {
+        v.visit_symbolic_name(part);
+    }
+    let outputs = match node {
+        LocalDefinition::Procedure(p) => p.outputs.as_deref().unwrap_or_default(),
+        LocalDefinition::Function(_) => &[],
+    };
+    for field in node.parameters().iter().chain(outputs) {
+        v.visit_variable(&field.name);
+        if let Some(default) = &field.default {
+            v.visit_expression(default);
+        }
+    }
+    match node {
+        LocalDefinition::Function(f) => match &f.body {
+            LocalFunctionBody::Expression(e) => v.visit_expression(e),
+            LocalFunctionBody::Query(q) => v.visit_next_statement(q),
+        },
+        LocalDefinition::Procedure(p) => v.visit_next_statement(&p.body),
     }
 }
 
@@ -1936,10 +1982,39 @@ pub fn walk_single_query_mut<V: VisitMut>(v: &mut V, node: &mut SingleQuery) {
     }
 }
 
-/// Visits each query of a [`NextStatement`], in order (mutable).
+/// Visits each local definition of a [`NextStatement`], then each query,
+/// in order (mutable).
 pub fn walk_next_statement_mut<V: VisitMut>(v: &mut V, node: &mut NextStatement) {
+    for definition in &mut node.definitions {
+        v.visit_local_definition(definition);
+    }
     for part in &mut node.parts {
         v.visit_regular_query(part);
+    }
+}
+
+/// Visits the name, each parameter's name and default, the output fields
+/// and the body of a [`LocalDefinition`] (mutable).
+pub fn walk_local_definition_mut<V: VisitMut>(v: &mut V, node: &mut LocalDefinition) {
+    let (name, parameters, outputs) = match node {
+        LocalDefinition::Function(f) => (&mut f.name, &mut f.parameters, None),
+        LocalDefinition::Procedure(p) => (&mut p.name, &mut p.parameters, p.outputs.as_mut()),
+    };
+    for part in name {
+        v.visit_symbolic_name(part);
+    }
+    for field in parameters.iter_mut().chain(outputs.into_iter().flatten()) {
+        v.visit_variable(&mut field.name);
+        if let Some(default) = &mut field.default {
+            v.visit_expression(default);
+        }
+    }
+    match node {
+        LocalDefinition::Function(f) => match &mut f.body {
+            LocalFunctionBody::Expression(e) => v.visit_expression(e),
+            LocalFunctionBody::Query(q) => v.visit_next_statement(q),
+        },
+        LocalDefinition::Procedure(p) => v.visit_next_statement(&mut p.body),
     }
 }
 

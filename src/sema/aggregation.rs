@@ -87,8 +87,16 @@ struct AggregationChecker<'a> {
 }
 
 impl AggregationChecker<'_> {
-    /// Check every branch of every query joined by `NEXT`.
+    /// Check the query bodies of the local definitions, then every branch of
+    /// every query joined by `NEXT`.
     fn check_next_statement(&mut self, ns: &NextStatement) {
+        for body in ns
+            .definitions
+            .iter()
+            .filter_map(LocalDefinition::query_body)
+        {
+            self.check_next_statement(body);
+        }
         for sq in ns.parts.iter().flat_map(RegularQuery::branches) {
             self.check_single_query(sq);
         }

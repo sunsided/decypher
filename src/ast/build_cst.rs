@@ -302,7 +302,8 @@ fn build_statement(stmt: Statement) -> Result<Vec<ast_c::QueryBody>> {
 
     let mut query = build_next_statement(stmt.syntax(), build_single_query_from_clauses)?;
     // The plain one-query case keeps its own, simpler variant.
-    if let [ast_c::RegularQuery::Union(union)] = query.parts.as_slice()
+    if query.definitions.is_empty()
+        && let [ast_c::RegularQuery::Union(union)] = query.parts.as_slice()
         && union.unions.is_empty()
         && let Some(ast_c::RegularQuery::Union(union)) = query.parts.pop()
     {
@@ -322,11 +323,154 @@ fn build_next_statement(
     node: &crate::syntax::SyntaxNode,
     build: SingleQueryBuilder,
 ) -> Result<ast_c::NextStatement> {
+    let definitions = node
+        .children()
+        .filter(|n| n.kind() == SyntaxKind::LOCAL_DEFINITION)
+        .map(|n| build_local_definition(&n, build))
+        .collect::<Result<_>>()?;
     let mut parts = vec![build_regular_query(node, build)?];
     for next in node.children().filter(|n| n.kind() == SyntaxKind::NEXT) {
         parts.push(build_regular_query(&next, build)?);
     }
-    Ok(ast_c::NextStatement { parts })
+    Ok(ast_c::NextStatement { definitions, parts })
+}
+
+/// Builds `DEFINE FUNCTION …` or `DEFINE PROCEDURE …` from a
+/// `LOCAL_DEFINITION` node; `build` builds the queries of its body.
+fn build_local_definition(
+    node: &crate::syntax::SyntaxNode,
+    build: SingleQueryBuilder,
+) -> Result<ast_c::LocalDefinition> {
+    let span = span_of(node);
+    let child = |kind| node.children().find(|n| n.kind() == kind);
+    if let Some(function) = child(SyntaxKind::LOCAL_FUNCTION) {
+        let name = local_name(&function, SyntaxKind::FUNCTION_NAME)?;
+        let mut fields = local_field_lists(&function);
+        let parameters = build_local_fields(fields.next(), span)?;
+        let return_type = local_type(&function)?;
+        let body = if let Some(block) = function
+            .children()
+            .find(|n| n.kind() == SyntaxKind::QUERY_BLOCK)
+        {
+            ast_c::LocalFunctionBody::Query(Box::new(build_next_statement(&block, build)?))
+        } else {
+            let expr = expression_after_eq(&function)
+                .ok_or_else(|| internal("missing local function body", span))?;
+            ast_c::LocalFunctionBody::Expression(build_expression(expr)?)
+        };
+        return Ok(ast_c::LocalDefinition::Function(ast_c::LocalFunction {
+            name,
+            parameters,
+            return_type,
+            body,
+            span,
+        }));
+    }
+    let procedure = child(SyntaxKind::LOCAL_PROCEDURE)
+        .ok_or_else(|| internal("missing local definition", span))?;
+    let name = local_name(&procedure, SyntaxKind::PROCEDURE_NAME)?;
+    let mut fields = local_field_lists(&procedure);
+    let parameters = build_local_fields(fields.next(), span)?;
+    let outputs = fields
+        .next()
+        .map(|list| build_local_fields(Some(list), span))
+        .transpose()?;
+    let block = procedure
+        .children()
+        .find(|n| n.kind() == SyntaxKind::QUERY_BLOCK)
+        .ok_or_else(|| internal("missing local procedure body", span))?;
+    Ok(ast_c::LocalDefinition::Procedure(ast_c::LocalProcedure {
+        name,
+        parameters,
+        outputs,
+        body: Box::new(build_next_statement(&block, build)?),
+        span,
+    }))
+}
+
+/// The expression after the `=` among the children of `node`: the root
+/// expression, which the Pratt parser leaves last.
+fn expression_after_eq(node: &crate::syntax::SyntaxNode) -> Option<Expression> {
+    node.children_with_tokens()
+        .skip_while(|el| el.kind() != SyntaxKind::EQ)
+        .filter_map(|el| el.into_node().and_then(Expression::cast))
+        .last()
+}
+
+/// The qualified name parts of the `kind` name node of a local definition.
+fn local_name(
+    node: &crate::syntax::SyntaxNode,
+    kind: SyntaxKind,
+) -> Result<Vec<ast_c::SymbolicName>> {
+    let name = node
+        .children()
+        .find(|n| n.kind() == kind)
+        .ok_or_else(|| internal("missing local definition name", span_of(node)))?;
+    let parts: Vec<_> = name
+        .children()
+        .filter_map(SymbolicName::cast)
+        .map(|s| ast_c::SymbolicName {
+            name: symbolic_name_text(&s),
+            span: span_of(s.syntax()),
+        })
+        .collect();
+    if parts.is_empty() {
+        return Err(internal("empty local definition name", span_of(&name)));
+    }
+    Ok(parts)
+}
+
+/// The `LOCAL_FIELDS` children of a local definition: the parameters, then
+/// a procedure's output fields.
+fn local_field_lists(
+    node: &crate::syntax::SyntaxNode,
+) -> impl Iterator<Item = crate::syntax::SyntaxNode> {
+    node.children()
+        .filter(|n| n.kind() == SyntaxKind::LOCAL_FIELDS)
+}
+
+/// The normalised `TYPE_EXPR` child of `node`, if any.
+fn local_type(node: &crate::syntax::SyntaxNode) -> Result<Option<String>> {
+    let Some(type_expr) = node.children().find(|n| n.kind() == SyntaxKind::TYPE_EXPR) else {
+        return Ok(None);
+    };
+    let type_name = normalize_type_text(&type_expr);
+    if type_name.is_empty() {
+        return Err(unexpected(
+            vec![Expected::Category("type".into())],
+            String::new(),
+            span_of(&type_expr),
+        ));
+    }
+    Ok(Some(type_name))
+}
+
+/// Builds the fields of a `LOCAL_FIELDS` node.
+fn build_local_fields(
+    list: Option<crate::syntax::SyntaxNode>,
+    span: Span,
+) -> Result<Vec<ast_c::LocalField>> {
+    let list = list.ok_or_else(|| internal("missing local definition fields", span))?;
+    list.children()
+        .filter(|n| n.kind() == SyntaxKind::LOCAL_FIELD)
+        .map(|field| {
+            let span = span_of(&field);
+            let name = field
+                .children()
+                .find_map(expressions::Variable::cast)
+                .map(build_variable)
+                .ok_or_else(|| internal("missing local field name", span))?;
+            let default = expression_after_eq(&field)
+                .map(build_expression)
+                .transpose()?;
+            Ok(ast_c::LocalField {
+                name,
+                type_name: local_type(&field)?,
+                default,
+                span,
+            })
+        })
+        .collect()
 }
 
 /// Builds the `WHEN` query, or the single query and its `UNION`s, among the

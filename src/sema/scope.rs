@@ -25,6 +25,9 @@ pub enum SymbolKind {
     ForeachVar,
     /// Introduced by a comprehension (`[x IN list | …]`, `ALL(x IN …)`, etc.).
     ComprehensionVar,
+    /// A parameter of a local definition (`DEFINE FUNCTION f(x) …`), in
+    /// scope in its body.
+    Parameter,
     /// A raw variable reference (not a binding).
     Reference,
 }

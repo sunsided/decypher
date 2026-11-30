@@ -307,9 +307,12 @@ impl<'a> Parser<'a> {
     }
 
     /// Returns true if the current token starts a statement: a clause, a
-    /// braced query or a `WHEN` query.
+    /// braced query, a `WHEN` query or a local definition (`DEFINE`).
     fn is_statement_start(&self) -> bool {
-        self.is_clause_start() || self.at(SyntaxKind::L_BRACE) || self.at(SyntaxKind::KW_WHEN)
+        self.is_clause_start()
+            || self.at(SyntaxKind::L_BRACE)
+            || self.at(SyntaxKind::KW_WHEN)
+            || grammar::expr::at_local_definition(self)
     }
 
     /// Returns true if the current token starts a clause.

@@ -1191,6 +1191,146 @@ fn analyze_query_composition() {
     check!(decypher::sema::analyze(&decypher::parse(query).unwrap()).is_ok());
 }
 
+/// Local definitions (`DEFINE FUNCTION`, `DEFINE PROCEDURE`) have no HIR
+/// form and are reported, while their names resolve in analysis (#183).
+///
+/// Unit: `analyze()`, `hir::lower::lower()`, `sema::analyze_with()`
+/// Precondition: Each example definition, including one in `CALL { … }`;
+///               a parameter used after its definition; an unknown variable
+///               in an expression and in a query body; a default reading an
+///               outer variable in a subquery, and an unknown one at the top
+///               level; a strict catalog, with a call of an
+///               undefined function and of a definition out of its scope.
+/// Expectation: `analyze` reports `Unsupported` naming `DEFINE`; analysis
+///              passes with a strict catalog, so local names are known and
+///              earlier definitions are visible to later ones; the leaked
+///              parameter and the unknown variables are unresolved, both in
+///              analysis and in the full HIR diagnostics.
+#[test]
+fn analyze_local_definitions() {
+    use decypher::ErrorKind;
+
+    let mut strict = decypher::sema::Catalog::default();
+    strict.set_strict(true);
+    let lower_errors = |query: &str| {
+        let ast = decypher::parse(query).unwrap();
+        decypher::hir::lower::lower(&ast, &LowerConfig::default())
+            .unwrap_err()
+            .errors
+            .into_iter()
+            .map(|e| e.kind)
+            .collect::<Vec<_>>()
+    };
+    let unsupported = |kind: &ErrorKind, word: &str| {
+        matches!(kind, ErrorKind::Unsupported { production }
+            if production.contains("DEFINE") && production.contains(word))
+    };
+
+    for (query, word) in [
+        (
+            "DEFINE FUNCTION double(x :: INTEGER) :: INTEGER = x * 2 RETURN double(21) AS r",
+            "FUNCTION",
+        ),
+        (
+            "DEFINE FUNCTION greet(name = 'world') = 'hi ' + name RETURN greet() AS g",
+            "FUNCTION",
+        ),
+        (
+            "DEFINE FUNCTION my.ns.f(a, b) { RETURN a + b AS s } RETURN my.ns.f(1, 2) AS s",
+            "FUNCTION",
+        ),
+        (
+            "DEFINE PROCEDURE p(n :: INTEGER) :: (m :: INTEGER) { RETURN n + 1 AS m } \
+             CALL p(1) YIELD m RETURN m",
+            "PROCEDURE",
+        ),
+        (
+            "DEFINE FUNCTION f() = 1 DEFINE FUNCTION g() = f() + 1 RETURN g() AS x",
+            "FUNCTION",
+        ),
+        (
+            "CALL { DEFINE FUNCTION f() = 1 RETURN f() AS x } RETURN x",
+            "FUNCTION",
+        ),
+        (
+            "WITH 1 AS k CALL { DEFINE FUNCTION f(x = k) = x RETURN f() AS y } RETURN y",
+            "FUNCTION",
+        ),
+    ] {
+        let error = analyze(query).unwrap_err();
+        check!(
+            unsupported(&error.kind, word),
+            "query: {query}, got: {error}"
+        );
+        check!(
+            lower_errors(query).iter().all(|k| unsupported(k, word)),
+            "query: {query}"
+        );
+        let ast = decypher::parse(query).unwrap();
+        decypher::sema::analyze_with(&ast, &strict)
+            .unwrap_or_else(|e| panic!("query: {query}, sema got: {:?}", e.errors));
+    }
+
+    let unresolved = |name: &str| ErrorKind::UnresolvedVariable { name: name.into() };
+    for (query, name) in [
+        // A parameter does not leak out of its definition.
+        ("DEFINE FUNCTION f(x) = x RETURN x AS y", "x"),
+        // The body sees its parameters only.
+        ("DEFINE FUNCTION f(x) = y RETURN f(1) AS z", "y"),
+        (
+            "DEFINE FUNCTION f(x) { RETURN x + y AS r } RETURN f(1) AS z",
+            "y",
+        ),
+        (
+            "DEFINE PROCEDURE p() { RETURN q AS r } CALL p() YIELD r RETURN r",
+            "q",
+        ),
+        // A top-level default is resolved where the definition stands.
+        ("DEFINE FUNCTION f(x = y) = x RETURN f() AS z", "y"),
+    ] {
+        check!(
+            lower_errors(query).contains(&unresolved(name)),
+            "query: {query}"
+        );
+        let ast = decypher::parse(query).unwrap();
+        let errors = decypher::sema::analyze(&ast).unwrap_err().errors;
+        check!(
+            errors.iter().any(|e| e.kind == unresolved(name)),
+            "query: {query}"
+        );
+    }
+
+    // A strict catalog still reports undefined functions, and a definition
+    // is unknown outside the query it precedes.
+    for (query, name) in [
+        ("RETURN nope() AS z", "nope"),
+        (
+            "CALL { DEFINE FUNCTION f() = 1 RETURN f() AS x } RETURN f() AS y",
+            "f",
+        ),
+    ] {
+        let ast = decypher::parse(query).unwrap();
+        let errors = decypher::sema::analyze_with(&ast, &strict)
+            .unwrap_err()
+            .errors;
+        check!(
+            errors
+                .iter()
+                .any(|e| matches!(&e.kind, ErrorKind::UnknownFunction { name: n } if n == name)),
+            "query: {query}"
+        );
+    }
+    // An aggregate in a default or an expression body has no projection to
+    // aggregate in.
+    for query in [
+        "DEFINE FUNCTION f(x = count(*)) = x RETURN f() AS r",
+        "DEFINE FUNCTION f(x) = count(*) + x RETURN f(1) AS r",
+    ] {
+        let err = analyze(query).unwrap_err().to_string();
+        check!(err.contains("count"), "query: {query}, error: {err}");
+    }
+}
+
 /// `MATCH (n) SET n[$key] = $value RETURN n` lowers to a SetDynamicProperty item.
 ///
 /// Unit: `analyze()`

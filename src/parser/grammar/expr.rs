@@ -1002,11 +1002,24 @@ pub(crate) fn at_query_end(p: &Parser) -> bool {
         || p.at_bare_word("NEXT")
 }
 
-/// Parses `q1 NEXT q2 …` (Neo4j's `nextStatement`) into the current node:
-/// the first query's parts directly, each later one in a `NEXT` node.
+/// Parses `[DEFINE …]* q1 NEXT q2 …` (Neo4j's `queryWithLocalDefinitions`)
+/// into the current node: each local definition in a `LOCAL_DEFINITION`
+/// node, the first query's parts directly, each later one in a `NEXT` node.
 /// Returns whether the first query had any clause.
 pub(crate) fn parse_next_statement(p: &mut Parser, clauses: ParseClauses) -> bool {
-    let saw_clause = parse_regular_query(p, clauses);
+    p.skip_trivia();
+    let saw_clause = if at_local_definition(p) {
+        while at_local_definition(p) {
+            parse_local_definition(p);
+            p.skip_trivia();
+        }
+        // Definitions need a query after them; `expect_query` reports it
+        // missing, so the caller need not.
+        expect_query(p, |p| parse_regular_query(p, clauses));
+        true
+    } else {
+        parse_regular_query(p, clauses)
+    };
     p.skip_trivia();
     while p.at_bare_word("NEXT") {
         p.start_node(SyntaxKind::NEXT);
@@ -1017,6 +1030,193 @@ pub(crate) fn parse_next_statement(p: &mut Parser, clauses: ParseClauses) -> boo
         p.skip_trivia();
     }
     saw_clause
+}
+
+/// Whether a local definition, `DEFINE …` (Cypher 25), starts here. `DEFINE`
+/// is no keyword, so a variable named `define` elsewhere is untouched.
+pub(crate) fn at_local_definition(p: &Parser) -> bool {
+    p.at_bare_word("DEFINE")
+}
+
+/// `DEFINE FUNCTION …` or `DEFINE PROCEDURE …` as a `LOCAL_DEFINITION` node.
+fn parse_local_definition(p: &mut Parser) {
+    p.start_node(SyntaxKind::LOCAL_DEFINITION);
+    p.bump(); // DEFINE
+    p.skip_trivia();
+    if p.at_bare_word("FUNCTION") {
+        parse_local_function(p);
+    } else if p.at_bare_word("PROCEDURE") {
+        parse_local_procedure(p);
+    } else {
+        p.expect_one_of(&[
+            Expected::Keyword(Cow::Borrowed("FUNCTION")),
+            Expected::Keyword(Cow::Borrowed("PROCEDURE")),
+        ]);
+    }
+    p.builder.finish_node();
+}
+
+/// `FUNCTION name(params) [:: type] (= expr | { query })` as a
+/// `LOCAL_FUNCTION` node (Neo4j's `localFunctionDefinition`).
+fn parse_local_function(p: &mut Parser) {
+    p.start_node(SyntaxKind::LOCAL_FUNCTION);
+    p.bump(); // FUNCTION
+    p.skip_trivia();
+    parse_local_name(p, SyntaxKind::FUNCTION_NAME);
+    parse_local_fields(p, true);
+    if at_typed(p) {
+        parse_typed(p);
+    }
+    if p.eat(SyntaxKind::EQ) {
+        p.skip_trivia();
+        expect_expression(p);
+    } else if p.at(SyntaxKind::L_BRACE) {
+        parse_query_block(p);
+    } else {
+        p.expect_one_of(&[
+            Expected::Symbol(Cow::Borrowed("=")),
+            Expected::Symbol(Cow::Borrowed("{")),
+        ]);
+    }
+    p.builder.finish_node();
+}
+
+/// `PROCEDURE name(params) [:: (fields)] { query }` as a `LOCAL_PROCEDURE`
+/// node (Neo4j's `localProcedureDefinition`).
+fn parse_local_procedure(p: &mut Parser) {
+    p.start_node(SyntaxKind::LOCAL_PROCEDURE);
+    p.bump(); // PROCEDURE
+    p.skip_trivia();
+    parse_local_name(p, SyntaxKind::PROCEDURE_NAME);
+    parse_local_fields(p, true);
+    if at_typed(p) {
+        bump_typed(p);
+        parse_local_fields(p, false);
+    }
+    if p.at(SyntaxKind::L_BRACE) {
+        parse_query_block(p);
+    } else {
+        p.expect_one_of(&[Expected::Symbol(Cow::Borrowed("{"))]);
+    }
+    p.builder.finish_node();
+}
+
+/// The namespaced name of a local definition (`a.b.f`) as a `kind` node of
+/// `SYMBOLIC_NAME`s, reporting a missing part.
+fn parse_local_name(p: &mut Parser, kind: SyntaxKind) {
+    p.start_node(kind);
+    loop {
+        if !at_name(p) {
+            p.expect_one_of(&[Expected::Category(Cow::Borrowed("name"))]);
+            break;
+        }
+        p.start_node(SyntaxKind::SYMBOLIC_NAME);
+        p.bump();
+        p.builder.finish_node();
+        p.skip_trivia();
+        if !p.eat(SyntaxKind::DOT) {
+            break;
+        }
+        p.skip_trivia();
+    }
+    p.builder.finish_node();
+    p.skip_trivia();
+}
+
+/// Whether the current token can be a name: an identifier, escaped or not,
+/// or a keyword usable as one.
+fn at_name(p: &Parser) -> bool {
+    p.at(SyntaxKind::IDENT) || p.at(SyntaxKind::ESCAPED_IDENT) || is_keyword_as_name(p)
+}
+
+/// `(field, …)` as a `LOCAL_FIELDS` node: the parameters of a local
+/// definition, which may have defaults, or (`!parameters`) the output fields
+/// of a procedure, which may not.
+fn parse_local_fields(p: &mut Parser, parameters: bool) {
+    p.start_node(SyntaxKind::LOCAL_FIELDS);
+    if p.eat(SyntaxKind::L_PAREN) {
+        p.skip_trivia();
+        if !p.at(SyntaxKind::R_PAREN) {
+            loop {
+                parse_local_field(p, parameters);
+                if !p.eat(SyntaxKind::COMMA) {
+                    break;
+                }
+                p.skip_trivia();
+            }
+        }
+        p.expect(SyntaxKind::R_PAREN);
+    } else {
+        p.expect_one_of(&[Expected::Symbol(Cow::Borrowed("("))]);
+    }
+    p.builder.finish_node();
+    p.skip_trivia();
+}
+
+/// `name [[:: | TYPED] type] [= default]` as a `LOCAL_FIELD` node; the
+/// default only for a parameter.
+fn parse_local_field(p: &mut Parser, parameter: bool) {
+    p.start_node(SyntaxKind::LOCAL_FIELD);
+    if at_name(p) {
+        parse_bound_variable(p);
+    } else {
+        p.expect_one_of(&[Expected::Category(Cow::Borrowed("name"))]);
+    }
+    p.skip_trivia();
+    if at_typed(p) {
+        parse_typed(p);
+    } else if at_type_word(p) {
+        parse_checked_type(p);
+    }
+    if parameter && p.eat(SyntaxKind::EQ) {
+        p.skip_trivia();
+        expect_expression(p);
+    }
+    p.builder.finish_node();
+}
+
+/// Whether `::` or `TYPED` (Neo4j's `typed`) starts here.
+fn at_typed(p: &Parser) -> bool {
+    at_double_colon(p) || p.at_bare_word("TYPED")
+}
+
+/// Whether the current token is a word that starts a type.
+fn at_type_word(p: &Parser) -> bool {
+    TYPE_WORDS.contains(&current_text(p).to_ascii_uppercase().as_str())
+}
+
+/// Bumps the `::` or `TYPED` that [`at_typed`] found.
+fn bump_typed(p: &mut Parser) {
+    if p.at(SyntaxKind::COLON) {
+        p.bump();
+    }
+    p.bump(); // `:` or TYPED
+    p.skip_trivia();
+}
+
+/// `:: type` or `TYPED type`: the marker, then a `TYPE_EXPR`.
+fn parse_typed(p: &mut Parser) {
+    bump_typed(p);
+    parse_checked_type(p);
+}
+
+/// A `TYPE_EXPR`, reporting the type missing unless a type word starts it.
+fn parse_checked_type(p: &mut Parser) {
+    if !at_type_word(p) {
+        p.error_here(&[Expected::Category(Cow::Borrowed("type"))]);
+    }
+    parse_type_expr(p);
+    p.skip_trivia();
+}
+
+/// An expression, reporting it missing if nothing was consumed.
+fn expect_expression(p: &mut Parser) {
+    let start = p.byte_pos;
+    expr_bp(p, Prec::MIN);
+    if p.byte_pos == start {
+        p.error_here(&[Expected::Category(Cow::Borrowed("expression"))]);
+    }
+    p.skip_trivia();
 }
 
 /// Parses a `WHEN` query, or a single query and its `UNION`s, returning
@@ -1107,7 +1307,10 @@ fn parse_query_block(p: &mut Parser) {
     }
     p.start_node(SyntaxKind::QUERY_BLOCK);
     p.bump(); // {
-    parse_next_statement(p, parse_query_part);
+    // An empty `{ }` has no query to build.
+    if !parse_next_statement(p, parse_query_part) {
+        p.error_here(&[Expected::Category(Cow::Borrowed("clause"))]);
+    }
     p.expect(SyntaxKind::R_BRACE);
     p.builder.finish_node();
     p.leave_weighted(SUBQUERY_WEIGHT);
