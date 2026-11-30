@@ -939,7 +939,10 @@ impl<'ast> Visit<'ast> for TypeChecker<'_> {
                 for var in super::resolve::element_variables(element) {
                     this.vars.remove(&var.name.name);
                 }
+                // `bind_pattern` already reported the group's conflicts.
+                let reported = this.errors.len();
                 this.bind_element(element);
+                this.errors.truncate(reported);
                 walk_pattern_element(this, node);
             });
         } else {

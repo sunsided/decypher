@@ -1812,6 +1812,10 @@ fn analyze_quantified_group_variables_are_lists() {
     ] {
         check!(analyze(query).is_ok(), "query: {query}");
     }
+    // A conflict inside the group is reported once.
+    let conflict = "MATCH (a)((x)-[x]->(y))+(b) RETURN a";
+    let errors = decypher::sema::analyze(&decypher::parse(conflict).unwrap()).unwrap_err();
+    check!(errors.to_string().lines().count() == 1, "errors: {errors}");
 }
 
 /// `MATCH (n) SET n[$key] = $value RETURN n` lowers to a SetDynamicProperty item.
