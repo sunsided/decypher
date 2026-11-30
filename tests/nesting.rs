@@ -152,9 +152,8 @@ fn deepest_accepted_input_fits_the_default_stack() {
             "CALL subqueries" | "braced queries" => 15,
             "EXISTS" => 14,
             "label expressions" | "label negation" => 30,
-            "FOREACH" => 126,
-            "patterns" | "quantified path patterns" => 42,
-            "reduce" => 31,
+            // As before: one level fewer than plain calls.
+            "FOREACH" | "reduce" => 126,
             "additions" | "property lookups" => 255,
             "index chains" => 254,
             "label alternatives" | "label conjunctions" | "relationship types" => 256,

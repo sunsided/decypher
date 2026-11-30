@@ -134,9 +134,10 @@ are marked **Breaking** below.
 - `\u` escapes take exactly 4 hex digits and `\U` exactly 8, as in Neo4j:
   `'\u000A0041'` is a newline then `0041`, not U+A0041. Fewer digits are an
   `InvalidEscape` error.
-- **Breaking:** `reduce(…)` nests at most 31 levels and parenthesised path
-  patterns (`((a)-->(b)){1,2}`) 42, down from 127: deeper input overflowed
-  a 2 MB stack in debug builds. Both report `NestingTooDeep`.
+- Nested `reduce(…)` and quantified path groups (`((a)-->(b)){1,2}`)
+  overflowed a 2 MB stack in debug builds about 90 levels deep, below the
+  nesting limit. Their AST builders now keep the frames on the recursive
+  path small, so the deepest accepted input fits again (about 1.3 MB).
 - Multi-error recovery (`parse_all`) resynchronised at a `;` inside a
   backtick-quoted name or an interpolated string, and at a clause keyword
   inside a string; it also missed lower-case keywords. It now uses the

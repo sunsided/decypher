@@ -1537,47 +1537,71 @@ fn build_anonymous_pattern_part(app: AnonymousPatternPart) -> Result<ast_c::Anon
     Ok(ast_c::AnonymousPatternPart { element })
 }
 
+/// Builds a pattern element. Nested groups recurse through here, so it only
+/// dispatches: each form is built out of line, which keeps the frame on the
+/// recursive path small in debug builds.
 fn build_pattern_element(pe: PatternElement) -> Result<ast_c::PatternElement> {
     if pe.syntax().kind() == SyntaxKind::QUANTIFIED_PATH_PATTERN {
-        let inner = pe
-            .inner()
-            .map(build_pattern_element)
-            .transpose()?
-            .ok_or_else(|| {
-                internal(
-                    "missing inner quantified path element",
-                    span_of(pe.syntax()),
-                )
-            })?;
-        let quantifier = pe
-            .quantifier()
-            .map(build_quantifier)
-            .transpose()?
-            .ok_or_else(|| internal("missing quantified path quantifier", span_of(pe.syntax())))?;
-        return Ok(ast_c::PatternElement::Quantified {
-            element: Box::new(inner),
-            quantifier,
-            span: span_of(pe.syntax()),
-        });
+        return build_quantified_element(pe);
     }
     if let Some(inner) = pe.syntax().children().find_map(PatternElement::cast) {
-        let element = build_pattern_element(inner)?;
-        // `(element WHERE predicate)`; plain parentheses are dropped.
-        let where_clause = pe
-            .syntax()
-            .children()
-            .find(|n| n.kind() == SyntaxKind::WHERE_CLAUSE)
-            .and_then(|w| expressions::comma_separated_exprs(&w).pop())
-            .map(build_expression)
-            .transpose()?;
-        return Ok(match where_clause {
-            Some(predicate) => ast_c::PatternElement::Parenthesized {
-                element: Box::new(element),
-                where_clause: Some(Box::new(predicate)),
-            },
-            None => element,
-        });
+        return build_parenthesized_element(&pe, inner);
     }
+    build_path_element(pe)
+}
+
+/// Builds a quantified path pattern, `((a)-->(b)){1,2}`.
+#[inline(never)]
+fn build_quantified_element(pe: PatternElement) -> Result<ast_c::PatternElement> {
+    let inner = pe
+        .inner()
+        .map(build_pattern_element)
+        .transpose()?
+        .ok_or_else(|| {
+            internal(
+                "missing inner quantified path element",
+                span_of(pe.syntax()),
+            )
+        })?;
+    let quantifier = pe
+        .quantifier()
+        .map(build_quantifier)
+        .transpose()?
+        .ok_or_else(|| internal("missing quantified path quantifier", span_of(pe.syntax())))?;
+    Ok(ast_c::PatternElement::Quantified {
+        element: Box::new(inner),
+        quantifier,
+        span: span_of(pe.syntax()),
+    })
+}
+
+/// Builds a parenthesised pattern element `(inner [WHERE predicate])`.
+#[inline(never)]
+fn build_parenthesized_element(
+    pe: &PatternElement,
+    inner: PatternElement,
+) -> Result<ast_c::PatternElement> {
+    let element = build_pattern_element(inner)?;
+    // `(element WHERE predicate)`; plain parentheses are dropped.
+    let where_clause = pe
+        .syntax()
+        .children()
+        .find(|n| n.kind() == SyntaxKind::WHERE_CLAUSE)
+        .and_then(|w| expressions::comma_separated_exprs(&w).pop())
+        .map(build_expression)
+        .transpose()?;
+    Ok(match where_clause {
+        Some(predicate) => ast_c::PatternElement::Parenthesized {
+            element: Box::new(element),
+            where_clause: Some(Box::new(predicate)),
+        },
+        None => element,
+    })
+}
+
+/// Builds a path pattern element, a node and its relationship chains.
+#[inline(never)]
+fn build_path_element(pe: PatternElement) -> Result<ast_c::PatternElement> {
     let node = pe
         .syntax()
         .children()
@@ -2691,14 +2715,24 @@ fn build_function_invocation(f: FunctionInvocation) -> Result<ast_c::Expression>
                 .collect::<Vec<_>>()
         })
         .collect();
-    let distinct = f.distinct_token().is_some();
-    let star = f.star_token().is_some();
-
     if let (Some(acc), [name]) = (f.reduce_accumulator(), name_parts.as_slice())
         && (name.name.eq_ignore_ascii_case("reduce") || name.name.eq_ignore_ascii_case("allReduce"))
     {
         return build_reduce(&f, acc, sp);
     }
+    build_call(f, name_parts, sp)
+}
+
+/// Builds a function call other than `reduce`. Out of line, so that nested
+/// `reduce(…)` levels do not carry this large frame in debug builds.
+#[inline(never)]
+fn build_call(
+    f: FunctionInvocation,
+    name_parts: Vec<ast_c::SymbolicName>,
+    sp: Span,
+) -> Result<ast_c::Expression> {
+    let distinct = f.distinct_token().is_some();
+    let star = f.star_token().is_some();
 
     if let (Some(fe), [name]) = (f.filter_expression(), name_parts.as_slice()) {
         let parts = Box::new(build_filter_parts(&fe, sp)?);
@@ -3009,6 +3043,9 @@ fn build_filter_expression(fe: FilterExpression) -> Result<ast_c::Expression> {
     )?)))
 }
 
+/// Builds `reduce(…)` and `allReduce(…)`. Each sub-expression is built by
+/// [`build_required`], so this frame holds no `Expression` temporaries while
+/// nested levels recurse (debug builds give every temporary its own slot).
 fn build_reduce(
     f: &FunctionInvocation,
     acc: ReduceAccumulator,
@@ -3018,11 +3055,7 @@ fn build_reduce(
         .variable()
         .map(build_variable)
         .ok_or_else(|| internal("missing accumulator in reduce", sp))?;
-    let init = acc
-        .init()
-        .map(build_expression)
-        .transpose()?
-        .ok_or_else(|| internal("missing initial value in reduce", sp))?;
+    let init = build_required(acc.init(), "missing initial value in reduce", sp)?;
     let id = f
         .id_in_coll()
         .ok_or_else(|| internal("missing `variable IN list` in reduce", sp))?;
@@ -3030,28 +3063,34 @@ fn build_reduce(
         .variable()
         .map(build_variable)
         .ok_or_else(|| internal("missing variable in reduce", sp))?;
-    let list = id
-        .collection()
-        .map(build_expression)
-        .transpose()?
-        .ok_or_else(|| internal("missing list in reduce", sp))?;
-    let expression = f
-        .reduce_expression()
-        .map(build_expression)
-        .transpose()?
-        .ok_or_else(|| internal("missing expression in reduce", sp))?;
-    let predicate = f.all_reduce_predicate().map(build_expression).transpose()?;
+    let list = build_required(id.collection(), "missing list in reduce", sp)?;
+    let expression = build_required(f.reduce_expression(), "missing expression in reduce", sp)?;
+    let predicate = f
+        .all_reduce_predicate()
+        .map(|p| build_required(Some(p), "missing predicate in allReduce", sp))
+        .transpose()?;
     Ok(ast_c::Expression::Reduce(Box::new(
         ast_c::ReduceExpression {
             accumulator,
-            init: Box::new(init),
+            init,
             variable,
-            list: Box::new(list),
-            expression: Box::new(expression),
-            predicate: predicate.map(Box::new),
+            list,
+            expression,
+            predicate,
             span: sp,
         },
     )))
+}
+
+/// Builds `expr`, boxed, or reports `missing` at `sp` when it is absent.
+#[inline(never)]
+fn build_required(
+    expr: Option<Expression>,
+    missing: &str,
+    sp: Span,
+) -> Result<Box<ast_c::Expression>> {
+    let expr = expr.ok_or_else(|| internal(missing, sp))?;
+    Ok(Box::new(build_expression(expr)?))
 }
 
 /// Builds the `variable IN collection [WHERE predicate]` parts shared by list

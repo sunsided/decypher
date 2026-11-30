@@ -1960,16 +1960,6 @@ const SUBQUERY_WEIGHT: usize = 8;
 /// outside the expression depth limit.
 const LABEL_WEIGHT: usize = 4;
 
-/// How many nesting levels a `reduce(…)` counts as (see `MAX_NESTING`) on
-/// top of its expressions: building it takes several times the stack of an
-/// expression level in a debug build.
-const REDUCE_WEIGHT: usize = 3;
-
-/// How many nesting levels a parenthesised path group (`((a)-->(b)){1,2}`)
-/// counts as (see `MAX_NESTING`) on top of its pattern element: building it
-/// takes several times the stack of an expression level in a debug build.
-const PATH_GROUP_WEIGHT: usize = 2;
-
 /// Given a lexer positioned just after a `(`, decides whether a relationship
 /// follows its matching `)` (node patterns may contain nested parentheses,
 /// e.g. in a property map).
@@ -2462,15 +2452,6 @@ fn parse_filter_like_expr(p: &mut Parser) {
 }
 
 fn parse_reduce_expr(p: &mut Parser) {
-    if !p.enter_weighted(REDUCE_WEIGHT) {
-        return;
-    }
-    parse_reduce_expr_unguarded(p);
-    p.leave_weighted(REDUCE_WEIGHT);
-}
-
-/// [`parse_reduce_expr`] without its nesting guard.
-fn parse_reduce_expr_unguarded(p: &mut Parser) {
     // reduce(accumulator = initial, variable IN list | expression)
     //
     // Produces, inside the FUNCTION_INVOCATION:
@@ -3623,10 +3604,7 @@ fn parse_pattern_element_unguarded(p: &mut Parser) {
             p.skip_trivia();
             // Inner could be another L_PAREN (recursive nested) or NodePattern
             if p.at(SyntaxKind::L_PAREN) {
-                if p.enter_weighted(PATH_GROUP_WEIGHT) {
-                    parse_pattern_element(p);
-                    p.leave_weighted(PATH_GROUP_WEIGHT);
-                }
+                parse_pattern_element(p);
             } else {
                 parse_node_pattern(p);
                 p.skip_trivia();
