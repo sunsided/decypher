@@ -3062,6 +3062,7 @@ fn parse_in_transactions(p: &mut Parser) {
     p.bump(); // IN
     p.skip_trivia();
     if !p.at(SyntaxKind::KW_TRANSACTIONS) {
+        // Only `CONCURRENT`: Neo4j's grammar has no `CONCURRENTLY` here.
         if !p.at_bare_word("CONCURRENT") {
             expr_bp(p, Prec::MIN);
             p.skip_trivia();

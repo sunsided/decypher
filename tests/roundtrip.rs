@@ -1592,6 +1592,10 @@ fn rt_in_transactions_options() {
             "IN TRANSACTIONS ON ERROR RETRY RETURN x;",
         ),
         (
+            "IN TRANSACTIONS ON ERROR RETRY THEN CONTINUE RETURN x;",
+            "IN TRANSACTIONS ON ERROR RETRY THEN CONTINUE RETURN x;",
+        ),
+        (
             "IN CONCURRENT TRANSACTIONS DISJOINT BY (x, x + 1) RETURN x;",
             "IN CONCURRENT TRANSACTIONS DISJOINT BY (x, x + 1) RETURN x;",
         ),
@@ -1606,4 +1610,9 @@ fn rt_in_transactions_options() {
         check!(emitted == printed, "query: {query}");
         roundtrip(&printed);
     }
+    // Neo4j's grammar has only `CONCURRENT`; `CONCURRENTLY` belongs to no
+    // `IN TRANSACTIONS` form.
+    check!(
+        decypher::parse(format!("{call} IN CONCURRENTLY TRANSACTIONS RETURN x").as_str()).is_err()
+    );
 }
