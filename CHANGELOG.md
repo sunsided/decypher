@@ -50,6 +50,9 @@ are marked **Breaking** below.
   keys. A function may still start with `count`, `type`, `key`, `range`,
   `point` or `graph`, and a parameter or a later part of a function name may
   be any keyword the parser takes as a name, as before.
+- `VisitMut` changes the last part of a query with `WITH` (the `RETURN` of
+  `WITH 1 AS a RETURN a + 1 AS b`): it visited a copy and dropped the
+  changes.
 - Schema commands print in source order among the other statements; they
   printed first (`RETURN 1 AS a; CREATE INDEX …` swapped).
 - `to_cypher` puts parentheses where an AST built or rewritten in code

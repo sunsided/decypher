@@ -3301,3 +3301,35 @@ fn rt_reserved_words_as_names() {
     }
     check!(failures.is_empty(), "{}", failures.join("\n"));
 }
+
+/// Replaces every integer literal `1` with `2`.
+struct OneToTwo;
+
+impl decypher::ast::visit::VisitMut for OneToTwo {
+    fn visit_expression(&mut self, node: &mut decypher::ast::expr::Expression) {
+        use decypher::ast::expr::{Expression, Literal, NumberLiteral};
+        if let Expression::Literal(Literal::Number {
+            value: NumberLiteral::Integer(value @ 1),
+            ..
+        }) = node
+        {
+            *value = 2;
+        }
+        decypher::ast::visit::walk_expression_mut(self, node);
+    }
+}
+
+/// A mutable visitor reaches the last part of a query with `WITH`.
+///
+/// Unit: `walk_single_query_mut`
+/// Precondition: `WITH 1 AS a RETURN a + 1 AS b`, visited by a visitor that
+/// turns each `1` into `2`.
+/// Expectation: Both literals change; the change in the final `RETURN` was
+/// made to a copy and lost.
+#[test]
+fn rt_visit_mut_reaches_the_final_part() {
+    use decypher::ast::visit::VisitMut;
+    let mut ast = parse("WITH 1 AS a RETURN a + 1 AS b").unwrap();
+    OneToTwo.visit_query(&mut ast);
+    check!(ast.to_cypher() == "WITH 2 AS a RETURN a + 2 AS b;");
+}

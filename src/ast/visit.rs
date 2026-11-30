@@ -1977,6 +1977,10 @@ pub fn walk_single_query_mut<V: VisitMut>(v: &mut V, node: &mut SingleQuery) {
                 kind: SingleQueryKind::SinglePart(mp.final_part.clone()),
             };
             v.visit_single_query(&mut final_sp);
+            // The visitor changed the copy; keep its changes.
+            if let SingleQueryKind::SinglePart(final_part) = final_sp.kind {
+                mp.final_part = final_part;
+            }
         }
         SingleQueryKind::Block(block) => v.visit_next_statement(block),
     }
