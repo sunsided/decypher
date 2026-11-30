@@ -38,8 +38,9 @@ are marked **Breaking** below.
   (`Name(SymbolicName)` or `Parameter(Parameter)`) is the type of
   `DropIndex::name` and `DropConstraint::name`, and of `CreateIndex::name`
   and `CreateConstraint::name` inside their `Option`. `ShowKind::Database`
-  holds an `Option<CommandName>`. `FOREACH (node IN …)` accepts a keyword
-  as its variable.
+  holds an `Option<CommandName>`, which the visitors walk
+  (`walk_show_kind`). `FOREACH (node IN …)` accepts a keyword as its
+  variable.
 - Incomplete input is a syntax error, not an internal error: a `SET` item
   without a target or operator (`SET = 1`, `SET n.x`, `SET :A`), `UNWIND …
   AS`, `LOAD CSV … AS` and `FOREACH (IN …)` without a variable, `FOREACH`

@@ -981,3 +981,38 @@ fn test_juxtaposed_elements_form_one_part() {
             .is_empty()
     );
 }
+
+/// The parameter names that the default [`Visit`] walk reaches in `query`.
+///
+/// [`Visit`]: decypher::ast::visit::Visit
+fn visited_parameters(query: &str) -> Vec<String> {
+    use decypher::ast::expr::Parameter;
+    use decypher::ast::visit::Visit;
+
+    /// Collects the name of each visited parameter.
+    struct Params(Vec<String>);
+    impl<'ast> Visit<'ast> for Params {
+        fn visit_parameter(&mut self, node: &'ast Parameter) {
+            self.0.push(node.name.name.clone());
+        }
+    }
+
+    let query = parse(query).unwrap();
+    let mut params = Params(Vec::new());
+    params.visit_query(&query);
+    params.0
+}
+
+/// The visitor walks a command name given as a parameter.
+///
+/// Unit: `Visit` / `walk_drop_index`, `walk_create_constraint`,
+///       `walk_show_kind`
+/// Precondition: `DROP INDEX $i`, `CREATE CONSTRAINT $c …` and
+///               `SHOW DATABASE $db`.
+/// Expectation: `visit_parameter` sees `i`, `c` and `db`.
+#[test]
+fn visit_command_name_parameter() {
+    check!(visited_parameters("DROP INDEX $i") == ["i"]);
+    check!(visited_parameters("CREATE CONSTRAINT $c FOR (n:A) REQUIRE n.x IS UNIQUE") == ["c"]);
+    check!(visited_parameters("SHOW DATABASE $db") == ["db"]);
+}

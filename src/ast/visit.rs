@@ -462,7 +462,12 @@ pub trait Visit<'ast> {
     {
         walk_show(self, node)
     }
-    fn visit_show_kind(&mut self, _node: &'ast ShowKind) {}
+    fn visit_show_kind(&mut self, node: &'ast ShowKind)
+    where
+        Self: Sized,
+    {
+        walk_show_kind(self, node)
+    }
     fn visit_return_body(&mut self, node: &'ast ReturnBody)
     where
         Self: Sized,
@@ -2490,6 +2495,13 @@ pub fn walk_drop_constraint<'ast, V: Visit<'ast>>(v: &mut V, node: &'ast DropCon
     walk_command_name(v, &node.name);
 }
 
+/// Visits the database name of `SHOW DATABASE name`, if one is written.
+pub fn walk_show_kind<'ast, V: Visit<'ast>>(v: &mut V, node: &'ast ShowKind) {
+    if let ShowKind::Database(Some(name)) = node {
+        walk_command_name(v, name);
+    }
+}
+
 pub fn walk_show<'ast, V: Visit<'ast>>(v: &mut V, node: &'ast Show) {
     v.visit_show_kind(&node.kind);
     if let Some(ys) = &node.yield_items {
@@ -2694,6 +2706,9 @@ pub fn walk_drop_constraint_mut<V: VisitMut>(v: &mut V, node: &mut DropConstrain
 }
 
 pub fn walk_show_mut<V: VisitMut>(v: &mut V, node: &mut Show) {
+    if let ShowKind::Database(Some(name)) = &mut node.kind {
+        walk_command_name_mut(v, name);
+    }
     if let Some(ys) = &mut node.yield_items {
         v.visit_show_yield_spec_mut(ys);
     }

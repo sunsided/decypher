@@ -39,11 +39,25 @@ fn token_deletions(query: &str) -> Vec<String> {
         .collect()
 }
 
+/// The string literals of `tests/roundtrip.rs` that parse: the schema
+/// commands, `SHOW` and `CALL` forms that the suites lack. A literal with an
+/// escape is skipped, as its source text differs from its value.
+fn roundtrip_queries() -> Vec<String> {
+    include_str!("roundtrip.rs")
+        .split('"')
+        .skip(1)
+        .step_by(2)
+        .filter(|s| !s.contains('\\') && decypher::parse(*s).is_ok())
+        .map(str::to_string)
+        .collect()
+}
+
 /// Deleting any one token of a valid query gives a parse result or a syntax
 /// error, never an internal error.
 ///
 /// Unit: `parse()`
-/// Precondition: Each query of the valid suites 1 to 4, with one non-trivia
+/// Precondition: Each query of the valid suites 1 to 4 and each valid
+///               query literal of `tests/roundtrip.rs`, with one non-trivia
 ///               token deleted.
 /// Expectation: `parse()` does not panic and does not return
 ///              `ErrorKind::Internal`.
@@ -58,6 +72,7 @@ fn test_token_deletion_gives_no_internal_error() {
     let internal: Vec<String> = suites
         .iter()
         .flat_map(|s| suite_queries(s))
+        .chain(roundtrip_queries())
         .flat_map(|query| token_deletions(&query))
         .filter_map(|mutated| match decypher::parse(mutated.as_str()) {
             Err(err) if matches!(err.kind, ErrorKind::Internal { .. }) => {
