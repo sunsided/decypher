@@ -1498,9 +1498,8 @@ fn has_bare(text: &str, chars: &[char]) -> bool {
 }
 
 /// Writes `value` as string text: a backslash before `\\` and each of
-/// `special`, and an escape for each control character. Those without a
-/// short form take the eight-digit `\\U` form, as a `\\u` escape followed by
-/// a hex digit would be read as a longer one.
+/// `special`, and an escape for each control character: `\n` and the other
+/// short forms, else `\uXXXX`.
 fn write_escaped(value: &str, special: &[char], w: &mut dyn fmt::Write) -> fmt::Result {
     for c in value.chars() {
         match c {
@@ -1510,7 +1509,7 @@ fn write_escaped(value: &str, special: &[char], w: &mut dyn fmt::Write) -> fmt::
             '\t' => w.write_str("\\t")?,
             '\u{8}' => w.write_str("\\b")?,
             '\u{c}' => w.write_str("\\f")?,
-            c if c.is_control() => write!(w, "\\U{:08X}", u32::from(c))?,
+            c if c.is_control() => write!(w, "\\u{:04X}", u32::from(c))?,
             c if special.contains(&c) => {
                 w.write_char('\\')?;
                 w.write_char(c)?;

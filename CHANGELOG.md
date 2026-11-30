@@ -76,10 +76,13 @@ are marked **Breaking** below.
   user function named `filter`, escaped or in a namespace, still parses.
 - A string literal without a source form (`raw: None`) prints control
   characters escaped (`\n`, `\r`, `\t`, `\b`, `\f`, others as
-  `\UXXXXXXXX`); a line break printed as is and did not parse. A string
+  `\uXXXX`); a line break printed as is and did not parse. A string
   literal, or a text run of an interpolated string, whose `raw` no longer
   decodes to its `value` prints from `value`, so a rewrite of `value` alone
   is no longer lost.
+- A `\u` escape in a string takes exactly four hex digits and `\U` eight,
+  as the lexer reads them: `'\u0041BC'` is `ABC`. Both read up to eight
+  digits, so `\u` before a hex digit failed with `InvalidEscape`.
 - **Breaking:** a local function or procedure name may be defined only once
   per query, as in Neo4j: a second `DEFINE FUNCTION` or `DEFINE PROCEDURE`
   of the same name is a `DuplicateLocalDefinition` error, also in a nested

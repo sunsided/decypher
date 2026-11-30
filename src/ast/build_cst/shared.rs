@@ -15,10 +15,13 @@ pub fn decode_string_content(content: &str, span: Span) -> (String, Option<Cyphe
                 Some('n') | Some('N') => result.push('\n'),
                 Some('r') | Some('R') => result.push('\r'),
                 Some('t') | Some('T') => result.push('\t'),
-                Some('u') | Some('U') => {
+                Some(escape @ ('u' | 'U')) => {
+                    // `\u` takes four hex digits and `\U` eight, as the lexer
+                    // reads them: `ABC` is `ABC`.
+                    let digits = if escape == 'u' { 4 } else { 8 };
                     let mut hex = String::new();
                     let mut count = 0;
-                    while count < 8 && chars.peek().is_some() {
+                    while count < digits && chars.peek().is_some() {
                         let next = *chars.peek().unwrap();
                         if next.is_ascii_hexdigit() {
                             hex.push(chars.next().unwrap());
@@ -27,7 +30,7 @@ pub fn decode_string_content(content: &str, span: Span) -> (String, Option<Cyphe
                             break;
                         }
                     }
-                    if count == 4 || count == 8 {
+                    if count == digits {
                         if let Ok(codepoint) = u32::from_str_radix(&hex, 16) {
                             if let Some(c) = char::from_u32(codepoint) {
                                 result.push(c);

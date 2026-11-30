@@ -3093,7 +3093,7 @@ fn rt_string_literal_from_value() {
     s.raw = None;
     s.value = value.to_owned();
     let printed = ast.to_cypher();
-    check!(printed == r#"RETURN 'a\nb\rc\td\U00000001b\'"\\' AS s;"#);
+    check!(printed == r#"RETURN 'a\nb\rc\td\u0001b\'"\\' AS s;"#);
     let mut reparsed = parse(&printed).unwrap();
     check!(string_value(first_return_item(&mut reparsed)) == value);
 
@@ -3413,4 +3413,26 @@ fn rt_visit_mut_reaches_the_final_part() {
     let mut ast = parse("WITH 1 AS a RETURN a + 1 AS b").unwrap();
     OneToTwo.visit_query(&mut ast);
     check!(ast.to_cypher() == "WITH 2 AS a RETURN a + 2 AS b;");
+}
+
+/// `\u` takes exactly four hex digits and `\U` eight, as the lexer reads
+/// them.
+///
+/// Unit: string literal decoding
+/// Precondition: `'ABC'`, `'\u0001b'` and `'\U0001F600!'`.
+/// Expectation: `ABC`, a control character before `b`, and the emoji
+/// before `!`; the first two read more digits and failed before.
+#[test]
+fn rt_unicode_escape_lengths() {
+    for (query, value) in [
+        (r"RETURN 'ABC' AS s", "ABC"),
+        (r"RETURN '\u0001b' AS s", "\u{1}b"),
+        (r"RETURN '\U0001F600!' AS s", "\u{1F600}!"),
+    ] {
+        let mut ast = parse(query).unwrap_or_else(|e| panic!("{query}: {e}"));
+        check!(
+            string_value(first_return_item(&mut ast)) == value,
+            "query: {query}"
+        );
+    }
 }
