@@ -259,7 +259,7 @@ fn rt_list_literal() {
 /// Expectation: Re-parsed AST equals the original parsed AST.
 #[test]
 fn rt_map_literal() {
-    roundtrip("RETURN {key: 'value'};");
+    roundtrip("RETURN {name: 'value'};");
 }
 
 /// Round-trip `rt optional match`: parse → serialise → re-parse must yield equal ASTs.
@@ -967,7 +967,7 @@ fn rt_use_clauses() {
         "USE graph.byElementId($id) MATCH (n) RETURN n;",
         "USE a RETURN 1 AS x UNION USE b RETURN 2 AS x;",
         "CALL { USE graph.byName('g') MATCH (n) RETURN n } RETURN n;",
-        "WITH 1 AS graph RETURN graph;",
+        "WITH 1 AS `graph` RETURN `graph`;",
         "SHOW INDEXES;",
     ] {
         roundtrip(query);
@@ -1233,12 +1233,12 @@ fn rt_trim_operands() {
         "trim(FROM '  a  ')",
         "trim(FROM s)",
         "trim(FROM ('a'))",
-        "trim(FROM from)",
-        "trim(from FROM 'xa')",
-        "trim(BOTH from FROM 'xa')",
+        "trim(FROM `from`)",
+        "trim(`from` FROM 'xa')",
+        "trim(BOTH `from` FROM 'xa')",
         "trim(both{.x} FROM s)",
-        "trim(BOTH FROM from.name)",
-        "trim(from FROM `IS`)",
+        "trim(BOTH FROM `from`.name)",
+        "trim(`from` FROM `IS`)",
     ] {
         let query = format!("RETURN {call} AS t;");
         roundtrip(&query);
@@ -1319,8 +1319,14 @@ fn trim_keywords_stay_names() {
         let emitted = decypher::parse(&query)
             .unwrap_or_else(|e| panic!("query: {query}, got: {e}"))
             .to_cypher();
+        // `from` and `contains` are keywords, so as names they print with
+        // backticks.
+        let printed = argument
+            .replace("from", "`from`")
+            .replace("$`from`", "$from")
+            .replace(".contains", ".`contains`");
         check!(
-            emitted.contains(&format!("trim({argument})")),
+            emitted.contains(&format!("trim({printed})")),
             "query: {query}, emitted: {emitted}"
         );
     }
@@ -1487,24 +1493,24 @@ fn rt_keyword_literals() {
             "RETURN normalize('a', NFKD) AS a, normalize('b', nfc) AS b;",
             "RETURN normalize('a', NFKD) AS a, normalize('b', NFC) AS b;",
         ),
-        ("RETURN nan(1) AS x;", "RETURN nan(1) AS x;"),
+        ("RETURN nan(1) AS x;", "RETURN `nan`(1) AS x;"),
         (
             "WITH {x: 1} AS inf RETURN inf.x AS x;",
-            "WITH {x: 1} AS inf RETURN inf.x AS x;",
+            "WITH {x: 1} AS `inf` RETURN `inf`.x AS x;",
         ),
         (
             "WITH 'NFC' AS `NFKD` RETURN normalize('a', `NFKD`) AS a;",
             "WITH 'NFC' AS `NFKD` RETURN normalize('a', `NFKD`) AS a;",
         ),
         // A map projection needs a variable; as a key, label or type the
-        // words are names.
+        // words are names. Printed, they keep backticks everywhere.
         (
             "WITH {x: 1} AS inf RETURN inf{.x} AS m;",
-            "WITH {x: 1} AS inf RETURN inf{.x} AS m;",
+            "WITH {x: 1} AS `inf` RETURN `inf`{.x} AS m;",
         ),
         (
             "MATCH (n:inf)-[:NaN]->(m) RETURN {inf: 1, nan: n.infinity} AS m;",
-            "MATCH (n:inf)-[:NaN]->(m) RETURN {inf: 1, nan: n.infinity} AS m;",
+            "MATCH (n:`inf`)-[:`NaN`]->(m) RETURN {`inf`: 1, `nan`: n.`infinity`} AS m;",
         ),
         (
             "RETURN toUpper(normalize('s', NFKC)) AS x;",
@@ -1993,7 +1999,7 @@ fn rt_dynamic_any_all() {
         "MATCH ()-[r:$any(['R', 'S'])]->() RETURN r;",
         "MATCH (a) WHERE a:$any(['A']) RETURN a;",
         "MATCH (a:$any(['A'])|B) RETURN a;",
-        "WITH 'A' AS any MATCH (a:$(any)) RETURN a;",
+        "WITH 'A' AS `any` MATCH (a:$(`any`)) RETURN a;",
     ] {
         roundtrip(query);
         let emitted = decypher::parse(query).unwrap().to_cypher();
@@ -2074,16 +2080,16 @@ fn rt_use_graph() {
         ),
         (
             "USE graph MATCH (n) RETURN n;",
-            "USE graph MATCH (n) RETURN n;",
+            "USE `graph` MATCH (n) RETURN n;",
         ),
         // A keyword names a graph too, unless it starts the next clause.
         (
             "USE GRAPH index MATCH (n) RETURN n;",
-            "USE index MATCH (n) RETURN n;",
+            "USE `index` MATCH (n) RETURN n;",
         ),
         (
             "USE GRAPH graph MATCH (n) RETURN n;",
-            "USE graph MATCH (n) RETURN n;",
+            "USE `graph` MATCH (n) RETURN n;",
         ),
     ] {
         let emitted = decypher::parse(query).unwrap().to_cypher();
@@ -2288,7 +2294,7 @@ fn rt_open_list_slice() {
 #[test]
 fn rt_show_return_star() {
     for query in [
-        "SHOW INDEXES YIELD name, type, labelsOrTypes, properties RETURN *;",
+        "SHOW INDEXES YIELD name, `type`, labelsOrTypes, properties RETURN *;",
         "SHOW CONSTRAINTS YIELD name RETURN *;",
         "SHOW INDEXES YIELD name RETURN *, name AS n;",
         "SHOW INDEXES YIELD name RETURN DISTINCT * ORDER BY name LIMIT 2;",
@@ -2361,7 +2367,7 @@ fn rt_gql_clauses() {
         ),
         (
             "WITH 1 AS filter RETURN filter;",
-            "WITH 1 AS filter RETURN filter;",
+            "WITH 1 AS `filter` RETURN `filter`;",
         ),
         (
             "WITH 1 AS all RETURN all ORDER BY all;",
@@ -2393,7 +2399,7 @@ fn rt_gql_clauses() {
         ),
         (
             "WITH [1] AS for UNWIND for AS x RETURN x;",
-            "WITH [1] AS for UNWIND for AS x RETURN x;",
+            "WITH [1] AS `for` UNWIND `for` AS x RETURN x;",
         ),
     ] {
         let emitted = decypher::parse(query).unwrap().to_cypher();
@@ -2524,14 +2530,14 @@ fn rt_is_labeled_and_pattern_where() {
 #[test]
 fn rt_drop_and_show_names() {
     for query in [
-        "DROP INDEX node;",
-        "DROP INDEX index;",
+        "DROP INDEX `node`;",
+        "DROP INDEX `index`;",
         "DROP INDEX $name;",
-        "DROP INDEX node IF EXISTS;",
+        "DROP INDEX `node` IF EXISTS;",
         "DROP INDEX $name IF EXISTS;",
-        "DROP CONSTRAINT constraint;",
+        "DROP CONSTRAINT `constraint`;",
         "DROP CONSTRAINT $c;",
-        "DROP CONSTRAINT constraint IF EXISTS;",
+        "DROP CONSTRAINT `constraint` IF EXISTS;",
         "DROP CONSTRAINT $c IF EXISTS;",
         "CREATE INDEX $n FOR (n:A) ON (n.x);",
         "CREATE INDEX $n IF NOT EXISTS FOR (n:A) ON (n.x);",
@@ -2542,7 +2548,7 @@ fn rt_drop_and_show_names() {
         "SHOW DATABASE my_index;",
         "SHOW DATABASE $db;",
         "SHOW DATABASES;",
-        "FOREACH (node IN [1] | CREATE ());",
+        "FOREACH (`node` IN [1] | CREATE ());",
     ] {
         let emitted = decypher::parse(query).unwrap().to_cypher();
         check!(emitted == query, "query: {query}");
@@ -3198,4 +3204,100 @@ fn rt_statement_order_with_schema_commands() {
     let query = "RETURN 1 AS a; CREATE INDEX i FOR (n:A) ON (n.x); RETURN 2 AS b; DROP INDEX i;";
     check!(parse(query).unwrap().to_cypher() == query);
     roundtrip(query);
+}
+
+/// Every keyword the lexer knows, read from the `SyntaxKind` names
+/// (`KW_MATCH`, `NULL_KW`), plus the float words and the words that are
+/// keywords only in some places.
+#[cfg(feature = "serde")]
+fn reserved_words() -> Vec<String> {
+    use decypher::syntax::SyntaxKind;
+    let mut words: Vec<String> = (0..=u16::MAX)
+        .map(SyntaxKind::from)
+        .take_while(|kind| *kind != SyntaxKind::ERROR)
+        .filter_map(|kind| {
+            let name = format!("{kind:?}");
+            name.strip_prefix("KW_")
+                .or_else(|| name.strip_suffix("_KW"))
+                .map(str::to_owned)
+        })
+        .collect();
+    words.extend(
+        [
+            "INF",
+            "INFINITY",
+            "NAN",
+            "START",
+            "NORMALIZED",
+            "NFC",
+            "TYPED",
+            "DEFINE",
+            "NEXT",
+            "EXPLAIN",
+            "PROFILE",
+            "CYPHER",
+        ]
+        .map(str::to_owned),
+    );
+    let lower: Vec<String> = words.iter().map(|w| w.to_lowercase()).collect();
+    words.extend(lower);
+    words
+}
+
+/// A name that needs backticks keeps them in every position it can take.
+///
+/// Unit: `ToCypher for SymbolicName` / invocation names
+/// Precondition: Each keyword, `INF`, `INFINITY` and `NAN`, upper and lower
+/// case, written with backticks as a variable, path variable, alias, label,
+/// relationship type, property key, map key, parameter, function name,
+/// namespace, procedure name, `YIELD` field, index and constraint name,
+/// dropped index and constraint name, and graph name.
+/// Expectation: Each query prints to one that parses to the same AST and
+/// prints the same again.
+#[cfg(feature = "serde")]
+#[test]
+fn rt_reserved_words_as_names() {
+    let templates = [
+        "WITH 1 AS {w} RETURN {w} AS x",
+        "MATCH {w} = (a)-->(b) RETURN {w} AS x",
+        "MATCH ({w}) RETURN {w} AS x",
+        "MATCH ()-[{w}]->() RETURN {w} AS x",
+        "UNWIND [1] AS {w} RETURN [{w} IN [1] | {w}] AS x",
+        "RETURN 1 AS {w}",
+        "MATCH (n:{w})-[:{w}]->() WHERE n IS {w} RETURN n:{w} AS x",
+        "MATCH (n {{{w}: 1}}) SET n.{w} = 1 RETURN n{{.{w}}} AS x",
+        "RETURN {{{w}: 1}}.{w} AS x, ${w} AS y",
+        "RETURN {w}(1) AS x",
+        "RETURN {w}.f(1) AS x",
+        "RETURN f.{w}(1) AS x",
+        "CALL {w}.p() YIELD {w} RETURN {w} AS x",
+        "CALL p.{w}()",
+        "CREATE INDEX {w} FOR (n:A) ON (n.x)",
+        "CREATE CONSTRAINT {w} FOR (n:A) REQUIRE n.x IS UNIQUE",
+        "DROP INDEX {w}",
+        "DROP CONSTRAINT {w} IF EXISTS",
+        "USE {w} MATCH (n) RETURN n",
+    ];
+    let mut failures = Vec::new();
+    for word in reserved_words() {
+        for template in templates {
+            let query = template.replace("{w}", &format!("`{word}`"));
+            let query = query.replace("{{", "{").replace("}}", "}");
+            let Ok(ast) = parse(&query) else {
+                failures.push(format!("does not parse: {query}"));
+                continue;
+            };
+            let printed = ast.to_cypher();
+            match parse(&printed) {
+                Ok(reparsed) if shape(&reparsed) == shape(&ast) => {
+                    if reparsed.to_cypher() != printed {
+                        failures.push(format!("unstable: {query} -> {printed}"));
+                    }
+                }
+                Ok(_) => failures.push(format!("changes the AST: {query} -> {printed}")),
+                Err(_) => failures.push(format!("does not reparse: {query} -> {printed}")),
+            }
+        }
+    }
+    check!(failures.is_empty(), "{}", failures.join("\n"));
 }

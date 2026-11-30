@@ -41,6 +41,15 @@ are marked **Breaking** below.
 - `EXPLAIN`, `PROFILE` and `CYPHER …` before a statement are kept and
   printed. They were dropped, so a printed `EXPLAIN MATCH (n) DETACH DELETE
   n` deleted for real.
+- `to_cypher` quotes every name that spells a lexer keyword (any case),
+  `Inf`, `Infinity` or `NaN`, in every position: ``WITH 1 AS `inf` ``
+  printed `inf`, which reads back as a float, and path variables, function
+  names and namespaces, index and constraint names, `DROP INDEX` names and
+  graph names printed bare and failed to parse. Names such as `type`, `key`
+  or `node` now print with backticks also as variables, labels and property
+  keys. A function may still start with `count`, `type`, `key`, `range`,
+  `point` or `graph`, and a parameter or a later part of a function name may
+  be any keyword the parser takes as a name, as before.
 - Schema commands print in source order among the other statements; they
   printed first (`RETURN 1 AS a; CREATE INDEX …` swapped).
 - `to_cypher` puts parentheses where an AST built or rewritten in code

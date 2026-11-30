@@ -1476,17 +1476,7 @@ fn parse_atom(p: &mut Parser) {
             p.bump();
             p.builder.finish_node();
         }
-        SyntaxKind::IDENT
-        | SyntaxKind::ESCAPED_IDENT
-        | SyntaxKind::KW_COUNT
-        | SyntaxKind::KW_TYPE
-        | SyntaxKind::KW_KEY
-        // `range` and `point` are also CREATE … INDEX keywords, and `graph`
-        // a USE keyword; like the keywords above, accept them here as
-        // function names / calls (`point({x: 1})`, `graph.names()`).
-        | SyntaxKind::KW_RANGE
-        | SyntaxKind::KW_POINT
-        | SyntaxKind::KW_GRAPH => {
+        kind if is_name_token(kind) || keyword_starts_call(kind) => {
             // Detect qualified function calls: `ns1.ns2.name(args)`. We can't
             // rewrite from a VARIABLE + PROPERTY_LOOKUP chain after the fact,
             // so look ahead before committing and build a FUNCTION_INVOCATION
@@ -5259,9 +5249,25 @@ fn at_any_keyword(p: &Parser) -> bool {
         )
 }
 
+/// Whether the keyword `kind` may start a function call or the namespace of
+/// one, as an identifier can (`count(n)`, `type(r)`). `range` and `point`
+/// are also `CREATE … INDEX` keywords, and `graph` a `USE` keyword. The
+/// printer leaves these bare in that position and quotes other keywords.
+pub(crate) fn keyword_starts_call(kind: SyntaxKind) -> bool {
+    matches!(
+        kind,
+        SyntaxKind::KW_COUNT
+            | SyntaxKind::KW_TYPE
+            | SyntaxKind::KW_KEY
+            | SyntaxKind::KW_RANGE
+            | SyntaxKind::KW_POINT
+            | SyntaxKind::KW_GRAPH
+    )
+}
+
 /// Whether the non-reserved keyword `kind` may be used as a name (variable,
 /// alias, label, property key, …).
-fn keyword_can_be_name(kind: SyntaxKind) -> bool {
+pub(crate) fn keyword_can_be_name(kind: SyntaxKind) -> bool {
     matches!(
         kind,
         SyntaxKind::KW_ACCESS

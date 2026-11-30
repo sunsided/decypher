@@ -33,7 +33,9 @@ use crate::ast::pattern::*;
 use crate::ast::procedure::*;
 use crate::ast::query::*;
 use crate::ast::schema::*;
-use crate::parser::grammar::expr::Prec;
+use crate::parser::grammar::expr::{Prec, keyword_can_be_name, keyword_starts_call};
+use crate::parser::lexer::keyword_kind;
+use crate::syntax::SyntaxKind;
 
 pub trait ToCypher {
     /// Serialise this AST node to a Cypher string.
@@ -1506,7 +1508,7 @@ impl ToCypher for Parameter {
         if !self.name.name.is_empty() && self.name.name.bytes().all(|b| b.is_ascii_digit()) {
             write!(w, "{}", self.name.name)
         } else {
-            self.name.write_cypher(w)
+            write_name(&self.name.name, NamePosition::AfterSigil, w)
         }
     }
 }
@@ -1861,11 +1863,7 @@ impl ToCypher for Variable {
 
 impl ToCypher for SymbolicName {
     fn write_cypher(&self, w: &mut dyn fmt::Write) -> fmt::Result {
-        if is_safe_bare_identifier(&self.name) {
-            write!(w, "{}", self.name)
-        } else {
-            write_quoted(&self.name, w)
-        }
+        write_name(&self.name, NamePosition::Name, w)
     }
 }
 
@@ -1887,119 +1885,88 @@ impl ToCypher for PropertyKeyName {
     }
 }
 
+/// Where a name is printed, for [`needs_backticks`].
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum NamePosition {
+    /// A variable, label, property key, alias, index name, graph name, …
+    Name,
+    /// The first part of a function or procedure name; `alone` when there
+    /// is no namespace (`count(n)`, not `count.f(n)`).
+    CallStart {
+        /// No namespace parts follow.
+        alone: bool,
+    },
+    /// After a `.` of a function or procedure name, or after the `$` of a
+    /// parameter: the parser takes any keyword it allows as a name there.
+    AfterSigil,
+}
+
+/// Whether `name` must be written with backticks at `position`: it is not a
+/// plain identifier, or the lexer reads it as a keyword (in any case), or it
+/// is a word that means something else in some position: `Inf`, `Infinity`
+/// and `NaN` are floats, `START` starts a clause, and `NORMALIZED`, `NFC`,
+/// `NFD`, `NFKC`, `NFKD` and `TYPED` continue `IS`.
+///
+/// Every position takes this rule, except where the parser reads a keyword
+/// as a plain name: before `(` it calls `count(n)`, `type(r)` and the other
+/// [`keyword_starts_call`] words, and `exists(…)` alone; after the `.` of
+/// a call or the `$` of a parameter it takes any keyword it allows as a
+/// name (`db.index.fulltext.queryNodes`, `$type`).
+fn needs_backticks(name: &str, position: NamePosition) -> bool {
+    if !is_valid_identifier(name) {
+        return true;
+    }
+    let kind = keyword_kind(name);
+    let is_keyword = kind != SyntaxKind::IDENT;
+    match position {
+        NamePosition::AfterSigil => is_keyword && !keyword_can_be_name(kind),
+        NamePosition::CallStart { alone } => {
+            needs_backticks(name, NamePosition::Name)
+                && !keyword_starts_call(kind)
+                && !(alone && kind == SyntaxKind::KW_EXISTS)
+        }
+        NamePosition::Name => {
+            is_keyword
+                || matches!(
+                    name.to_ascii_uppercase().as_str(),
+                    "INF"
+                        | "INFINITY"
+                        | "NAN"
+                        | "START"
+                        | "NORMALIZED"
+                        | "NFC"
+                        | "NFD"
+                        | "NFKC"
+                        | "NFKD"
+                        | "TYPED"
+                )
+        }
+    }
+}
+
+/// Writes `name`, with backticks if [`needs_backticks`] at `position`.
+fn write_name(name: &str, position: NamePosition, w: &mut dyn fmt::Write) -> fmt::Result {
+    if needs_backticks(name, position) {
+        write!(w, "`{}`", name.replace('`', "``"))
+    } else {
+        w.write_str(name)
+    }
+}
+
 /// Write the dotted name of a function or procedure invocation.
-///
-/// Before `(` the parser accepts some reserved words as plain names, so the
-/// quoting depends on the position rather than on the general keyword list:
-///
-/// - The first part stays bare unless the parser would read it as a clause,
-///   operator, literal or special form instead: `not(x)` is a negation,
-///   `distinct(x)` the projection modifier, `filter(…)` a list predicate.
-///   `count` and `exists` are fine on their own, which keeps `count(n)`
-///   unquoted, but not as a namespace (`exists.f(…)`).
-/// - After a `.`, only the literals `null`, `true` and `false` are ambiguous.
 fn write_invocation_name(parts: &[SymbolicName], w: &mut dyn fmt::Write) -> fmt::Result {
     for (i, part) in parts.iter().enumerate() {
-        let name = part.name.as_str();
-        let upper = name.to_uppercase();
-        let ambiguous = if i == 0 {
-            let builtin = parts.len() == 1 && matches!(upper.as_str(), "COUNT" | "EXISTS");
-            (!is_safe_bare_identifier(name) && !builtin)
-                || matches!(
-                    upper.as_str(),
-                    "FILTER"
-                        | "REDUCE"
-                        | "EXTRACT"
-                        | "ANY"
-                        | "NONE"
-                        | "SINGLE"
-                        | "FOREACH"
-                        | "USE"
-                        | "FINISH"
-                        | "LOAD"
-                        | "SHOW"
-                        | "STARTS"
-                        | "ENDS"
-                        | "CONTAINS"
-                )
+        let position = if i == 0 {
+            NamePosition::CallStart {
+                alone: parts.len() == 1,
+            }
         } else {
-            matches!(upper.as_str(), "NULL" | "TRUE" | "FALSE")
+            w.write_char('.')?;
+            NamePosition::AfterSigil
         };
-
-        if i > 0 {
-            write!(w, ".")?;
-        }
-        if is_valid_identifier(name) && !ambiguous {
-            write!(w, "{name}")?;
-        } else {
-            write_quoted(name, w)?;
-        }
+        write_name(&part.name, position, w)?;
     }
     Ok(())
-}
-
-fn write_quoted(name: &str, w: &mut dyn fmt::Write) -> fmt::Result {
-    write!(w, "`{}`", name.replace('`', "``"))
-}
-
-fn is_safe_bare_identifier(name: &str) -> bool {
-    if !is_valid_identifier(name) {
-        return false;
-    }
-    let is_keyword = matches!(
-        name.to_uppercase().as_str(),
-        "MATCH"
-            | "WHERE"
-            | "RETURN"
-            | "CREATE"
-            | "DELETE"
-            | "SET"
-            | "REMOVE"
-            | "WITH"
-            | "ORDER"
-            | "BY"
-            | "ASC"
-            | "DESC"
-            | "SKIP"
-            | "LIMIT"
-            | "UNION"
-            | "ALL"
-            | "DISTINCT"
-            | "OPTIONAL"
-            | "UNWIND"
-            | "MERGE"
-            | "ON"
-            | "AS"
-            | "IN"
-            | "IS"
-            | "NULL"
-            | "NOT"
-            | "AND"
-            | "OR"
-            | "XOR"
-            | "TRUE"
-            | "FALSE"
-            | "CASE"
-            | "WHEN"
-            | "THEN"
-            | "ELSE"
-            | "END"
-            | "EXISTS"
-            | "COUNT"
-            | "YIELD"
-            | "DETACH"
-            | "START"
-            | "CALL"
-            // After `IS` these start `IS [NFC|…] NORMALIZED` and `IS TYPED`,
-            // so a label with one of these names must be quoted there.
-            | "NORMALIZED"
-            | "NFC"
-            | "NFD"
-            | "NFKC"
-            | "NFKD"
-            | "TYPED"
-    );
-    !is_keyword
 }
 
 fn is_valid_identifier(name: &str) -> bool {
