@@ -8,13 +8,21 @@ are marked **Breaking** below.
 
 ## [Unreleased]
 
+## [0.4.2] - 2026-11-30
+
+One parser fix found by arqlet while supporting `trim(… FROM …)`: the trim
+specification is recognised before any operand of the `FROM` form, and
+`trim(FROM source)` parses. Every `trim` call that parsed in 0.4.1 reads the
+same, except a specification followed by a comment, which 0.4.1 read as a
+variable. No API changes.
+
 ### Fixed
 
 - `trim(BOTH | LEADING | TRAILING … FROM source)` parses with a character such
   as `null` or `CASE … END` and with a comment after the specification.
   `trim(FROM source)`, with neither specification nor character, parses too. A
   character that starts with `(` or `[` is still read as a call or an index of
-  `BOTH`, `LEADING` or `TRAILING`, as before (#159, #160).
+  `BOTH`, `LEADING` or `TRAILING`, as before (#159, #160, #161).
 
 ## [0.4.1] - 2026-11-27
 
@@ -594,7 +602,8 @@ versioning from here on, so there are no breaking changes within 0.2.x
 See the [GitHub releases](https://github.com/sunsided/decypher/releases) for
 0.2.0-alpha.6 and earlier.
 
-[Unreleased]: https://github.com/sunsided/decypher/compare/v0.4.1...HEAD
+[Unreleased]: https://github.com/sunsided/decypher/compare/v0.4.2...HEAD
+[0.4.2]: https://github.com/sunsided/decypher/compare/v0.4.1...v0.4.2
 [0.4.1]: https://github.com/sunsided/decypher/compare/v0.4.0...v0.4.1
 [0.4.0]: https://github.com/sunsided/decypher/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/sunsided/decypher/compare/v0.2.0...v0.3.0
