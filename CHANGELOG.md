@@ -10,6 +10,11 @@ are marked **Breaking** below.
 
 ### Added
 
+- **Breaking:** the dynamic labels and types `$any(…)` and `$all(…)`
+  (Neo4j's `dynamicAnyAllExpression`), on nodes, relationships and in label
+  predicates. `LabelExpression::Dynamic` gains `quantifier`; in the HIR,
+  `$any(…)` is the new `LabelExpr::DynamicAny`, and `$all(…)` is
+  `LabelExpr::Dynamic`, like `$(…)` (#176).
 - **Breaking:** extended `WHEN` in a simple `CASE` (Neo4j's
   `extendedCaseAlternative`): `CASE x WHEN > 0 THEN …`, `WHEN 1, 2`,
   `WHEN IS [NOT] NULL`, `WHEN STARTS WITH 'a'`, `WHEN :: INTEGER`,

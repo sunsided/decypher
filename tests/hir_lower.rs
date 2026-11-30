@@ -702,6 +702,37 @@ fn analyze_unit_subquery_at_end() {
     check!(matches!(ops.last(), Some(Operation::Finish)));
 }
 
+/// `$any(…)` lowers to `LabelExpr::DynamicAny`; `$all(…)` and `$(…)` to
+/// `LabelExpr::Dynamic` (#176).
+///
+/// Unit: `analyze()`
+/// Precondition: A node pattern with each form.
+/// Expectation: The node's label expression is the matching variant.
+#[test]
+fn analyze_dynamic_any_all() {
+    use decypher::hir::LabelExpr;
+    let label = |query: &str| {
+        let hir = analyze(query).unwrap();
+        let m = find_match_operation(&hir.parts[0].operations);
+        m.pattern.nodes[0]
+            .label_expression
+            .clone()
+            .expect("a label expression")
+    };
+    check!(matches!(
+        label("MATCH (a:$any(['A'])) RETURN a"),
+        LabelExpr::DynamicAny(_)
+    ));
+    check!(matches!(
+        label("MATCH (a:$all(['A'])) RETURN a"),
+        LabelExpr::Dynamic(_)
+    ));
+    check!(matches!(
+        label("MATCH (a:$(['A'])) RETURN a"),
+        LabelExpr::Dynamic(_)
+    ));
+}
+
 /// `MATCH (n) SET n[$key] = $value RETURN n` lowers to a SetDynamicProperty item.
 ///
 /// Unit: `analyze()`

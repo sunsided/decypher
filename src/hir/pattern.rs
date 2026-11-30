@@ -51,8 +51,12 @@ pub enum LabelExpr {
     /// A static name, interned in `labels` for node labels or in
     /// `relationship_types` for relationship types.
     Name(LabelId),
-    /// `$(expr)`: a label or type computed at runtime.
+    /// `$(expr)` or `$all(expr)`: a label or type, or a list of them that
+    /// must all match, computed at runtime.
     Dynamic(ExprId),
+    /// `$any(expr)`: a list of labels or types computed at runtime, of which
+    /// at least one must match.
+    DynamicAny(ExprId),
     /// `%`: any label or type.
     Wildcard,
     /// `lhs | rhs`

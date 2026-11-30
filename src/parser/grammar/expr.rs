@@ -786,6 +786,11 @@ fn parse_label_atom(
         p.start_node(dynamic_kind);
         p.bump();
         p.skip_trivia();
+        // `$any(…)` / `$all(…)` (Neo4j's `dynamicAnyAllExpression`).
+        if p.at(SyntaxKind::KW_ANY) || p.at(SyntaxKind::KW_ALL) {
+            p.bump();
+            p.skip_trivia();
+        }
         p.expect(SyntaxKind::L_PAREN);
         p.skip_trivia();
         expr_bp(p, Prec::MIN);

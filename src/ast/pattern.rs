@@ -40,6 +40,16 @@ pub struct PatternPart {
     pub span: Span,
 }
 
+/// Whether a dynamic label expression needs all of its labels or any.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize))]
+pub enum DynamicQuantifier {
+    /// `$all(…)`: every label of the list.
+    All,
+    /// `$any(…)`: at least one label of the list.
+    Any,
+}
+
 /// A path selector: which of the matching paths of a pattern part to keep.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize))]
@@ -277,9 +287,12 @@ pub enum LabelExpression {
         /// Byte-offset span of the `%`.
         span: Span,
     },
-    /// A dynamic label expression `$(expr)`.
+    /// A dynamic label expression `$(expr)`, `$all(expr)` or `$any(expr)`.
     Dynamic {
-        /// The expression that evaluates to a label string at runtime.
+        /// `ANY` or `ALL` after the `$`, if written; `$(…)` means `$all(…)`.
+        quantifier: Option<DynamicQuantifier>,
+        /// The expression that evaluates to a label string, or a list of
+        /// them, at runtime.
         expression: Box<Expression>,
         /// Byte-offset span of the `$(…)` construct.
         span: Span,
