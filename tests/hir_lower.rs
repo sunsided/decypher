@@ -538,6 +538,32 @@ fn analyze_set_property_parameter_value() {
     assert!(has_set, "expected a Set operation");
 }
 
+/// The updating clauses before `FINISH` lower like those of a query without
+/// `RETURN`, followed by the `Finish` operation (#163).
+///
+/// Unit: `analyze()`
+/// Precondition: `SET` before `FINISH`, in a single-part and a multi-part query.
+/// Expectation: The last part has a `Set` operation and ends with `Finish`.
+#[test]
+fn analyze_updates_before_finish() {
+    use decypher::hir::ops::Operation;
+    for query in [
+        "MATCH (n) SET n.x = 1 FINISH",
+        "MATCH (n) WITH n SET n.x = 1 FINISH",
+    ] {
+        let hir = analyze(query).unwrap();
+        let ops = &hir.parts.last().unwrap().operations;
+        assert!(
+            ops.iter().any(|op| matches!(op, Operation::Set(_))),
+            "{query}: {ops:?}"
+        );
+        assert!(
+            matches!(ops.last(), Some(Operation::Finish)),
+            "{query}: {ops:?}"
+        );
+    }
+}
+
 /// `MATCH (n) SET n[$key] = $value RETURN n` lowers to a SetDynamicProperty item.
 ///
 /// Unit: `analyze()`

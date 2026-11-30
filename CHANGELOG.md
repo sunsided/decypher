@@ -8,6 +8,16 @@ are marked **Breaking** below.
 
 ## [Unreleased]
 
+### Fixed
+
+- **Breaking:** `FINISH` keeps the updating clauses before it. Before,
+  `MATCH (n) SET n.x = 1 FINISH` printed as `MATCH (n) FINISH`, and the HIR
+  had no `Set`; the same for `CREATE`, `MERGE`, `DELETE`, `REMOVE` and
+  `FOREACH`. `SinglePartBody::Finish` is now a struct variant with
+  `updating` and `finish`, and the HIR lowers the updates before its
+  `Finish` operation. A clause after `FINISH` (`MATCH (n) FINISH RETURN n`)
+  is an `InvalidClauseComposition` error; it used to be dropped (#163).
+
 ## [0.4.2] - 2026-11-30
 
 One parser fix found by arqlet while supporting `trim(… FROM …)`: the trim
