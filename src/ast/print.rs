@@ -2029,8 +2029,11 @@ impl ToCypher for ReturnBody {
         if self.distinct {
             write!(w, "DISTINCT ")?;
         }
+        if self.star {
+            write!(w, "*")?;
+        }
         for (i, item) in self.items.iter().enumerate() {
-            if i > 0 {
+            if i > 0 || self.star {
                 write!(w, ", ")?;
             }
             item.write_cypher(w)?;

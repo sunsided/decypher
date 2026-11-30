@@ -2273,3 +2273,32 @@ fn rt_open_list_slice() {
         decypher::ErrorKind::UnexpectedToken { .. }
     ));
 }
+
+/// `RETURN *` after `SHOW … YIELD` keeps its star, alone and before items
+/// (#204).
+///
+/// Unit: `ToCypher::to_cypher` / `parse`
+/// Precondition: `SHOW INDEXES … YIELD … RETURN *`, `SHOW CONSTRAINTS …`,
+///               `RETURN *, name AS n` and `RETURN DISTINCT * ORDER BY …`.
+/// Expectation: Each prints as written and round-trips; the `ReturnBody`
+///              has `star` set.
+#[test]
+fn rt_show_return_star() {
+    for query in [
+        "SHOW INDEXES YIELD name, type, labelsOrTypes, properties RETURN *;",
+        "SHOW CONSTRAINTS YIELD name RETURN *;",
+        "SHOW INDEXES YIELD name RETURN *, name AS n;",
+        "SHOW INDEXES YIELD name RETURN DISTINCT * ORDER BY name LIMIT 2;",
+    ] {
+        let parsed = decypher::parse(query).unwrap();
+        check!(parsed.to_cypher() == query, "query: {query}");
+        roundtrip(query);
+        let star = match parsed.statements.as_slice() {
+            [decypher::ast::QueryBody::Show(show)] => {
+                show.return_clause.as_ref().is_some_and(|r| r.star)
+            }
+            _ => false,
+        };
+        check!(star, "query: {query}");
+    }
+}
