@@ -2274,7 +2274,52 @@ fn build_atom(a: Atom) -> Result<ast_c::Expression> {
         Atom::Null(n) => Ok(ast_c::Expression::Literal(ast_c::Literal::Null {
             span: span_of(n.syntax()),
         })),
+        Atom::InterpolatedString(s) => build_interpolated_string(s),
     }
+}
+
+/// Builds `s'text {expr} text'`: each text run keeps its raw form and gets
+/// its escapes decoded, each `{…}` becomes the expression inside it.
+fn build_interpolated_string(s: InterpolatedString) -> Result<ast_c::Expression> {
+    let sp = span_of(s.syntax());
+    let double_quoted = s
+        .start_token()
+        .ok_or_else(|| internal("missing interpolated string start", sp))?
+        .text()
+        .ends_with('"');
+    let parts = s
+        .elements()
+        .map(|element| match element {
+            InterpolatedElement::Text(tok) => {
+                let raw = tok.text();
+                // A `{` or `}` in the text is always escaped (the lexer ends
+                // the text at a bare one), so dropping the backslash before
+                // each is exact; the shared decoder handles the rest.
+                let unbraced = raw.replace("\\{", "{").replace("\\}", "}");
+                let (value, err) = decode_string_content(&unbraced, token_span(&tok));
+                match err {
+                    Some(e) => Err(e),
+                    None => Ok(ast_c::InterpolatedPart::Text {
+                        raw: raw.to_owned(),
+                        value,
+                    }),
+                }
+            }
+            InterpolatedElement::Interpolation(i) => i
+                .expr()
+                .map(build_expression)
+                .transpose()?
+                .map(ast_c::InterpolatedPart::Expression)
+                .ok_or_else(|| internal("missing interpolated expression", span_of(i.syntax()))),
+        })
+        .collect::<Result<_>>()?;
+    Ok(ast_c::Expression::InterpolatedString(
+        ast_c::InterpolatedString {
+            parts,
+            double_quoted,
+            span: sp,
+        },
+    ))
 }
 
 #[inline(never)]

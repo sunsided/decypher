@@ -2684,3 +2684,58 @@ fn map_comprehensions(query: &str) -> Vec<(String, String)> {
     collector.visit_query(&parsed);
     collector.0
 }
+
+/// Round-trip interpolated strings (`s'Hello {name}!'`, Cypher 25).
+///
+/// Unit: `ToCypher::to_cypher` / `parse`
+/// Precondition: Interpolated strings with both quotes, nesting, a map
+///               inside an interpolation, escapes, no parts at all, inside
+///               a node pattern and a map projection; `s` as a variable.
+/// Expectation: Each prints as written (`S` as `s`) and round-trips; a lone
+///              `}` in the text and unterminated strings are errors.
+#[test]
+fn rt_interpolated_strings() {
+    for (query, printed) in [
+        (
+            "RETURN s'Hello {name}!' AS greeting",
+            "RETURN s'Hello {name}!' AS greeting;",
+        ),
+        (
+            r#"RETURN S"sum: {1 + 2}" AS t"#,
+            r#"RETURN s"sum: {1 + 2}" AS t;"#,
+        ),
+        (
+            "RETURN s'nested {s'inner {x}'} done' AS t",
+            "RETURN s'nested {s'inner {x}'} done' AS t;",
+        ),
+        (
+            "RETURN s'map {{a: 1}.a}' AS t",
+            "RETURN s'map {{a: 1}.a}' AS t;",
+        ),
+        (
+            r"RETURN s'esc \' and \{' AS t",
+            r"RETURN s'esc \' and \{' AS t;",
+        ),
+        ("RETURN s'' AS empty", "RETURN s'' AS empty;"),
+        ("WITH 1 AS s RETURN s", "WITH 1 AS s RETURN s;"),
+        ("RETURN s + 'x'", "RETURN s + 'x';"),
+        (
+            "MATCH (n {name: s'{x}'})-->(m) RETURN n",
+            "MATCH (n {name: s'{x}'})-->(m) RETURN n;",
+        ),
+        ("RETURN n{.a, b: s'{n.b}'}", "RETURN n{.a, b: s'{n.b}'};"),
+    ] {
+        let emitted = decypher::parse(query).unwrap().to_cypher();
+        check!(emitted == printed, "query: {query}");
+        roundtrip(printed);
+    }
+    for query in [
+        "RETURN s'a } b' AS t",
+        "RETURN s'abc",
+        "RETURN s'a {x",
+        "RETURN s'a {x' AS t",
+        "RETURN s'a {x y}' AS t",
+    ] {
+        check!(decypher::parse(query).is_err(), "query: {query}");
+    }
+}

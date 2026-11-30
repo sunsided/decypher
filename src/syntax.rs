@@ -357,6 +357,19 @@ pub enum SyntaxKind {
     USE_CLAUSE,
     PARTIAL_COMPARISON,
     ESCAPED_CHAR,
+    // `s'…'` / `s"…"`: an interpolated string, its tokens and an
+    // `INTERPOLATION` node per `{…}`.
+    INTERPOLATED_STRING,
+    // The expression inside one `{…}` of an interpolated string.
+    INTERPOLATION,
+    // `s'` or `s"` (either case): opens an interpolated string.
+    INTERPOLATED_START,
+    // Literal text between the `{…}` of an interpolated string, escapes kept.
+    INTERPOLATED_TEXT,
+    // The `{` that opens an expression inside an interpolated string.
+    INTERPOLATED_EXPR_START,
+    // The closing quote of an interpolated string.
+    INTERPOLATED_END,
 
     /* Error node */
     ERROR,

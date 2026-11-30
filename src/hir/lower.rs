@@ -18,8 +18,9 @@ use crate::ast::clause::{
 };
 use crate::ast::expr::{
     BinaryOperator, CaseExpression, ComparisonOperator, ExistsInner, Expression, FilterExpression,
-    FunctionInvocation, ListComprehension, Literal, MapComprehension, MapProjectionItem,
-    NumberLiteral, PatternComprehension, ReduceExpression, TrimSpec, UnaryOperator,
+    FunctionInvocation, InterpolatedPart, ListComprehension, Literal, MapComprehension,
+    MapProjectionItem, NumberLiteral, PatternComprehension, ReduceExpression, TrimSpec,
+    UnaryOperator,
 };
 use crate::ast::names::Variable;
 use crate::ast::pattern::{
@@ -41,9 +42,10 @@ use super::config::LowerConfig;
 use super::expr::{
     BinaryOp, CaseAlternative as HirCaseAlternative, CaseExpr as HirCaseExpr, CollectSubquery,
     CollectionQuantifier, ComparisonOperator as HirComparisonOperator, CountSubquery,
-    ExistsSubquery, ExprKind, HirExpr, ListComprehension as HirListComprehension,
-    Literal as HirLiteral, MapProjectionItem as HirMapProjectionItem,
-    PatternComprehension as HirPatternComprehension, UnaryOp,
+    ExistsSubquery, ExprKind, HirExpr, InterpolatedPart as HirInterpolatedPart,
+    ListComprehension as HirListComprehension, Literal as HirLiteral,
+    MapProjectionItem as HirMapProjectionItem, PatternComprehension as HirPatternComprehension,
+    UnaryOp,
 };
 use super::ops::{
     AggregateItem, AggregateOp, CallProcedureOp, CallSubqueryOp, CreateOp, DeleteOp,
@@ -1737,6 +1739,21 @@ impl<'cfg> LoweringContext<'cfg> {
                     })
                     .collect();
                 ExprKind::MapProjection { base, items }
+            }
+            Expression::InterpolatedString(s) => {
+                let parts = s
+                    .parts
+                    .iter()
+                    .map(|part| match part {
+                        InterpolatedPart::Text { value, .. } => {
+                            HirInterpolatedPart::Text(value.clone())
+                        }
+                        InterpolatedPart::Expression(e) => {
+                            HirInterpolatedPart::Expr(self.lower_expr(e))
+                        }
+                    })
+                    .collect();
+                ExprKind::InterpolatedString { parts }
             }
         };
 

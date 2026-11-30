@@ -1086,6 +1086,46 @@ fn analyze_map_comprehension() {
     );
 }
 
+/// An interpolated string lowers to its decoded text and expressions.
+///
+/// Unit: `analyze()`
+/// Precondition: `s'a\{ {x} b'` with `x` bound by `UNWIND`, and one with an
+///               unbound `y` inside the `{…}`; a map value inside the
+///               `{…}`; `count(*)` inside the `{…}`.
+/// Expectation: The first lowers to text `a{ `, the binding of `x`, and
+///              text ` b`; the second fails with an unresolved `y`; the map
+///              is rejected, as `toString()` does not take one; the
+///              `count(*)` makes an aggregation.
+#[test]
+fn analyze_interpolated_strings() {
+    use decypher::hir::expr::InterpolatedPart;
+    let hir = analyze(r"UNWIND [1] AS x RETURN s'a\{ {x} b' AS t").unwrap();
+    let ExprKind::InterpolatedString { parts } = find_first_project_expression(&hir) else {
+        panic!("expected an interpolated string");
+    };
+    check!(parts.len() == 3);
+    check!(matches!(&parts[0], InterpolatedPart::Text(t) if t == "a{ "));
+    check!(matches!(
+        &parts[1],
+        InterpolatedPart::Expr(e) if matches!(hir.arenas.expressions.get(*e).kind, ExprKind::Binding(_))
+    ));
+    check!(matches!(&parts[2], InterpolatedPart::Text(t) if t == " b"));
+
+    let err = analyze("UNWIND [1] AS x RETURN s'{y}' AS t").unwrap_err();
+    check!(err.to_string().contains("unresolved variable `y`"));
+
+    let err = analyze("RETURN s'{ {a: 1} }' AS t").unwrap_err();
+    check!(err.to_string().contains("string interpolation"));
+
+    let hir = analyze("MATCH (n) RETURN s'{count(*)}' AS c, n.x AS x").unwrap();
+    check!(
+        hir.parts[0]
+            .operations
+            .iter()
+            .any(|op| matches!(op, Operation::Aggregate(_)))
+    );
+}
+
 /// `MATCH (n) SET n[$key] = $value RETURN n` lowers to a SetDynamicProperty item.
 ///
 /// Unit: `analyze()`

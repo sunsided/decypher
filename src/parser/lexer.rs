@@ -8,6 +8,12 @@
 //!
 //! Lexer errors are signalled by emitting a token of kind
 //! [`SyntaxKind::ERROR`] rather than by returning a `Result`.
+//!
+//! Interpolated strings (`s'Hello {name}!'`) make the lexer modal, as in
+//! Neo4j's `Cypher25Lexer`: `s'` enters a text mode, `{` inside the text
+//! enters the default mode for the expression, and the matching `}` returns
+//! to the text. Outside interpolated strings the mode stack stays empty and
+//! every token lexes as before.
 
 use crate::syntax::SyntaxKind;
 use std::borrow::Cow;
@@ -38,6 +44,19 @@ pub struct Lexer<'a> {
     chars: Chars<'a>,
     /// The current byte offset within `input`.
     pos: usize,
+    /// The modes entered inside interpolated strings, innermost last; empty
+    /// (and so free to clone) outside of them.
+    modes: Vec<Mode>,
+}
+
+/// A lexer mode entered inside an interpolated string.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Mode {
+    /// The default mode, entered by a `{`: the expression of an
+    /// interpolation, or a `{…}` nested in it. The matching `}` leaves it.
+    Default,
+    /// The text of an interpolated string closed by this quote character.
+    Text(char),
 }
 
 impl<'a> Lexer<'a> {
@@ -52,6 +71,7 @@ impl<'a> Lexer<'a> {
             input,
             chars: input.chars(),
             pos: 0,
+            modes: Vec::new(),
         }
     }
 
@@ -98,6 +118,10 @@ impl<'a> Lexer<'a> {
     pub fn advance(&mut self) -> Option<Token> {
         let start = self.start_pos();
         let ch = self.peek()?;
+
+        if let Some(&Mode::Text(quote)) = self.modes.last() {
+            return Some(self.advance_text(quote, start));
+        }
 
         match ch {
             /* Whitespace & comments */
@@ -150,10 +174,18 @@ impl<'a> Lexer<'a> {
             }
             '{' => {
                 self.bump();
+                // Only inside an interpolation does a `{` need a mode, so the
+                // stack stays empty everywhere else.
+                if !self.modes.is_empty() {
+                    self.modes.push(Mode::Default);
+                }
                 Some(self.make_token(SyntaxKind::L_BRACE, start))
             }
             '}' => {
                 self.bump();
+                if self.modes.last() == Some(&Mode::Default) {
+                    self.modes.pop();
+                }
                 Some(self.make_token(SyntaxKind::R_BRACE, start))
             }
             '[' => {
@@ -373,6 +405,14 @@ impl<'a> Lexer<'a> {
                 Some(self.make_token(kind, start))
             }
 
+            /* Interpolated strings: `s` right before a quote */
+            's' | 'S' if matches!(self.peek2(), Some('\'' | '"')) => {
+                self.bump();
+                let quote = self.bump().unwrap_or('\'');
+                self.modes.push(Mode::Text(quote));
+                Some(self.make_token(SyntaxKind::INTERPOLATED_START, start))
+            }
+
             /* Keywords and identifiers */
             _ if is_id_start(ch) => {
                 let kind = self.read_ident_or_keyword(start);
@@ -382,6 +422,39 @@ impl<'a> Lexer<'a> {
             _ => {
                 self.bump();
                 Some(self.make_token(SyntaxKind::ERROR, start))
+            }
+        }
+    }
+
+    /// Lex one token in the text of an interpolated string closed by `quote`:
+    /// the closing quote, a `{` that opens an expression, a lone `}` (an
+    /// error: it must be escaped) or a run of text with its `\x` escapes.
+    fn advance_text(&mut self, quote: char, start: usize) -> Token {
+        match self.bump() {
+            Some(c) if c == quote => {
+                self.modes.pop();
+                self.make_token(SyntaxKind::INTERPOLATED_END, start)
+            }
+            Some('{') => {
+                self.modes.push(Mode::Default);
+                self.make_token(SyntaxKind::INTERPOLATED_EXPR_START, start)
+            }
+            Some('}') => self.make_token(SyntaxKind::ERROR, start),
+            first => {
+                // A backslash escapes the next character, whichever it is.
+                if first == Some('\\') {
+                    self.bump();
+                }
+                while let Some(c) = self.peek() {
+                    if c == quote || c == '{' || c == '}' {
+                        break;
+                    }
+                    self.bump();
+                    if c == '\\' {
+                        self.bump();
+                    }
+                }
+                self.make_token(SyntaxKind::INTERPOLATED_TEXT, start)
             }
         }
     }
@@ -726,6 +799,94 @@ mod tests {
                     SyntaxKind::KW_MATCH,
                     SyntaxKind::WHITESPACE,
                     SyntaxKind::KW_WHERE,
+                ]
+        );
+    }
+
+    /// Lexes an interpolated string with an escape and one interpolation.
+    ///
+    /// Unit: `Lexer::advance`
+    /// Precondition: `s'a \{ {x}!'` followed by more tokens.
+    /// Expectation: start, text (escape kept), expression start, the
+    /// expression, `}`, text and end tokens, then default-mode tokens again.
+    #[test]
+    fn test_interpolated_string() {
+        let tokens = tokenize(r"s'a \{ {x}!' + 1");
+        check!(
+            tokens
+                == vec![
+                    (SyntaxKind::INTERPOLATED_START, "s'"),
+                    (SyntaxKind::INTERPOLATED_TEXT, r"a \{ "),
+                    (SyntaxKind::INTERPOLATED_EXPR_START, "{"),
+                    (SyntaxKind::IDENT, "x"),
+                    (SyntaxKind::R_BRACE, "}"),
+                    (SyntaxKind::INTERPOLATED_TEXT, "!"),
+                    (SyntaxKind::INTERPOLATED_END, "'"),
+                    (SyntaxKind::WHITESPACE, " "),
+                    (SyntaxKind::PLUS, "+"),
+                    (SyntaxKind::WHITESPACE, " "),
+                    (SyntaxKind::INTEGER, "1"),
+                ]
+        );
+    }
+
+    /// Lexes interpolated strings and map braces nested in an interpolation.
+    ///
+    /// Unit: `Lexer::advance`
+    /// Precondition: `S"{s'{ {a: 1} }'}}"`: a map inside the interpolation
+    /// of a single-quoted interpolated string, itself inside the
+    /// interpolation of a double-quoted one, then a lone `}` in the outer
+    /// text.
+    /// Expectation: each `}` closes the innermost `{`, the quotes close their
+    /// own strings, and the lone `}` is an `ERROR` token.
+    #[test]
+    fn test_nested_interpolated_string() {
+        let tokens = tokenize(r#"S"{s'{ {a: 1} }'}}""#);
+        let kinds: Vec<_> = tokens.iter().map(|(k, _)| *k).collect();
+        check!(
+            kinds
+                == vec![
+                    SyntaxKind::INTERPOLATED_START,
+                    SyntaxKind::INTERPOLATED_EXPR_START,
+                    SyntaxKind::INTERPOLATED_START,
+                    SyntaxKind::INTERPOLATED_EXPR_START,
+                    SyntaxKind::WHITESPACE,
+                    SyntaxKind::L_BRACE,
+                    SyntaxKind::IDENT,
+                    SyntaxKind::COLON,
+                    SyntaxKind::WHITESPACE,
+                    SyntaxKind::INTEGER,
+                    SyntaxKind::R_BRACE,
+                    SyntaxKind::WHITESPACE,
+                    SyntaxKind::R_BRACE,
+                    SyntaxKind::INTERPOLATED_END,
+                    SyntaxKind::R_BRACE,
+                    SyntaxKind::ERROR,
+                    SyntaxKind::INTERPOLATED_END,
+                ]
+        );
+    }
+
+    /// `s` only starts an interpolated string right before a quote.
+    ///
+    /// Unit: `Lexer::advance`
+    /// Precondition: `s + 's' s2'x'`.
+    /// Expectation: `s` and `s2` lex as identifiers, the quotes as strings.
+    #[test]
+    fn test_s_identifier() {
+        let tokens = tokenize("s + 's' s2'x'");
+        let kinds: Vec<_> = tokens.iter().map(|(k, _)| *k).collect();
+        check!(
+            kinds
+                == vec![
+                    SyntaxKind::IDENT,
+                    SyntaxKind::WHITESPACE,
+                    SyntaxKind::PLUS,
+                    SyntaxKind::WHITESPACE,
+                    SyntaxKind::STRING,
+                    SyntaxKind::WHITESPACE,
+                    SyntaxKind::IDENT,
+                    SyntaxKind::STRING,
                 ]
         );
     }

@@ -1195,6 +1195,7 @@ impl ToCypher for Expression {
             Expression::CountSubquery(ex) => ex.write_cypher(w),
             Expression::CollectSubquery(ex) => ex.write_cypher(w),
             Expression::MapProjection(mp) => mp.write_cypher(w),
+            Expression::InterpolatedString(s) => s.write_cypher(w),
         }
     }
 }
@@ -1244,6 +1245,24 @@ impl ToCypher for StringLiteral {
                 self.value.replace('\\', "\\\\").replace('\'', "\\'")
             )
         }
+    }
+}
+
+impl ToCypher for InterpolatedString {
+    fn write_cypher(&self, w: &mut dyn fmt::Write) -> fmt::Result {
+        let quote = if self.double_quoted { '"' } else { '\'' };
+        write!(w, "s{quote}")?;
+        for part in &self.parts {
+            match part {
+                InterpolatedPart::Text { raw, .. } => w.write_str(raw)?,
+                InterpolatedPart::Expression(e) => {
+                    w.write_char('{')?;
+                    e.write_cypher(w)?;
+                    w.write_char('}')?;
+                }
+            }
+        }
+        w.write_char(quote)
     }
 }
 
