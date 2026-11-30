@@ -23,8 +23,6 @@ are marked **Breaking** below.
   next `;`: an unparsed tail (`DROP INDEX idx garbage`) is a syntax error
   (#188).
 
-### Added
-
 - **Breaking:** extended `WHEN` in a simple `CASE` (Neo4j's
   `extendedCaseAlternative`): `CASE x WHEN > 0 THEN …`, `WHEN 1, 2`,
   `WHEN IS [NOT] NULL`, `WHEN STARTS WITH 'a'`, `WHEN :: INTEGER`,

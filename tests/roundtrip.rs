@@ -1785,6 +1785,8 @@ fn rt_administration_commands() {
         "GRANT ROLE admin TO bob;",
         "ALTER DATABASE foo SET ACCESS READ ONLY;",
         "START DATABASE foo;",
+        "STOP DATABASE foo;",
+        "DRYRUN REALLOCATE DATABASES;",
         "CREATE ALIAS a FOR DATABASE foo;",
     ] {
         let parsed = decypher::parse(query).unwrap();
@@ -1800,4 +1802,6 @@ fn rt_administration_commands() {
     roundtrip("SHOW INDEXES;");
     roundtrip("DROP INDEX idx IF EXISTS;");
     check!(decypher::parse("DROP INDEX idx garbage").is_err());
+    // `START`/`STOP` start a command only before `DATABASE`.
+    check!(decypher::parse("START foo").is_err());
 }

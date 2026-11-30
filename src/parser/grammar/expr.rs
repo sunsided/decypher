@@ -3773,8 +3773,6 @@ pub(crate) fn at_admin_command(p: &Parser) -> bool {
         "GRANT",
         "DENY",
         "REVOKE",
-        "START",
-        "STOP",
         "ENABLE",
         "ALTER",
         "RENAME",
@@ -3786,6 +3784,12 @@ pub(crate) fn at_admin_command(p: &Parser) -> bool {
         return true;
     }
     let next = p.peek_next_non_trivia();
+    // `START DATABASE` / `STOP DATABASE`; other uses of these words are no
+    // command.
+    if (p.at_bare_word("START") || p.at_bare_word("STOP")) && next == Some(SyntaxKind::KW_DATABASE)
+    {
+        return true;
+    }
     let next_word = peek_texts(p, 1)
         .first()
         .map(|w| w.to_ascii_uppercase())
