@@ -1890,6 +1890,14 @@ fn rt_is_labeled_and_pattern_where() {
             "MATCH (n) WHERE (n)-->(WHERE true) RETURN n;",
         ),
         (
+            "MATCH (WHERE $p) RETURN 1 AS x;",
+            "MATCH (WHERE $p) RETURN 1 AS x;",
+        ),
+        (
+            "MATCH (WHERE {a: 1}.a = 1) RETURN 1 AS x;",
+            "MATCH (WHERE {a: 1}.a = 1) RETURN 1 AS x;",
+        ),
+        (
             "MATCH (where) RETURN where;",
             "MATCH (`where`) RETURN `where`;",
         ),
