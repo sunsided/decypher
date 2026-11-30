@@ -919,6 +919,11 @@ impl ToCypher for Expression {
                 source.write_cypher(w)?;
                 write!(w, ")")
             }
+            Expression::Normalize { source, form, .. } => {
+                write!(w, "normalize(")?;
+                source.write_cypher(w)?;
+                write!(w, ", {})", form.as_str())
+            }
             Expression::IsNormalized {
                 operand,
                 negated,

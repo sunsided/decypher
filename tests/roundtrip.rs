@@ -1362,3 +1362,42 @@ fn rt_dynamic_labels_and_keys_in_set_and_remove() {
         check!(emitted == query, "emitted: {emitted}");
     }
 }
+
+/// Round-trip `rt keyword literals`: `Inf`, `Infinity` and `NaN` are float
+/// literals, and the normal form of `normalize` is a keyword (#165).
+///
+/// Unit: `ToCypher::to_cypher` / `parse`
+/// Precondition: The keywords in any case, next to a call, a property lookup
+///               and an escaped name of the same spelling.
+/// Expectation: Literals and forms print in their canonical spelling; calls,
+///              property lookups and escaped names keep their reading.
+#[test]
+fn rt_keyword_literals() {
+    for (query, printed) in [
+        (
+            "RETURN Inf AS a, infinity AS b, -INF AS c;",
+            "RETURN Infinity AS a, Infinity AS b, -Infinity AS c;",
+        ),
+        (
+            "RETURN normalize('a', NFKD) AS a, normalize('b', nfc) AS b;",
+            "RETURN normalize('a', NFKD) AS a, normalize('b', NFC) AS b;",
+        ),
+        ("RETURN nan(1) AS x;", "RETURN nan(1) AS x;"),
+        (
+            "WITH {x: 1} AS inf RETURN inf.x AS x;",
+            "WITH {x: 1} AS inf RETURN inf.x AS x;",
+        ),
+        (
+            "WITH 'NFC' AS `NFKD` RETURN normalize('a', `NFKD`) AS a;",
+            "WITH 'NFC' AS `NFKD` RETURN normalize('a', `NFKD`) AS a;",
+        ),
+    ] {
+        roundtrip(printed);
+        let emitted = decypher::parse(query).unwrap().to_cypher();
+        check!(emitted == printed, "query: {query}");
+    }
+    // NaN is not equal to itself, so it is checked by its printed form.
+    let emitted = decypher::parse("RETURN NaN AS n").unwrap().to_cypher();
+    check!(emitted == "RETURN NaN AS n;");
+    check!(decypher::parse(&emitted).unwrap().to_cypher() == emitted);
+}

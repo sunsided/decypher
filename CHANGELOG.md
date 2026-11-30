@@ -8,6 +8,21 @@ are marked **Breaking** below.
 
 ## [Unreleased]
 
+### Fixed
+
+- **Breaking:** `Inf`, `Infinity` and `NaN` (in any case) are float
+  literals, as in Neo4j's grammar, where they come before a variable. Before,
+  `RETURN Inf` read a variable and failed with `unresolved variable`, and the
+  printer's `Infinity` and `NaN` did not parse back as numbers. A variable
+  of that name now needs backticks; `nan(…)` and `inf.x` read as before
+  (#165).
+- **Breaking:** the normal form of `normalize(source, NFKD)` is a keyword:
+  the new `Expression::Normalize { source, form, span }` prints it without
+  backticks and lowers to `normalize(source, 'NFKD')` in the HIR. Before, it
+  was read as a variable and printed as `` `NFKD` ``. The one-argument
+  `normalize(source)` stays a function call, and `` `NFKD` `` a variable
+  (#165).
+
 ## [0.4.2] - 2026-11-30
 
 One parser fix found by arqlet while supporting `trim(… FROM …)`: the trim

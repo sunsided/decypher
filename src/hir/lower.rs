@@ -1257,6 +1257,24 @@ impl<'cfg> LoweringContext<'cfg> {
                     distinct: false,
                 }
             }
+            Expression::Normalize {
+                source, form, span, ..
+            } => {
+                // `normalize(s, NFKD)` evaluates as `normalize(s, 'NFKD')`.
+                let function =
+                    self.arenas
+                        .functions
+                        .intern_with_display("normalize", "normalize", Id);
+                let form = self.arenas.expressions.alloc(HirExpr {
+                    kind: ExprKind::Literal(HirLiteral::String(form.as_str().to_owned())),
+                    span: *span,
+                });
+                ExprKind::FunctionCall {
+                    function,
+                    args: vec![self.lower_expr(source), form],
+                    distinct: false,
+                }
+            }
             Expression::CountStar { .. } => ExprKind::CountStar,
             Expression::Case(case) => {
                 let scrutinee = case.scrutinee.as_ref().map(|s| self.lower_expr(s));
