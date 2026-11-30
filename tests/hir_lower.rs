@@ -766,6 +766,36 @@ fn analyze_optional_call() {
     ));
 }
 
+/// The `WHERE` of a quantified group holds per repetition, in the group's
+/// inner pattern; the `WHERE` of a plain parenthesized path joins the
+/// match's predicates (#171).
+///
+/// Unit: `analyze()`
+/// Precondition: A `WHERE` inside `((a)-[:R]->(b) …)+`, and inside
+///               `((a)-->(b) …)` without a quantifier.
+/// Expectation: One predicate in the group's inner pattern and none on the
+///              match; then one on the match.
+#[test]
+fn analyze_parenthesized_path_where() {
+    let matched = |query: &str| {
+        let hir = analyze(query).unwrap();
+        hir.parts[0]
+            .operations
+            .iter()
+            .find_map(|op| match op {
+                Operation::Match(m) => Some(m.clone()),
+                _ => None,
+            })
+            .expect("a MATCH")
+    };
+    let m = matched("MATCH (x) ((a)-[:R]->(b) WHERE a.v < b.v)+ (y) RETURN x");
+    check!(m.predicates.is_empty());
+    check!(m.pattern.quantified[0].inner.predicates.len() == 1);
+    let m = matched("MATCH ((a)-->(b) WHERE a.x > 1) RETURN a");
+    check!(m.predicates.len() == 1);
+    check!(m.pattern.predicates.is_empty());
+}
+
 /// `MATCH (n) SET n[$key] = $value RETURN n` lowers to a SetDynamicProperty item.
 ///
 /// Unit: `analyze()`

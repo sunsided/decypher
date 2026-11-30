@@ -494,8 +494,9 @@ impl<'cfg> LoweringContext<'cfg> {
     }
 
     fn lower_match(&mut self, m: &Match) {
-        let pattern = self.lower_pattern(&m.pattern);
-        let mut predicates = Vec::new();
+        let mut pattern = self.lower_pattern(&m.pattern);
+        // The `WHERE`s of parenthesized groups apply to the whole match.
+        let mut predicates = std::mem::take(&mut pattern.predicates);
         if let Some(where_expr) = &m.where_clause {
             predicates.push(self.lower_expr(where_expr));
         }
@@ -1788,7 +1789,16 @@ impl<'cfg> LoweringContext<'cfg> {
     ) -> (NodeIndex, NodeIndex) {
         match element {
             PatternElement::Path { start, chains } => self.lower_path_into(start, chains, builder),
-            PatternElement::Parenthesized(inner) => self.lower_element_into(inner, builder),
+            PatternElement::Parenthesized {
+                element,
+                where_clause,
+            } => {
+                let ends = self.lower_element_into(element, builder);
+                // Lowered with the inline predicates, once every variable of
+                // the pattern is bound.
+                builder.group_predicates.extend(where_clause.as_deref());
+                ends
+            }
             PatternElement::Quantified { .. } => {
                 self.lower_sequence_into(std::slice::from_ref(element), builder)
             }
@@ -1979,7 +1989,12 @@ impl<'cfg> LoweringContext<'cfg> {
         let PatternBuilder {
             mut pattern,
             pending,
+            group_predicates,
         } = builder;
+        for predicate in group_predicates {
+            let lowered = self.lower_expr(predicate);
+            pattern.predicates.push(lowered);
+        }
         for predicate in pending {
             let lowered = Some(self.lower_expr(predicate.expression));
             match predicate.target {
@@ -2645,6 +2660,9 @@ struct PatternBuilder<'ast> {
     pattern: GraphPattern,
     /// The inline `WHERE` predicates still to lower, in source order.
     pending: Vec<PendingPredicate<'ast>>,
+    /// The `WHERE` predicates of parenthesized groups, still to lower into
+    /// [`GraphPattern::predicates`].
+    group_predicates: Vec<&'ast Expression>,
 }
 
 /// The sizes of the lists of a [`PatternBuilder`] at one point, so that a
@@ -2759,7 +2777,13 @@ fn as_quantified(element: &PatternElement) -> Option<(&PatternElement, &Quantifi
             quantifier,
             ..
         } => Some((element, quantifier)),
-        PatternElement::Parenthesized(inner) => as_quantified(inner),
+        // A `WHERE` around a quantified group tests the group's lists, so
+        // that group is lowered as an element of its own.
+        PatternElement::Parenthesized {
+            element,
+            where_clause: None,
+        } => as_quantified(element),
+        PatternElement::Parenthesized { .. } => None,
         PatternElement::Path { .. } | PatternElement::Sequence(_) => None,
     }
 }

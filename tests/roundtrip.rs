@@ -1760,3 +1760,37 @@ fn rt_optional_call() {
         check!(emitted == query, "query: {query}");
     }
 }
+
+/// Round-trip `rt parenthesized path where`: a parenthesized path takes a
+/// `WHERE`, with and without a quantifier (#171).
+///
+/// Unit: `ToCypher::to_cypher` / `parse`
+/// Precondition: Neo4j's `parenthesizedPath` with `WHERE`, quantified and
+///               not, and a `WHERE` around a quantified group.
+/// Expectation: Each prints as written (quantifiers in `{m,n}` form) and
+///              round-trips.
+#[test]
+fn rt_parenthesized_path_where() {
+    for (query, printed) in [
+        (
+            "MATCH (x) ((a)-[:R]->(b) WHERE a.v < b.v)+ (y) RETURN x;",
+            "MATCH (x) ((a)-[:R]->(b) WHERE a.v < b.v){1,} (y) RETURN x;",
+        ),
+        (
+            "MATCH p = ((a)-[r]->(b) WHERE r.w > 0){1,3} RETURN p;",
+            "MATCH p = ((a)-[r]->(b) WHERE r.w > 0){1,3} RETURN p;",
+        ),
+        (
+            "MATCH ((a)-->(b) WHERE a.x > 1) RETURN a;",
+            "MATCH ((a)-->(b) WHERE a.x > 1) RETURN a;",
+        ),
+        (
+            "MATCH (((a)-->(b))+ WHERE size(a) > 1) RETURN 1 AS z;",
+            "MATCH (((a)-->(b)){1,} WHERE size(a) > 1) RETURN 1 AS z;",
+        ),
+    ] {
+        let emitted = decypher::parse(query).unwrap().to_cypher();
+        check!(emitted == printed, "query: {query}");
+        roundtrip(printed);
+    }
+}

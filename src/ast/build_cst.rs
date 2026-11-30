@@ -1075,7 +1075,22 @@ fn build_pattern_element(pe: PatternElement) -> Result<ast_c::PatternElement> {
         });
     }
     if let Some(inner) = pe.syntax().children().find_map(PatternElement::cast) {
-        return build_pattern_element(inner);
+        let element = build_pattern_element(inner)?;
+        // `(element WHERE predicate)`; plain parentheses are dropped.
+        let where_clause = pe
+            .syntax()
+            .children()
+            .find(|n| n.kind() == SyntaxKind::WHERE_CLAUSE)
+            .and_then(|w| expressions::comma_separated_exprs(&w).pop())
+            .map(build_expression)
+            .transpose()?;
+        return Ok(match where_clause {
+            Some(predicate) => ast_c::PatternElement::Parenthesized {
+                element: Box::new(element),
+                where_clause: Some(Box::new(predicate)),
+            },
+            None => element,
+        });
     }
     let node = pe
         .syntax()
