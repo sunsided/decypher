@@ -479,10 +479,33 @@ impl<'ast> Visit<'ast> for NameResolver<'_> {
                 });
             }
         }
-        if let Some(it) = &node.in_transactions
-            && let Some(of_rows) = &it.of_rows
-        {
-            self.visit_expression(of_rows);
+        if let Some(it) = &node.in_transactions {
+            let exprs = it
+                .concurrency
+                .iter()
+                .flatten()
+                .chain(&it.of_rows)
+                .chain(it.retry.iter().flatten());
+            for e in exprs {
+                self.visit_expression(e);
+            }
+            if let Some(DisjointBy::Expressions(exprs)) = &it.disjoint_by {
+                for e in exprs {
+                    self.visit_expression(e);
+                }
+            }
+            // `REPORT STATUS AS s` binds `s` beside the returned columns.
+            if let Some(status) = &it.report_status
+                && let Err(first_span) =
+                    self.scopes
+                        .bind(&status.name.name, SymbolKind::ReturnAlias, status.name.span)
+            {
+                self.emit(SemaError::RedeclaredVariable {
+                    name: status.name.name.clone(),
+                    first_span,
+                    redecl_span: status.name.span,
+                });
+            }
         }
     }
 
@@ -736,7 +759,7 @@ fn bind_node_pattern(
                 bind_node(scopes, &chain.node, false, kind, creating, errors);
             }
         }
-        PatternElement::Parenthesized(inner) => {
+        PatternElement::Parenthesized { element: inner, .. } => {
             bind_node_pattern(scopes, inner, kind, creating, errors);
         }
         PatternElement::Quantified { element, .. } => {
@@ -775,7 +798,7 @@ pub(crate) fn element_variables(element: &PatternElement) -> Vec<&crate::ast::na
                 .flatten()
                 .collect()
         }
-        PatternElement::Parenthesized(inner)
+        PatternElement::Parenthesized { element: inner, .. }
         | PatternElement::Quantified { element: inner, .. } => element_variables(inner),
         PatternElement::Sequence(elements) => elements.iter().flat_map(element_variables).collect(),
     }

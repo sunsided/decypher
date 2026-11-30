@@ -29,6 +29,11 @@ pub struct GraphPattern {
     /// The patterns of pattern expressions and pattern comprehensions have
     /// no parts and leave this empty.
     pub paths: Vec<PathPattern>,
+    /// The `WHERE` predicates of parenthesized groups (`((a)-->(b) WHERE
+    /// a.x < b.x)`). In the inner pattern of a [`QuantifiedPattern`] they
+    /// hold for each repetition. A `MATCH` moves them to
+    /// [`MatchOp::predicates`](super::ops::MatchOp::predicates).
+    pub predicates: Vec<ExprId>,
 }
 
 impl GraphPattern {
@@ -39,6 +44,7 @@ impl GraphPattern {
             relationships: Vec::new(),
             quantified: Vec::new(),
             paths: Vec::new(),
+            predicates: Vec::new(),
         }
     }
 }

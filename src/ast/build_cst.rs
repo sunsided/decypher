@@ -166,6 +166,49 @@ fn clause_keyword(c: &Clause) -> &'static str {
 /// Builds the body of a single-part query (or the final part of a
 /// multi-part query) from its updating clauses and optional `RETURN`.
 /// Returns `None` when there is neither.
+/// Whether a query part may end with its reading clauses: its last one is a
+/// unit subquery, a `CALL { … }` that returns nothing (Neo4j's "a query
+/// cannot conclude with CALL" check allows exactly that).
+fn ends_in_unit_subquery(reading: &[ast_c::ReadingClause]) -> bool {
+    matches!(
+        reading.last(),
+        Some(ast_c::ReadingClause::CallSubquery(call)) if !returns_rows(&call.query)
+    )
+}
+
+/// Whether a subquery ends in a `RETURN` (`RETURN *` and unaliased items
+/// included): it then returns rows, and is no unit subquery.
+fn returns_rows(query: &ast_c::RegularQuery) -> bool {
+    let body = match &query.single_query.kind {
+        ast_c::SingleQueryKind::SinglePart(sp) => &sp.body,
+        ast_c::SingleQueryKind::MultiPart(mp) => &mp.final_part.body,
+    };
+    matches!(
+        body,
+        ast_c::SinglePartBody::Return(_)
+            | ast_c::SinglePartBody::Updating {
+                return_clause: Some(_),
+                ..
+            }
+    )
+}
+
+/// The body of a query part, or `None` if it needs a `RETURN`: a part that
+/// ends in a unit subquery has an empty `Updating` body.
+fn single_part_body_after(
+    reading: &[ast_c::ReadingClause],
+    updating: Vec<ast_c::UpdatingClause>,
+    ret: Option<ast_c::Return>,
+) -> Option<ast_c::SinglePartBody> {
+    if updating.is_empty() && ret.is_none() && ends_in_unit_subquery(reading) {
+        return Some(ast_c::SinglePartBody::Updating {
+            updating,
+            return_clause: None,
+        });
+    }
+    single_part_body(updating, ret)
+}
+
 fn single_part_body(
     updating: Vec<ast_c::UpdatingClause>,
     ret: Option<ast_c::Return>,
@@ -398,7 +441,7 @@ fn build_single_query_parts(clauses: Vec<Clause>) -> Result<ast_c::SingleQuery> 
             }
         }
 
-        let body = single_part_body(updating, ret).ok_or(missing)?;
+        let body = single_part_body_after(&reading, updating, ret).ok_or(missing)?;
 
         Ok(ast_c::SingleQuery {
             use_clause: None,
@@ -475,11 +518,11 @@ fn build_single_query_parts(clauses: Vec<Clause>) -> Result<ast_c::SingleQuery> 
 
         // A final part made only of updating clauses (e.g. `WITH … FOREACH …`)
         // has no RETURN to close it.
-        if final_part.is_none() && !updating.is_empty() {
+        if final_part.is_none() && (!updating.is_empty() || ends_in_unit_subquery(&reading)) {
             final_part = Some(ast_c::SinglePartQuery {
-                reading_clauses: std::mem::take(&mut reading),
-                body: single_part_body(std::mem::take(&mut updating), None)
+                body: single_part_body_after(&reading, std::mem::take(&mut updating), None)
                     .ok_or_else(|| missing.clone())?,
+                reading_clauses: std::mem::take(&mut reading),
             });
         }
         let final_part = final_part.ok_or(missing)?;
@@ -506,12 +549,136 @@ fn build_match(c: MatchClause) -> Result<ast_c::Match> {
         .and_then(|w| w.expr())
         .map(build_expression)
         .transpose()?;
+    let hints = c
+        .syntax()
+        .children()
+        .filter(|n| n.kind() == SyntaxKind::HINT)
+        .map(|h| build_hint(&h))
+        .collect::<Result<Vec<_>>>()?;
     Ok(ast_c::Match {
         optional,
         pattern,
+        hints,
         where_clause,
         span: sp,
     })
+}
+
+/// A `USING …` planner hint, from its `HINT` node.
+fn build_hint(h: &rowan::SyntaxNode<crate::syntax::CypherLang>) -> Result<ast_c::Hint> {
+    let sp = span_of(h);
+    let words: Vec<String> = h
+        .children_with_tokens()
+        .filter_map(|t| t.into_token())
+        .filter(|t| !matches!(t.kind(), SyntaxKind::WHITESPACE | SyntaxKind::COMMENT))
+        .map(|t| t.text().to_ascii_uppercase())
+        .collect();
+    let names: Vec<ast_c::SymbolicName> = h
+        .children()
+        .filter_map(cst_c::SymbolicName::cast)
+        .map(|s| ast_c::SymbolicName {
+            name: symbolic_name_text(&s),
+            span: span_of(s.syntax()),
+        })
+        .collect();
+    let variables: Vec<ast_c::Variable> = h
+        .children()
+        .filter_map(expressions::Variable::cast)
+        .map(build_top_variable)
+        .collect();
+    let first_variable = || {
+        variables
+            .first()
+            .cloned()
+            .ok_or_else(|| internal("missing hint variable", sp))
+    };
+    let first_name = || {
+        names
+            .first()
+            .cloned()
+            .ok_or_else(|| internal("missing hint label", sp))
+    };
+    match words.get(1).map(String::as_str) {
+        Some("JOIN") => Ok(ast_c::Hint::Join { variables }),
+        Some("SCAN") => Ok(ast_c::Hint::Scan {
+            variable: first_variable()?,
+            label: first_name()?,
+        }),
+        Some("EXPAND") => {
+            // Each step starts at `ALL`, `INTO`, `FROM` or `VIA` after a comma
+            // (or `EXPAND`); a variable belongs to the keyword before it.
+            let mut steps = Vec::new();
+            let mut step = ast_c::ExpandHintStep {
+                mode: None,
+                from: None,
+                to: None,
+                via: None,
+            };
+            let mut role = "";
+            for child in h.children_with_tokens().skip(1) {
+                if let Some(node) = child.as_node() {
+                    let Some(v) = expressions::Variable::cast(node.clone()) else {
+                        continue;
+                    };
+                    let v = build_top_variable(v);
+                    match role {
+                        "FROM" => step.from = Some(v),
+                        "TO" => step.to = Some(v),
+                        _ => step.via = Some(v),
+                    }
+                    continue;
+                }
+                let Some(token) = child.as_token() else {
+                    continue;
+                };
+                match token.text().to_ascii_uppercase().as_str() {
+                    "ALL" | "INTO" => step.mode = Some(token.text().to_ascii_uppercase()),
+                    "," => {
+                        steps.push(step.clone());
+                        step = ast_c::ExpandHintStep {
+                            mode: None,
+                            from: None,
+                            to: None,
+                            via: None,
+                        };
+                    }
+                    word @ ("FROM" | "TO" | "VIA") => role = word_role(word),
+                    _ => {}
+                }
+            }
+            steps.push(step);
+            Ok(ast_c::Hint::Expand { steps })
+        }
+        _ => {
+            let kind = h
+                .children()
+                .find(|n| n.kind() == SyntaxKind::INDEX_KIND)
+                .map(
+                    |k| match k.text().to_string().trim().to_ascii_uppercase().as_str() {
+                        "TEXT" => ast_c::IndexKind::Text,
+                        "POINT" => ast_c::IndexKind::Point,
+                        "BTREE" => ast_c::IndexKind::Btree,
+                        _ => ast_c::IndexKind::Range,
+                    },
+                );
+            Ok(ast_c::Hint::Index {
+                kind,
+                seek: words.iter().any(|w| w == "SEEK"),
+                variable: first_variable()?,
+                label: first_name()?,
+                properties: names.iter().skip(1).cloned().collect(),
+            })
+        }
+    }
+}
+
+/// The role a keyword of a `USING EXPAND` step gives the variable after it.
+fn word_role(word: &str) -> &'static str {
+    match word {
+        "FROM" => "FROM",
+        "TO" => "TO",
+        _ => "VIA",
+    }
 }
 
 fn build_unwind(c: UnwindClause) -> Result<ast_c::Unwind> {
@@ -1038,7 +1205,22 @@ fn build_pattern_element(pe: PatternElement) -> Result<ast_c::PatternElement> {
         });
     }
     if let Some(inner) = pe.syntax().children().find_map(PatternElement::cast) {
-        return build_pattern_element(inner);
+        let element = build_pattern_element(inner)?;
+        // `(element WHERE predicate)`; plain parentheses are dropped.
+        let where_clause = pe
+            .syntax()
+            .children()
+            .find(|n| n.kind() == SyntaxKind::WHERE_CLAUSE)
+            .and_then(|w| expressions::comma_separated_exprs(&w).pop())
+            .map(build_expression)
+            .transpose()?;
+        return Ok(match where_clause {
+            Some(predicate) => ast_c::PatternElement::Parenthesized {
+                element: Box::new(element),
+                where_clause: Some(Box::new(predicate)),
+            },
+            None => element,
+        });
     }
     let node = pe
         .syntax()
@@ -2781,6 +2963,10 @@ fn build_standalone_call(c: StandaloneCall) -> Result<ast_c::StandaloneCall> {
         })
         .transpose()?;
     Ok(ast_c::StandaloneCall {
+        optional: c
+            .syntax()
+            .children_with_tokens()
+            .any(|t| t.kind() == SyntaxKind::KW_OPTIONAL),
         call,
         yield_items,
         span: sp,
@@ -2833,6 +3019,10 @@ fn build_in_query_call_from_standalone(c: StandaloneCall) -> Result<ast_c::InQue
         })
         .transpose()?;
     Ok(ast_c::InQueryCall {
+        optional: c
+            .syntax()
+            .children_with_tokens()
+            .any(|t| t.kind() == SyntaxKind::KW_OPTIONAL),
         call,
         yield_items,
         span: sp,
@@ -2912,6 +3102,10 @@ fn build_in_query_call(c: InQueryCall) -> Result<ast_c::InQueryCall> {
         })
         .transpose()?;
     Ok(ast_c::InQueryCall {
+        optional: c
+            .syntax()
+            .children_with_tokens()
+            .any(|t| t.kind() == SyntaxKind::KW_OPTIONAL),
         call: ast_c::ProcedureInvocation {
             name: ast_c::FunctionInvocation {
                 name: Vec::new(),
@@ -2976,6 +3170,10 @@ fn build_call_subquery(c: CallSubqueryClause) -> Result<ast_c::CallSubquery> {
             }
         });
     Ok(ast_c::CallSubquery {
+        optional: c
+            .syntax()
+            .children_with_tokens()
+            .any(|t| t.kind() == SyntaxKind::KW_OPTIONAL),
         scope,
         query,
         in_transactions: in_tx,
@@ -2984,27 +3182,99 @@ fn build_call_subquery(c: CallSubqueryClause) -> Result<ast_c::CallSubquery> {
 }
 
 fn build_in_transactions(it: InTransactions) -> Result<ast_c::InTransactions> {
+    /// Which parameter the expressions seen so far belong to.
+    #[derive(Clone, Copy, PartialEq)]
+    enum Role {
+        Concurrency,
+        Rows,
+        Retry,
+        Disjoint,
+        Report,
+        Other,
+    }
     let sp = span_of(it.syntax());
-    let of_rows = it.rows_expr().and_then(|n| {
-        let text = n.token().map(|t| t.text().to_string());
-        text.and_then(|t| parse_integer(&t)).map(|v| {
-            ast_c::Expression::Literal(ast_c::Literal::Number {
-                value: ast_c::NumberLiteral::Integer(v),
-                span: span_of(n.syntax()),
-            })
-        })
-    });
-    let on_error = it.on_error_action().and_then(|tok| match tok.kind() {
-        SyntaxKind::KW_CONTINUE => Some(ast_c::OnErrorBehavior::Continue),
-        SyntaxKind::KW_BREAK => Some(ast_c::OnErrorBehavior::Break),
-        SyntaxKind::KW_FAIL => Some(ast_c::OnErrorBehavior::Fail),
-        _ => None,
-    });
-    Ok(ast_c::InTransactions {
-        of_rows,
-        on_error,
+    let mut out = ast_c::InTransactions {
+        concurrency: None,
+        of_rows: None,
+        on_error: None,
+        retry: None,
+        report_status: None,
+        disjoint_by: None,
         span: sp,
-    })
+    };
+    let mut role = Role::Concurrency;
+    let mut current: Option<Expression> = None;
+    let mut disjoint = Vec::new();
+    // An expression is a run of sibling nodes (`n`, `.x`); its last node
+    // holds it. It belongs to the role that the keywords before it set.
+    let flush = |role: Role,
+                 current: &mut Option<Expression>,
+                 out: &mut ast_c::InTransactions,
+                 disjoint: &mut Vec<ast_c::Expression>|
+     -> Result<()> {
+        if let Some(e) = current.take() {
+            let e = build_expression(e)?;
+            match role {
+                Role::Concurrency => out.concurrency = Some(Some(e)),
+                Role::Rows => out.of_rows = Some(e),
+                Role::Retry => out.retry = Some(Some(e)),
+                Role::Disjoint => disjoint.push(e),
+                Role::Report | Role::Other => {}
+            }
+        }
+        Ok(())
+    };
+    for child in it.syntax().children_with_tokens() {
+        if let Some(node) = child.as_node() {
+            if role == Role::Report {
+                out.report_status =
+                    expressions::Variable::cast(node.clone()).map(build_top_variable);
+                role = Role::Other;
+            } else if let Some(e) = Expression::cast(node.clone()) {
+                current = Some(e);
+            }
+            continue;
+        }
+        let Some(token) = child.as_token() else {
+            continue;
+        };
+        if matches!(token.kind(), SyntaxKind::WHITESPACE | SyntaxKind::COMMENT) {
+            continue;
+        }
+        flush(role, &mut current, &mut out, &mut disjoint)?;
+        let word = token.text().to_ascii_uppercase();
+        match (token.kind(), word.as_str()) {
+            (_, "CONCURRENT") => {
+                out.concurrency.get_or_insert(None);
+                role = Role::Other;
+            }
+            (SyntaxKind::KW_OF, _) => role = Role::Rows,
+            (_, "RETRY") => {
+                out.retry = Some(None);
+                role = Role::Retry;
+            }
+            (SyntaxKind::KW_CONTINUE, _) => out.on_error = Some(ast_c::OnErrorBehavior::Continue),
+            (SyntaxKind::KW_BREAK, _) => out.on_error = Some(ast_c::OnErrorBehavior::Break),
+            (SyntaxKind::KW_FAIL, _) => out.on_error = Some(ast_c::OnErrorBehavior::Fail),
+            (_, "AUTO") => out.disjoint_by = Some(ast_c::DisjointBy::Auto),
+            (SyntaxKind::KW_NONE, _) => out.disjoint_by = Some(ast_c::DisjointBy::None),
+            (SyntaxKind::L_PAREN, _) if role == Role::Disjoint => {}
+            (SyntaxKind::COMMA, _) if role == Role::Disjoint => {}
+            (_, "DISJOINT") | (SyntaxKind::KW_BY, _) => role = Role::Disjoint,
+            (SyntaxKind::R_PAREN, _) if role == Role::Disjoint => {
+                out.disjoint_by = Some(ast_c::DisjointBy::Expressions(std::mem::take(
+                    &mut disjoint,
+                )));
+                role = Role::Other;
+            }
+            (SyntaxKind::KW_IN, _) => role = Role::Concurrency,
+            (SyntaxKind::KW_FOR, _) if role == Role::Retry => {}
+            (SyntaxKind::KW_AS, _) => role = Role::Report,
+            _ => role = Role::Other,
+        }
+    }
+    flush(role, &mut current, &mut out, &mut disjoint)?;
+    Ok(out)
 }
 
 // ── Schema commands ──────────────────────────────────────────────────
