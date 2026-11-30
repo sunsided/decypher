@@ -145,7 +145,7 @@ fn test_pattern_has_node() {
 
 /// A `UNION` query is represented in the parsed `Query` statement list.
 ///
-/// Unit: `parse()` / AST `RegularQuery::unions`
+/// Unit: `parse()` / AST `UnionQuery::unions`
 /// Precondition: Two MATCH/RETURN branches joined by `UNION`.
 /// Expectation: `query.statements.len() >= 1`.
 #[test]
@@ -153,8 +153,8 @@ fn test_union_has_two_queries() {
     let query =
         parse("MATCH (n:Person) RETURN n.name UNION MATCH (m:Movie) RETURN m.title;").unwrap();
     check!(query.statements.len() >= 1);
-    // The UNION creates a RegularQuery with unions
-    // Our current structure stores it in RegularQuery.unions
+    // The UNION is a `QueryBody::Composite` whose one `RegularQuery::Union`
+    // holds the second branch in `UnionQuery::unions`.
 }
 
 /// A parsed query's top-level span is a non-empty range.

@@ -2,7 +2,8 @@
 //!
 //! A parsed Cypher source is represented as a [`Query`] containing one or
 //! more [`QueryBody`] statements. Each statement can be a data query
-//! ([`SingleQuery`], [`RegularQuery`]), a standalone procedure call
+//! ([`SingleQuery`], or a [`NextStatement`] composing queries with `UNION`,
+//! `NEXT` and `WHEN`), a standalone procedure call
 //! ([`StandaloneCall`]), a schema command ([`SchemaCommand`]), a `SHOW`
 //! command, or a `USE` clause.
 
@@ -29,10 +30,11 @@ pub struct Query {
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize))]
 pub enum QueryBody {
-    /// A plain single query (single- or multi-part, no `UNION`).
+    /// A plain single query (single- or multi-part, or a braced `{ … }`
+    /// block), with no `UNION`, `NEXT` or `WHEN` around it.
     SingleQuery(SingleQuery),
-    /// A query with one or more `UNION` / `UNION ALL` clauses.
-    Regular(RegularQuery),
+    /// Queries composed with `UNION`, `NEXT` or `WHEN`.
+    Composite(NextStatement),
     /// A top-level `CALL procedure(…)` invocation.
     Standalone(StandaloneCall),
     /// A DDL command (`CREATE INDEX`, `CREATE CONSTRAINT`, …).
@@ -61,6 +63,26 @@ pub enum SingleQueryKind {
     SinglePart(SinglePartQuery),
     /// A query with one or more intermediate `WITH` clauses.
     MultiPart(MultiPartQuery),
+    /// A braced query, `{ … }` (Cypher 25); the [`SingleQuery::use_clause`]
+    /// is the `USE` of `USE g { … }`.
+    Block(Box<NextStatement>),
+}
+
+impl SingleQuery {
+    /// The final `RETURN` of this query, or `None` if it ends without one
+    /// (`FINISH`, updating clauses, a unit subquery).
+    pub fn final_return(&self) -> Option<&Return> {
+        let body = match &self.kind {
+            SingleQueryKind::SinglePart(sp) => &sp.body,
+            SingleQueryKind::MultiPart(mp) => &mp.final_part.body,
+            SingleQueryKind::Block(block) => return block.final_return(),
+        };
+        match body {
+            SinglePartBody::Return(ret) => Some(ret),
+            SinglePartBody::Updating { return_clause, .. } => return_clause.as_ref(),
+            SinglePartBody::Finish { .. } => None,
+        }
+    }
 }
 
 /// A query part that reads, optionally updates, and then returns or finishes.
@@ -151,7 +173,7 @@ pub struct CallSubquery {
     /// for `CALL { … }`, which sees every variable in scope.
     pub scope: Option<SubqueryScope>,
     /// The inner query body.
-    pub query: RegularQuery,
+    pub query: NextStatement,
     /// Optional `IN TRANSACTIONS` modifier.
     pub in_transactions: Option<InTransactions>,
     /// Byte-offset span of the whole `CALL { … }` construct.
@@ -235,17 +257,25 @@ pub enum UpdatingClause {
     Foreach(Foreach),
 }
 
-/// A query with one initial query and zero or more `UNION` branches.
+/// `q1 NEXT q2 NEXT …` (Neo4j's `nextStatement`, Cypher 25): queries run
+/// one after another, each seeing the columns the previous one returned as
+/// its incoming variables.
+///
+/// Also the body of a braced query and of `CALL`, `EXISTS`, `COUNT` and
+/// `COLLECT` subqueries. Without `NEXT` it holds exactly one query.
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize))]
-pub struct RegularQuery {
-    /// The initial single query.
-    pub single_query: SingleQuery,
-    /// Subsequent `UNION` / `UNION ALL` branches.
-    pub unions: Vec<Union>,
+pub struct NextStatement {
+    /// The queries joined by `NEXT`, in order; never empty.
+    pub parts: Vec<RegularQuery>,
 }
 
-impl RegularQuery {
+impl NextStatement {
+    /// The final `RETURN` of the last query, which decides the columns.
+    pub fn final_return(&self) -> Option<&Return> {
+        self.parts.last().and_then(RegularQuery::final_return)
+    }
+
     /// The columns this query returns, as `(name, span)`: the `AS` alias or the
     /// variable name of each final `RETURN` item, without duplicates.
     ///
@@ -254,17 +284,19 @@ impl RegularQuery {
     /// requires them to be aliased in a subquery; a unit subquery (no
     /// `RETURN`) returns none, and `RETURN *` is not expanded.
     pub(crate) fn returned_columns(&self) -> Vec<(String, Span)> {
-        let body = match &self.single_query.kind {
-            SingleQueryKind::SinglePart(sp) => &sp.body,
-            SingleQueryKind::MultiPart(mp) => &mp.final_part.body,
-        };
-        let ret = match body {
-            SinglePartBody::Return(ret) => Some(ret),
-            SinglePartBody::Updating { return_clause, .. } => return_clause.as_ref(),
-            SinglePartBody::Finish { .. } => None,
-        };
+        self.parts
+            .last()
+            .map(RegularQuery::returned_columns)
+            .unwrap_or_default()
+    }
+}
+
+impl RegularQuery {
+    /// The columns this query returns; see [`NextStatement::returned_columns`].
+    pub(crate) fn returned_columns(&self) -> Vec<(String, Span)> {
         let mut columns: Vec<(String, Span)> = Vec::new();
-        for item in ret.map(|r| r.items.as_slice()).unwrap_or_default() {
+        let items = self.final_return().map(|r| r.items.as_slice());
+        for item in items.unwrap_or_default() {
             let column = match (&item.alias, &item.expression) {
                 (Some(alias), _) => (alias.name.name.clone(), alias.name.span),
                 (None, Expression::Variable(v)) => (v.name.name.clone(), v.name.span),
@@ -279,7 +311,79 @@ impl RegularQuery {
     }
 }
 
-/// A single `UNION` or `UNION ALL` branch in a [`RegularQuery`].
+/// One query of a [`NextStatement`] (Neo4j's `regularQuery`): queries joined
+/// by `UNION`, or a conditional `WHEN` query.
+#[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize))]
+pub enum RegularQuery {
+    /// A single query with zero or more `UNION` branches.
+    Union(UnionQuery),
+    /// `WHEN cond THEN q … [ELSE q]` (Cypher 25).
+    When(When),
+}
+
+impl RegularQuery {
+    /// The final `RETURN` of the first branch; the other branches must
+    /// return the same columns.
+    pub fn final_return(&self) -> Option<&Return> {
+        match self {
+            RegularQuery::Union(u) => u.single_query.final_return(),
+            RegularQuery::When(w) => w.branches.first()?.query.final_return(),
+        }
+    }
+
+    /// Every `UNION` or `WHEN` branch, in source order.
+    pub fn branches(&self) -> Vec<&SingleQuery> {
+        match self {
+            RegularQuery::Union(u) => std::iter::once(&u.single_query)
+                .chain(u.unions.iter().map(|u| &u.single_query))
+                .collect(),
+            RegularQuery::When(w) => w
+                .branches
+                .iter()
+                .map(|b| &b.query)
+                .chain(&w.else_branch)
+                .collect(),
+        }
+    }
+}
+
+/// A query with one initial query and zero or more `UNION` branches.
+#[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize))]
+pub struct UnionQuery {
+    /// The initial single query.
+    pub single_query: SingleQuery,
+    /// Subsequent `UNION` / `UNION ALL` branches.
+    pub unions: Vec<Union>,
+}
+
+/// `WHEN cond THEN q [WHEN …] [ELSE q]` (Cypher 25): runs the query of the
+/// first branch whose condition holds, else the `ELSE` query, if any.
+#[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize))]
+pub struct When {
+    /// The `WHEN … THEN …` branches, in order; never empty.
+    pub branches: Vec<WhenBranch>,
+    /// The query after `ELSE`.
+    pub else_branch: Option<SingleQuery>,
+    /// Byte-offset span of the whole `WHEN … [ELSE …]` construct.
+    pub span: Span,
+}
+
+/// One `WHEN cond THEN q` branch of a [`When`].
+#[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize))]
+pub struct WhenBranch {
+    /// The condition after `WHEN`.
+    pub condition: Expression,
+    /// The query after `THEN`.
+    pub query: SingleQuery,
+    /// Byte-offset span of the branch.
+    pub span: Span,
+}
+
+/// A single `UNION` or `UNION ALL` branch in a [`UnionQuery`].
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize))]
 pub struct Union {

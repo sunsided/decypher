@@ -29,8 +29,8 @@ use crate::ast::query::*;
 use crate::ast::visit::{
     Visit, walk_collect_subquery_expression, walk_count_subquery_expression, walk_create,
     walk_delete, walk_exists_expression, walk_expression, walk_function_invocation_expr,
-    walk_merge, walk_pattern_element, walk_pattern_part, walk_regular_query, walk_remove,
-    walk_return, walk_set,
+    walk_merge, walk_pattern_element, walk_pattern_part, walk_remove, walk_return, walk_set,
+    walk_union_query, walk_when,
 };
 use std::borrow::Cow;
 
@@ -337,7 +337,7 @@ impl StructureChecker<'_> {
 }
 
 impl<'ast> Visit<'ast> for StructureChecker<'_> {
-    fn visit_regular_query(&mut self, node: &'ast RegularQuery) {
+    fn visit_union_query(&mut self, node: &'ast UnionQuery) {
         if node.unions.iter().any(|u| u.all) && node.unions.iter().any(|u| !u.all) {
             self.errors.push(StructuralError::InvalidClauseComposition {
                 reason: "UNION and UNION ALL cannot be combined",
@@ -352,7 +352,22 @@ impl<'ast> Visit<'ast> for StructureChecker<'_> {
                 }
             }
         }
-        walk_regular_query(self, node);
+        walk_union_query(self, node);
+    }
+
+    fn visit_when(&mut self, node: &'ast When) {
+        // Like UNION, every branch must return the same columns.
+        let mut branches = node.branches.iter().map(|b| (&b.query, b.span));
+        let else_span = node.span;
+        if let Some(first) = branches.next().and_then(|(q, _)| union_columns(q)) {
+            for (query, span) in branches.chain(node.else_branch.iter().map(|q| (q, else_span))) {
+                if union_columns(query).is_some_and(|columns| columns != first) {
+                    self.errors
+                        .push(StructuralError::UnionColumnMismatch { span });
+                }
+            }
+        }
+        walk_when(self, node);
     }
 
     fn visit_match(&mut self, node: &'ast Match) {
@@ -579,7 +594,7 @@ impl<'ast> Visit<'ast> for StructureChecker<'_> {
                     self.visit_predicate(predicate);
                 }
             }
-            ExistsInner::RegularQuery(query) => self.visit_regular_query(query),
+            ExistsInner::Query(query) => self.visit_next_statement(query),
         }
     }
 
@@ -644,18 +659,7 @@ impl<'ast> Visit<'ast> for StructureChecker<'_> {
 /// The sorted column names of a `UNION` branch, or `None` when they are not
 /// known statically (`RETURN *`) or it returns nothing.
 fn union_columns(query: &SingleQuery) -> Option<Vec<String>> {
-    let body = match &query.kind {
-        SingleQueryKind::SinglePart(sp) => &sp.body,
-        SingleQueryKind::MultiPart(mp) => &mp.final_part.body,
-    };
-    let ret = match body {
-        SinglePartBody::Return(ret) => ret,
-        SinglePartBody::Updating {
-            return_clause: Some(ret),
-            ..
-        } => ret,
-        _ => return None,
-    };
+    let ret = query.final_return()?;
     if ret.star {
         return None;
     }

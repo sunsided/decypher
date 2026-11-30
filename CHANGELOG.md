@@ -73,6 +73,20 @@ are marked **Breaking** below.
   HIR's `GraphPattern` gains `predicates`, which hold per repetition in the
   inner pattern of a quantified group, and which a `MATCH` moves into its
   own `predicates` otherwise (#171).
+- **Breaking:** Cypher 25's query composition: `q1 NEXT q2` (`q2` sees the
+  columns `q1` returns), `WHEN cond THEN q … [ELSE q]`, and braced queries
+  `{ … }` and `USE g { … }`, also in `UNION`s and in `CALL`, `EXISTS`,
+  `COUNT` and `COLLECT` bodies. `USE g { … }` used to fail with "unexpected
+  token `(`, expected `}`". In the AST, `QueryBody::Regular` is now
+  `QueryBody::Composite(NextStatement)`, a list of `RegularQuery`s joined by
+  `NEXT`; `RegularQuery` is an enum of `Union(UnionQuery)` (the former
+  struct) and `When(When)`; `SingleQueryKind` gains `Block`; subquery bodies
+  (`CallSubquery::query`, `CollectSubqueryExpression::query`, and
+  `ExistsInner::Query`, formerly `ExistsInner::RegularQuery`) are
+  `NextStatement`s. The HIR lowers `NEXT` as if the `RETURN` before it were
+  a `WITH`; it reports `WHEN` as unsupported, after checking that its
+  branches return the same columns. Braced queries nest at most 15 levels,
+  like `CALL { … }` (#183).
 
 ### Fixed
 

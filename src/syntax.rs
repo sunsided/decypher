@@ -348,6 +348,17 @@ pub enum SyntaxKind {
     USE_CLAUSE,
     PARTIAL_COMPARISON,
     ESCAPED_CHAR,
+    // `NEXT` and the query after it (Cypher 25 query composition).
+    NEXT,
+    // A braced query, `{ … }`; the `USE` of `USE g { … }` is its sibling.
+    QUERY_BLOCK,
+    // `WHEN … THEN … [ELSE …]` at the start of a query, holding its
+    // `WHEN_BRANCH`es and `ELSE_BRANCH`.
+    WHEN_QUERY,
+    // `WHEN condition THEN query` of a `WHEN_QUERY`.
+    WHEN_BRANCH,
+    // `ELSE query` of a `WHEN_QUERY`.
+    ELSE_BRANCH,
 
     /* Error node */
     ERROR,

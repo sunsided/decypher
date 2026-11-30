@@ -32,6 +32,10 @@ fn nested(n: usize) -> Vec<(&'static str, String)> {
             ),
         ),
         (
+            "braced queries",
+            format!("{}RETURN 1 AS x{}", "{ ".repeat(n), " }".repeat(n)),
+        ),
+        (
             "EXISTS",
             format!(
                 "MATCH (n) WHERE {}true{} RETURN n",
@@ -129,7 +133,7 @@ fn deepest_accepted_input_fits_the_default_stack() {
         // Pinned so the limits documented in the README and changelog cannot
         // drift from the code.
         let documented = match what {
-            "CALL subqueries" => 15,
+            "CALL subqueries" | "braced queries" => 15,
             "EXISTS" => 14,
             "label expressions" | "label negation" => 30,
             "FOREACH" => 126,

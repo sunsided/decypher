@@ -132,7 +132,7 @@ impl ToCypher for QueryBody {
     fn write_cypher(&self, w: &mut dyn fmt::Write) -> fmt::Result {
         match self {
             QueryBody::SingleQuery(sq) => sq.write_cypher(w),
-            QueryBody::Regular(rq) => rq.write_cypher(w),
+            QueryBody::Composite(ns) => ns.write_cypher(w),
             QueryBody::Standalone(sc) => sc.write_cypher(w),
             QueryBody::SchemaCommand(sc) => sc.write_cypher(w),
             QueryBody::Show(s) => s.write_cypher(w),
@@ -156,6 +156,11 @@ impl ToCypher for SingleQueryKind {
         match self {
             SingleQueryKind::SinglePart(sp) => sp.write_cypher(w),
             SingleQueryKind::MultiPart(mp) => mp.write_cypher(w),
+            SingleQueryKind::Block(block) => {
+                write!(w, "{{ ")?;
+                block.write_cypher(w)?;
+                write!(w, " }}")
+            }
         }
     }
 }
@@ -293,7 +298,47 @@ impl ToCypher for UpdatingClause {
     }
 }
 
+impl ToCypher for NextStatement {
+    fn write_cypher(&self, w: &mut dyn fmt::Write) -> fmt::Result {
+        for (i, part) in self.parts.iter().enumerate() {
+            if i > 0 {
+                write!(w, " NEXT ")?;
+            }
+            part.write_cypher(w)?;
+        }
+        Ok(())
+    }
+}
+
 impl ToCypher for RegularQuery {
+    fn write_cypher(&self, w: &mut dyn fmt::Write) -> fmt::Result {
+        match self {
+            RegularQuery::Union(u) => u.write_cypher(w),
+            RegularQuery::When(when) => when.write_cypher(w),
+        }
+    }
+}
+
+impl ToCypher for When {
+    fn write_cypher(&self, w: &mut dyn fmt::Write) -> fmt::Result {
+        for (i, branch) in self.branches.iter().enumerate() {
+            if i > 0 {
+                write!(w, " ")?;
+            }
+            write!(w, "WHEN ")?;
+            branch.condition.write_cypher(w)?;
+            write!(w, " THEN ")?;
+            branch.query.write_cypher(w)?;
+        }
+        if let Some(else_branch) = &self.else_branch {
+            write!(w, " ELSE ")?;
+            else_branch.write_cypher(w)?;
+        }
+        Ok(())
+    }
+}
+
+impl ToCypher for UnionQuery {
     fn write_cypher(&self, w: &mut dyn fmt::Write) -> fmt::Result {
         self.single_query.write_cypher(w)?;
         for u in &self.unions {
@@ -1423,7 +1468,7 @@ impl ToCypher for ExistsInner {
                 }
                 write!(w, " }}")
             }
-            ExistsInner::RegularQuery(rq) => {
+            ExistsInner::Query(rq) => {
                 write!(w, "{{ ")?;
                 rq.write_cypher(w)?;
                 write!(w, " }}")

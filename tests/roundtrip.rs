@@ -1976,3 +1976,75 @@ fn rt_match_and_path_modes() {
         roundtrip(printed);
     }
 }
+
+/// Round-trip `rt query composition`: `NEXT`, `WHEN … THEN … ELSE` and braced
+/// queries (#183).
+///
+/// Unit: `ToCypher::to_cypher` / `parse`
+/// Precondition: Cypher 25 query composition at the top level, nested in
+///               braced queries and subqueries, and variables named `next`
+///               and `when`.
+/// Expectation: Each prints in its canonical form and round-trips.
+#[test]
+fn rt_query_composition() {
+    for (query, printed) in [
+        (
+            "MATCH (n) RETURN n.x AS x NEXT RETURN x + 1 AS y",
+            "MATCH (n) RETURN n.x AS x NEXT RETURN x + 1 AS y;",
+        ),
+        (
+            "WHEN $p > 0 THEN RETURN 1 AS x WHEN $p < 0 THEN RETURN -1 AS x ELSE RETURN 0 AS x",
+            "WHEN $p > 0 THEN RETURN 1 AS x WHEN $p < 0 THEN RETURN -1 AS x ELSE RETURN 0 AS x;",
+        ),
+        ("{ MATCH (n) RETURN n }", "{ MATCH (n) RETURN n };"),
+        (
+            "USE g { MATCH (n) RETURN n }",
+            "USE g { MATCH (n) RETURN n };",
+        ),
+        (
+            "{ MATCH (n) RETURN n } UNION { MATCH (m) RETURN m AS n }",
+            "{ MATCH (n) RETURN n } UNION { MATCH (m) RETURN m AS n };",
+        ),
+        (
+            "CALL { WITH 1 AS a RETURN a NEXT RETURN a + 1 AS b } RETURN b",
+            "CALL { WITH 1 AS a RETURN a NEXT RETURN a + 1 AS b } RETURN b;",
+        ),
+        (
+            "{{RETURN 1 AS x} NEXT RETURN x} UNION ALL USE h {RETURN 2 AS x} NEXT RETURN x",
+            "{ { RETURN 1 AS x } NEXT RETURN x } UNION ALL USE h { RETURN 2 AS x } NEXT RETURN x;",
+        ),
+        (
+            "RETURN 1 AS x NEXT WHEN x > 0 THEN { RETURN x NEXT RETURN x AS y } ELSE RETURN 0 AS y",
+            "RETURN 1 AS x NEXT WHEN x > 0 THEN { RETURN x NEXT RETURN x AS y } ELSE RETURN 0 AS y;",
+        ),
+        (
+            "MATCH (n) WHERE EXISTS { WITH n AS m RETURN m NEXT MATCH (m)-->() RETURN m } \
+             RETURN COLLECT { WHEN n.x > 0 THEN RETURN 1 AS y ELSE RETURN 2 AS y } AS c, \
+             COUNT { { MATCH (n)-->(o) RETURN o } } AS k",
+            "MATCH (n) WHERE EXISTS { WITH n AS m RETURN m NEXT MATCH (m)-->() RETURN m } \
+             RETURN COLLECT { WHEN n.x > 0 THEN RETURN 1 AS y ELSE RETURN 2 AS y } AS c, \
+             COUNT { { MATCH (n)-->(o) RETURN o } } AS k;",
+        ),
+        (
+            "WHEN true THEN RETURN CASE WHEN $a THEN 1 ELSE 2 END AS x ELSE RETURN 0 AS x",
+            "WHEN true THEN RETURN CASE WHEN $a THEN 1 ELSE 2 END AS x ELSE RETURN 0 AS x;",
+        ),
+        ("WITH 1 AS next RETURN next", "WITH 1 AS next RETURN next;"),
+        (
+            "WITH 1 AS next RETURN next AS when NEXT RETURN when + next AS next",
+            "WITH 1 AS next RETURN next AS `when` NEXT RETURN `when` + next AS next;",
+        ),
+    ] {
+        let emitted = decypher::parse(query).unwrap().to_cypher();
+        check!(emitted == printed, "query: {query}");
+        roundtrip(printed);
+    }
+    // A `WHEN` after a query needs a `;`; a query must follow `NEXT`.
+    for query in [
+        "RETURN 1 AS x WHEN true THEN RETURN 2 AS x",
+        "RETURN 1 AS x NEXT",
+        "CALL { RETURN 1 AS x NEXT } RETURN x",
+    ] {
+        check!(decypher::parse(query).is_err(), "query: {query}");
+    }
+}

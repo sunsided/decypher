@@ -850,6 +850,71 @@ fn analyze_match_and_path_modes() {
     check!(m.pattern.paths[0].mode.is_none());
 }
 
+/// Query composition lowers like the queries it joins (#183).
+///
+/// Unit: `analyze()`
+/// Precondition: `NEXT` using the previous columns, and using a variable
+///               they lack; braced queries, alone and in a `UNION`; `NEXT` in
+///               a `CALL` body; `WHEN` queries.
+/// Expectation: The first `RETURN` feeds the next part like a `WITH`; the
+///              missing variable is unresolved; a block lowers like its
+///              query; `WHEN` is reported as unsupported, after checking that
+///              its branches return the same columns.
+#[test]
+fn analyze_query_composition() {
+    use decypher::ErrorKind;
+    let returns = |part: &decypher::hir::QueryPart| {
+        part.operations
+            .iter()
+            .filter(|op| matches!(op, Operation::Return(_)))
+            .count()
+    };
+    let hir = analyze("MATCH (n) RETURN n.x AS x NEXT RETURN x + 1 AS y").unwrap();
+    check!(hir.parts.len() == 2);
+    check!(returns(&hir.parts[0]) == 0);
+    check!(returns(&hir.parts[1]) == 1);
+    let input = hir.arenas.scopes.get(hir.parts[1].input_scope);
+    check!(input.parent == Some(hir.parts[0].output_scope));
+
+    for query in [
+        "CALL { WITH 1 AS a RETURN a NEXT RETURN a + 1 AS b } RETURN b",
+        "{ MATCH (n) RETURN n } UNION { MATCH (m) RETURN m AS n } NEXT RETURN n",
+        "USE g { MATCH (n) RETURN n }",
+    ] {
+        analyze(query).unwrap_or_else(|e| panic!("query: {query}, got: {e}"));
+        decypher::sema::analyze(&decypher::parse(query).unwrap())
+            .unwrap_or_else(|e| panic!("query: {query}, sema got: {:?}", e.errors));
+    }
+    let ops = |query: &str| analyze(query).unwrap().parts[0].operations.len();
+    check!(ops("{ MATCH (n) RETURN n }") == ops("MATCH (n) RETURN n"));
+
+    let unresolved = |name: &str| ErrorKind::UnresolvedVariable { name: name.into() };
+    for (query, expected) in [
+        ("MATCH (n) RETURN n.x AS x NEXT RETURN n", unresolved("n")),
+        ("CREATE (n) FINISH NEXT RETURN n", unresolved("n")),
+        (
+            "{ RETURN 1 AS x } UNION { RETURN 2 AS y }",
+            ErrorKind::UnionColumnMismatch,
+        ),
+        (
+            "WHEN true THEN RETURN 1 AS x ELSE RETURN 2 AS y",
+            ErrorKind::UnionColumnMismatch,
+        ),
+    ] {
+        let error = analyze(query).unwrap_err();
+        check!(error.kind == expected, "query: {query}");
+        check!(decypher::sema::analyze(&decypher::parse(query).unwrap()).is_err());
+    }
+
+    // `WHEN` has no HIR form; the columns its branches return still resolve.
+    let query = "WHEN $p > 0 THEN RETURN 1 AS x ELSE RETURN 0 AS x NEXT RETURN x";
+    let error = analyze(query).unwrap_err();
+    check!(
+        matches!(&error.kind, ErrorKind::Unsupported { production } if production.contains("WHEN"))
+    );
+    check!(decypher::sema::analyze(&decypher::parse(query).unwrap()).is_ok());
+}
+
 /// `MATCH (n) SET n[$key] = $value RETURN n` lowers to a SetDynamicProperty item.
 ///
 /// Unit: `analyze()`

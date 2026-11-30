@@ -930,38 +930,55 @@ fn parse_subquery_body(p: &mut Parser) {
 }
 
 fn parse_subquery_body_unguarded(p: &mut Parser) {
-    if !parse_subquery_part(p) {
+    if !parse_next_statement(p, parse_query_part) {
         p.error_here_with_help(
             &[Expected::Category(Cow::Borrowed("subquery clause"))],
             "subquery bodies usually start with clauses like `MATCH`, `WITH`, `CALL`, or `RETURN`",
         );
     }
-    parse_unions(p, |p| {
-        parse_subquery_part(p);
-    });
 }
 
-/// Parses the clauses of one `UNION` branch of a subquery expression,
-/// returning whether there were any.
-fn parse_subquery_part(p: &mut Parser) -> bool {
-    let mut saw_clause = false;
-    let mut reported = false;
-    while !p.at(SyntaxKind::R_BRACE) && !p.at(SyntaxKind::KW_UNION) && p.current_len() > 0 {
-        if is_clause_start_for_subquery(p) {
-            parse_clause(p);
-            saw_clause = true;
-            reported = false;
-        } else {
-            skip_stray_token(p, &mut reported);
-        }
+/// Parses the clauses of one single query, returning whether there were
+/// any: [`parse_query_part`] in braces, `Parser::parse_query_body` at the
+/// top level.
+pub(crate) type ParseClauses = fn(&mut Parser) -> bool;
+
+/// Whether the current token ends a single query: `UNION`, `NEXT`, or the
+/// `WHEN` or `ELSE` of a `WHEN` query. Only checked where a clause could
+/// start, so a `CASE … WHEN … ELSE` or a variable named `next` is never seen.
+pub(crate) fn at_query_end(p: &Parser) -> bool {
+    p.at(SyntaxKind::KW_UNION)
+        || p.at(SyntaxKind::KW_WHEN)
+        || p.at(SyntaxKind::KW_ELSE)
+        || p.at_bare_word("NEXT")
+}
+
+/// Parses `q1 NEXT q2 …` (Neo4j's `nextStatement`) into the current node:
+/// the first query's parts directly, each later one in a `NEXT` node.
+/// Returns whether the first query had any clause.
+pub(crate) fn parse_next_statement(p: &mut Parser, clauses: ParseClauses) -> bool {
+    let saw_clause = parse_regular_query(p, clauses);
+    p.skip_trivia();
+    while p.at_bare_word("NEXT") {
+        p.start_node(SyntaxKind::NEXT);
+        p.bump();
+        p.skip_trivia();
+        expect_query(p, |p| parse_regular_query(p, clauses));
+        p.builder.finish_node();
         p.skip_trivia();
     }
     saw_clause
 }
 
-/// Parses `UNION [ALL | DISTINCT] <branch>` repeatedly, each as a sibling
-/// `UNION` node holding its branch's clauses.
-fn parse_unions(p: &mut Parser, parse_branch: fn(&mut Parser)) {
+/// Parses a `WHEN` query, or a single query and its `UNION`s, returning
+/// whether there was any clause.
+fn parse_regular_query(p: &mut Parser, clauses: ParseClauses) -> bool {
+    p.skip_trivia();
+    if p.at(SyntaxKind::KW_WHEN) {
+        parse_when_query(p, clauses);
+        return true;
+    }
+    let saw_clause = parse_single_query(p, clauses);
     p.skip_trivia();
     while p.at(SyntaxKind::KW_UNION) {
         p.start_node(SyntaxKind::UNION);
@@ -972,10 +989,79 @@ fn parse_unions(p: &mut Parser, parse_branch: fn(&mut Parser)) {
             p.eat(SyntaxKind::KW_DISTINCT);
         }
         p.skip_trivia();
-        parse_branch(p);
+        expect_query(p, |p| parse_single_query(p, clauses));
         p.builder.finish_node();
         p.skip_trivia();
     }
+    saw_clause
+}
+
+/// `WHEN cond THEN q … [ELSE q]` as a `WHEN_QUERY` node.
+fn parse_when_query(p: &mut Parser, clauses: ParseClauses) {
+    p.start_node(SyntaxKind::WHEN_QUERY);
+    while p.at(SyntaxKind::KW_WHEN) {
+        p.start_node(SyntaxKind::WHEN_BRANCH);
+        p.bump();
+        p.skip_trivia();
+        expr_bp(p, Prec::MIN);
+        p.skip_trivia();
+        p.expect(SyntaxKind::KW_THEN);
+        p.skip_trivia();
+        expect_query(p, |p| parse_single_query(p, clauses));
+        p.builder.finish_node();
+        p.skip_trivia();
+    }
+    if p.at(SyntaxKind::KW_ELSE) {
+        p.start_node(SyntaxKind::ELSE_BRANCH);
+        p.bump();
+        p.skip_trivia();
+        expect_query(p, |p| parse_single_query(p, clauses));
+        p.builder.finish_node();
+    }
+    p.builder.finish_node();
+}
+
+/// Runs `parse` on the query that must follow `UNION`, `NEXT`, `THEN` or
+/// `ELSE`, reporting it missing if `parse` consumed nothing. (Stray tokens
+/// are reported where they are skipped.)
+fn expect_query(p: &mut Parser, parse: impl FnOnce(&mut Parser) -> bool) {
+    let start = p.byte_pos;
+    if !parse(p) && p.byte_pos == start {
+        p.error_here(&[Expected::Category(Cow::Borrowed("clause"))]);
+    }
+}
+
+/// Parses a single query: its clauses, or a braced `{ … }` query after an
+/// optional `USE`. Returns whether there was any clause.
+fn parse_single_query(p: &mut Parser, clauses: ParseClauses) -> bool {
+    p.skip_trivia();
+    if p.at(SyntaxKind::KW_USE) {
+        parse_use_clause(p);
+        p.skip_trivia();
+        if !p.at(SyntaxKind::L_BRACE) {
+            clauses(p);
+            return true;
+        }
+    }
+    if p.at(SyntaxKind::L_BRACE) {
+        parse_query_block(p);
+        return true;
+    }
+    clauses(p)
+}
+
+/// A braced query, `{ … }`, as a `QUERY_BLOCK` node, within the nesting
+/// limit (see `MAX_NESTING`).
+fn parse_query_block(p: &mut Parser) {
+    if !p.enter_weighted(SUBQUERY_WEIGHT) {
+        return;
+    }
+    p.start_node(SyntaxKind::QUERY_BLOCK);
+    p.bump(); // {
+    parse_next_statement(p, parse_query_part);
+    p.expect(SyntaxKind::R_BRACE);
+    p.builder.finish_node();
+    p.leave_weighted(SUBQUERY_WEIGHT);
 }
 
 /// Check if this looks like `count(*)` or `count(DISTINCT *)` —
@@ -1163,16 +1249,7 @@ fn parse_atom(p: &mut Parser) {
                 p.skip_trivia();
                 p.bump(); // {
                 p.skip_trivia();
-                let mut reported = false;
-                while !p.at(SyntaxKind::R_BRACE) && p.current_len() > 0 {
-                    if is_clause_start_for_subquery(p) {
-                        parse_clause(p);
-                        reported = false;
-                    } else {
-                        skip_stray_token(p, &mut reported);
-                    }
-                    p.skip_trivia();
-                }
+                parse_regular_query_body(p);
                 p.expect(SyntaxKind::R_BRACE);
                 p.builder.finish_node();
             } else if next == Some(SyntaxKind::L_BRACE) {
@@ -2491,6 +2568,7 @@ fn skip_stray_tokens(p: &mut Parser, stop: impl Fn(&Parser) -> bool) {
             || p.at(SyntaxKind::SEMICOLON)
             || p.at(SyntaxKind::R_BRACE)
             || is_clause_start_for_subquery(p)
+            || at_query_end(p)
     };
     if at_boundary(p) {
         return;
@@ -3395,7 +3473,7 @@ fn parse_call_subquery(p: &mut Parser) {
     if p.at(SyntaxKind::L_BRACE) {
         p.bump();
         p.skip_trivia();
-        // Parse inner query as RegularQuery (supports nested UNION)
+        // The inner query, with `UNION`, `NEXT` and `WHEN`.
         parse_regular_query_body(p);
         p.expect(SyntaxKind::R_BRACE);
     } else {
@@ -3541,6 +3619,7 @@ fn at_in_transactions_end(p: &Parser) -> bool {
         || p.at_bare_word("REPORT")
         || p.at_bare_word("DISJOINT")
         || p.is_clause_start()
+        || at_query_end(p)
 }
 
 /// [`parse_regular_query_body_unguarded`] within the nesting limit (see `MAX_NESTING`).
@@ -3555,30 +3634,28 @@ fn parse_regular_query_body(p: &mut Parser) {
 }
 
 fn parse_regular_query_body_unguarded(p: &mut Parser) {
-    // RegularQuery: SingleQuery ( UNION SingleQuery )*
-    parse_query_part(p);
-    parse_unions(p, parse_query_part);
+    parse_next_statement(p, parse_query_part);
 }
 
-/// Parses the clauses of one `UNION` branch: until `UNION`, `}` or the end.
-fn parse_query_part(p: &mut Parser) {
+/// Parses the clauses of one single query in braces: until `UNION`, `NEXT`,
+/// `WHEN`, `ELSE`, `}` or the end. Returns whether there were any.
+fn parse_query_part(p: &mut Parser) -> bool {
+    let mut saw_clause = false;
     let mut reported = false;
     loop {
         p.skip_trivia();
-        if p.at(SyntaxKind::R_BRACE) || p.current_len() == 0 {
-            break;
-        }
-        if p.at(SyntaxKind::KW_UNION) {
+        if p.at(SyntaxKind::R_BRACE) || p.current_len() == 0 || at_query_end(p) {
             break;
         }
         if is_clause_start_for_subquery(p) {
             parse_clause(p);
+            saw_clause = true;
             reported = false;
         } else {
             skip_stray_token(p, &mut reported);
         }
-        p.skip_trivia();
     }
+    saw_clause
 }
 
 /// Wraps a token that cannot start a clause of a subquery body in an `ERROR`
@@ -4226,6 +4303,18 @@ fn parse_use_clause(p: &mut Parser) {
     p.start_node(SyntaxKind::USE_CLAUSE);
     p.bump(); // USE
     p.skip_trivia();
+    if (p.at(SyntaxKind::IDENT) || p.at(SyntaxKind::ESCAPED_IDENT))
+        && p.peek_next_non_trivia() == Some(SyntaxKind::L_BRACE)
+    {
+        // `USE g { … }`: the brace starts a query, not a map projection.
+        p.start_node(SyntaxKind::VARIABLE);
+        p.start_node(SyntaxKind::SYMBOLIC_NAME);
+        p.bump();
+        p.builder.finish_node();
+        p.builder.finish_node();
+        p.builder.finish_node();
+        return;
+    }
     // A graph name (`db`, `composite.part`) or a graph function call
     // (`graph.byName('g')`), parsed as an expression and checked by the AST
     // builder.
