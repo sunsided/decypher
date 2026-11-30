@@ -270,7 +270,10 @@ fn rt_list_literal() {
 #[test]
 fn rt_map_literal() {
     roundtrip("RETURN {name: 'value'};");
-    check_printed("RETURN {key: 'value'} AS m;", "RETURN {`key`: 'value'} AS m;");
+    check_printed(
+        "RETURN {key: 'value'} AS m;",
+        "RETURN {`key`: 'value'} AS m;",
+    );
 }
 
 /// Round-trip `rt optional match`: parse → serialise → re-parse must yield equal ASTs.
@@ -3428,7 +3431,8 @@ fn rt_column_names_survive_printing() {
 /// Unit: `ToCypher for ProjectionItem`
 /// Precondition: `RETURN n.type` with the key renamed to `Type`, and
 /// `RETURN 'a'` with the value changed to `b`, both leaving
-/// `expression_text` as it was.
+/// `expression_text` as it was; and `RETURN n.x` whose text was set to
+/// more than the item (`n.x LIMIT 1`, `DISTINCT n.x`, `n.x // c`).
 /// Expectation: Each prints the new expression.
 #[test]
 fn rt_rewritten_item_ignores_stale_text() {
@@ -3447,6 +3451,13 @@ fn rt_rewritten_item_ignores_stale_text() {
     s.value = "b".to_owned();
     s.raw = None;
     check!(ast.to_cypher() == "RETURN 'b';");
+
+    // Text that is more than the item is not printed as it.
+    for text in ["n.x LIMIT 1", "DISTINCT n.x", "n.x // c"] {
+        let mut ast = parse("MATCH (n) RETURN n.x").unwrap();
+        first_return(&mut ast).items[0].expression_text = text.to_owned();
+        check!(ast.to_cypher() == "MATCH (n) RETURN n.x;", "text: {text}");
+    }
 }
 
 /// Replaces every integer literal `1` with `2`.

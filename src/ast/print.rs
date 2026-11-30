@@ -878,7 +878,12 @@ fn written_text(item: &ProjectionItem) -> Option<&str> {
             ] => single
                 .final_return()
                 .and_then(|ret| match ret.items.as_slice() {
-                    [parsed] if parsed.alias.is_none() => {
+                    // The whole text is the item: not `n.x LIMIT 1`, nor
+                    // one that ends in a `//` comment.
+                    [parsed]
+                        if parsed.alias.is_none()
+                            && parsed.expression_text == item.expression_text =>
+                    {
                         Some(parsed.expression.to_cypher() == item.expression.to_cypher())
                     }
                     _ => None,
