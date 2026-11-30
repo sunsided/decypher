@@ -323,11 +323,87 @@ impl ToCypher for Match {
             write!(w, "MATCH ")?;
         }
         self.pattern.write_cypher(w)?;
+        for hint in &self.hints {
+            write!(w, " ")?;
+            hint.write_cypher(w)?;
+        }
         if let Some(wc) = &self.where_clause {
             write!(w, " WHERE ")?;
             wc.write_cypher(w)?;
         }
         Ok(())
+    }
+}
+
+impl ToCypher for Hint {
+    fn write_cypher(&self, w: &mut dyn fmt::Write) -> fmt::Result {
+        write!(w, "USING ")?;
+        match self {
+            Hint::Index {
+                kind,
+                seek,
+                variable,
+                label,
+                properties,
+            } => {
+                if let Some(kind) = kind {
+                    kind.write_cypher(w)?;
+                    write!(w, " ")?;
+                }
+                write!(w, "INDEX ")?;
+                if *seek {
+                    write!(w, "SEEK ")?;
+                }
+                variable.write_cypher(w)?;
+                write!(w, ":")?;
+                label.write_cypher(w)?;
+                write!(w, "(")?;
+                for (i, p) in properties.iter().enumerate() {
+                    if i > 0 {
+                        write!(w, ", ")?;
+                    }
+                    p.write_cypher(w)?;
+                }
+                write!(w, ")")
+            }
+            Hint::Join { variables } => {
+                write!(w, "JOIN ON ")?;
+                for (i, v) in variables.iter().enumerate() {
+                    if i > 0 {
+                        write!(w, ", ")?;
+                    }
+                    v.write_cypher(w)?;
+                }
+                Ok(())
+            }
+            Hint::Scan { variable, label } => {
+                write!(w, "SCAN ")?;
+                variable.write_cypher(w)?;
+                write!(w, ":")?;
+                label.write_cypher(w)
+            }
+            Hint::Expand { steps } => {
+                write!(w, "EXPAND ")?;
+                for (i, step) in steps.iter().enumerate() {
+                    if i > 0 {
+                        write!(w, ", ")?;
+                    }
+                    let mut parts = Vec::new();
+                    parts.extend(step.mode.clone());
+                    if let Some(from) = &step.from {
+                        parts.push(format!("FROM {}", from.to_cypher()));
+                    }
+                    if let Some(to) = &step.to {
+                        parts.push(format!("TO {}", to.to_cypher()));
+                    }
+                    if let Some(via) = &step.via {
+                        parts.push(format!("VIA {}", via.to_cypher()));
+                    }
+                    write!(w, "{}", parts.join(" "))?;
+                }
+                Ok(())
+            }
+        }
     }
 }
 

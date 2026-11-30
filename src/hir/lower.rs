@@ -13,7 +13,7 @@ use std::num::NonZeroU32;
 
 use crate::ast::ToCypher;
 use crate::ast::clause::{
-    Create, Delete, Foreach, ForeachUpdate, LoadCsv, Match, Merge, Order, Remove, RemoveItem,
+    Create, Delete, Foreach, ForeachUpdate, Hint, LoadCsv, Match, Merge, Order, Remove, RemoveItem,
     Return, Set, SetItem, SetOperator, Unwind, With,
 };
 use crate::ast::expr::{
@@ -495,6 +495,27 @@ impl<'cfg> LoweringContext<'cfg> {
 
     fn lower_match(&mut self, m: &Match) {
         let mut pattern = self.lower_pattern(&m.pattern);
+        // A planner hint does not change the result, so it is not lowered,
+        // but the variables it names must exist.
+        for hint in &m.hints {
+            let variables: Vec<&Variable> = match hint {
+                Hint::Index { variable, .. } | Hint::Scan { variable, .. } => vec![variable],
+                Hint::Join { variables } => variables.iter().collect(),
+                Hint::Expand { steps } => steps
+                    .iter()
+                    .flat_map(|s| [&s.from, &s.to, &s.via])
+                    .flatten()
+                    .collect(),
+            };
+            for v in variables {
+                if self.scope_stack.resolve(&v.name.name).is_none() {
+                    self.diagnostics.push(HirDiagnostic::UnknownVariable {
+                        name: v.name.name.clone(),
+                        span: v.name.span,
+                    });
+                }
+            }
+        }
         // The `WHERE`s of parenthesized groups apply to the whole match.
         let mut predicates = std::mem::take(&mut pattern.predicates);
         if let Some(where_expr) = &m.where_clause {

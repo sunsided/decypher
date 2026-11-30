@@ -10,6 +10,11 @@ are marked **Breaking** below.
 
 ### Added
 
+- **Breaking:** planner hints after a `MATCH` pattern (Neo4j's `hint`):
+  `USING [TEXT | RANGE | POINT | BTREE] INDEX [SEEK] n:A(x, …)`,
+  `USING JOIN ON n, …`, `USING SCAN n:A` and `USING EXPAND …`. `Match`
+  gains `hints: Vec<Hint>`; the HIR leaves them out, as they do not change
+  the result, but reports a hint on an unknown variable (#172).
 - **Breaking:** extended `WHEN` in a simple `CASE` (Neo4j's
   `extendedCaseAlternative`): `CASE x WHEN > 0 THEN …`, `WHEN 1, 2`,
   `WHEN IS [NOT] NULL`, `WHEN STARTS WITH 'a'`, `WHEN :: INTEGER`,
