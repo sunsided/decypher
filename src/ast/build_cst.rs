@@ -165,7 +165,7 @@ fn clause_keyword(c: &Clause) -> &'static str {
         Clause::Remove(_) => "REMOVE",
         Clause::Where(_) => "WHERE",
         Clause::Foreach(_) => "FOREACH",
-        Clause::StandaloneCall(_) | Clause::InQueryCall(_) | Clause::CallSubquery(_) => "CALL",
+        Clause::StandaloneCall(_) | Clause::CallSubquery(_) => "CALL",
         Clause::Show(_) => "SHOW",
         Clause::Use(_) => "USE",
         Clause::LoadCsv(_) => "LOAD CSV",
@@ -634,7 +634,6 @@ fn build_query_clause(c: &Clause) -> Result<Option<ast_c::QueryClause>> {
     Ok(Some(match c.clone() {
         Clause::Match(m) => Reading(R::Match(build_match(m)?)),
         Clause::Unwind(u) => Reading(R::Unwind(build_unwind(u)?)),
-        Clause::InQueryCall(ic) => Reading(R::InQueryCall(build_in_query_call(ic)?)),
         Clause::StandaloneCall(sc) => {
             Reading(R::InQueryCall(build_in_query_call_from_standalone(sc)?))
         }
@@ -3290,39 +3289,6 @@ fn build_procedure_name(pn: ProcedureName) -> Result<ast_c::FunctionInvocation> 
         name: full,
         distinct: false,
         arguments: Vec::new(),
-        span: sp,
-    })
-}
-
-fn build_in_query_call(c: InQueryCall) -> Result<ast_c::InQueryCall> {
-    let sp = span_of(c.syntax());
-    let yield_items = c
-        .yield_items()
-        .map(|y| -> Result<ast_c::YieldItems> {
-            let items: Result<Vec<_>> = y.items().map(build_yield_item).collect();
-            let wc = y.where_expr().map(build_expression).transpose()?;
-            Ok(ast_c::YieldItems {
-                items: items?,
-                where_clause: wc,
-            })
-        })
-        .transpose()?;
-    Ok(ast_c::InQueryCall {
-        optional: c
-            .syntax()
-            .children_with_tokens()
-            .any(|t| t.kind() == SyntaxKind::KW_OPTIONAL),
-        call: ast_c::ProcedureInvocation {
-            name: ast_c::FunctionInvocation {
-                name: Vec::new(),
-                distinct: false,
-                arguments: Vec::new(),
-                span: sp,
-            },
-            implicit_arguments: false,
-            span: sp,
-        },
-        yield_items,
         span: sp,
     })
 }

@@ -156,23 +156,9 @@ impl<'a> NameResolver<'a> {
         }
     }
 
+    /// Records `sema` as an error.
     fn emit(&mut self, sema: SemaError) {
-        self.errors.push(CypherError {
-            kind: sema.to_error_kind(),
-            span: match &sema {
-                SemaError::UnresolvedVariable { span, .. } => *span,
-                SemaError::RedeclaredVariable { redecl_span, .. } => *redecl_span,
-                SemaError::AggregationMix { span, .. } => *span,
-                SemaError::DistinctNotAllowed { span } => *span,
-                SemaError::AggregateNotAllowed { span, .. } => *span,
-                SemaError::NoVariablesInScope { span } => *span,
-                SemaError::InvalidReference { span, .. } => *span,
-                SemaError::InvalidClauseComposition { span, .. } => *span,
-            },
-            source_label: None,
-            notes: Vec::new(),
-            source: None,
-        });
+        self.errors.push(sema.into_error());
     }
 }
 
@@ -229,6 +215,22 @@ impl<'ast> Visit<'ast> for NameResolver<'_> {
             &mut self.errors,
         );
         walk_merge(self, node);
+    }
+
+    fn visit_load_csv(&mut self, node: &'ast LoadCsv) {
+        // The source is evaluated first, then the row variable is bound.
+        self.visit_expression(&node.source);
+        if let Err(first_span) = self.scopes.bind(
+            &node.variable.name.name,
+            SymbolKind::UnwindBound,
+            node.variable.name.span,
+        ) {
+            self.emit(SemaError::RedeclaredVariable {
+                name: node.variable.name.name.clone(),
+                first_span,
+                redecl_span: node.variable.name.span,
+            });
+        }
     }
 
     fn visit_unwind(&mut self, node: &'ast Unwind) {

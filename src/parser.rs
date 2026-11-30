@@ -315,8 +315,30 @@ impl<'a> Parser<'a> {
             || grammar::expr::at_local_definition(self)
     }
 
-    /// Returns true if the current token starts a clause.
-    fn is_clause_start(&self) -> bool {
+    /// A throwaway copy of the parser at the next significant token, so the
+    /// `at_*` checks can look one token ahead (`USE graph LET x = …`).
+    pub(crate) fn lookahead(&self) -> Parser<'a> {
+        let mut next = Parser {
+            input: self.input,
+            lexer: self.lexer.clone(),
+            builder: GreenNodeBuilder::new(),
+            current_kind: self.current_kind,
+            current_len: self.current_len,
+            errors: Vec::new(),
+            byte_pos: self.byte_pos,
+            pattern_follows: std::cell::OnceCell::new(),
+            depth: 0,
+            halted: None,
+            key_colon: None,
+        };
+        next.bump();
+        next.skip_trivia();
+        next
+    }
+
+    /// Returns true if the current token starts a clause: the one list every
+    /// "does a clause start here" check derives from.
+    pub(crate) fn is_clause_start(&self) -> bool {
         // Cypher 25's `LET name = …` and `FOR name IN …`.
         if grammar::expr::at_let_clause(self) || grammar::expr::at_for_clause(self) {
             return true;
@@ -606,7 +628,6 @@ impl<'a> Parser<'a> {
                     | SyntaxKind::KW_XOR
                     | SyntaxKind::KW_YIELD
                     | SyntaxKind::KW_COUNT
-                    | SyntaxKind::KW_CALL_SUBQUERY
                     | SyntaxKind::KW_IN_TRANSACTIONS
                     | SyntaxKind::KW_CONCURRENTLY
                     | SyntaxKind::KW_HEADERS
@@ -799,7 +820,6 @@ fn kind_to_str(kind: SyntaxKind) -> Cow<'static, str> {
         SyntaxKind::KW_WITH => Cow::Borrowed("WITH"),
         SyntaxKind::KW_XOR => Cow::Borrowed("XOR"),
         SyntaxKind::KW_YIELD => Cow::Borrowed("YIELD"),
-        SyntaxKind::KW_CALL_SUBQUERY => Cow::Borrowed("CALL {"),
         SyntaxKind::KW_CONCURRENTLY => Cow::Borrowed("CONCURRENTLY"),
         SyntaxKind::INTERPOLATED_START => Cow::Borrowed("s'"),
         SyntaxKind::INTERPOLATED_TEXT => Cow::Borrowed("string text"),
@@ -810,8 +830,9 @@ fn kind_to_str(kind: SyntaxKind) -> Cow<'static, str> {
 }
 
 /// Whether a token of `kind` starts a clause (or a statement such as
-/// `SHOW` or `DROP`). Bare-word clauses (`LET`, `OFFSET`) are not covered.
-pub(crate) fn starts_clause(kind: SyntaxKind) -> bool {
+/// `SHOW` or `DROP`). Bare-word clauses (`LET`, `OFFSET`) are not covered:
+/// use `Parser::is_clause_start`, which adds them.
+fn starts_clause(kind: SyntaxKind) -> bool {
     matches!(
         kind,
         SyntaxKind::KW_FILTER
