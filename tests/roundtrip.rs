@@ -1391,6 +1391,20 @@ fn rt_keyword_literals() {
             "WITH 'NFC' AS `NFKD` RETURN normalize('a', `NFKD`) AS a;",
             "WITH 'NFC' AS `NFKD` RETURN normalize('a', `NFKD`) AS a;",
         ),
+        // A map projection needs a variable; as a key, label or type the
+        // words are names.
+        (
+            "WITH {x: 1} AS inf RETURN inf{.x} AS m;",
+            "WITH {x: 1} AS inf RETURN inf{.x} AS m;",
+        ),
+        (
+            "MATCH (n:inf)-[:NaN]->(m) RETURN {inf: 1, nan: n.infinity} AS m;",
+            "MATCH (n:inf)-[:NaN]->(m) RETURN {inf: 1, nan: n.infinity} AS m;",
+        ),
+        (
+            "RETURN toUpper(normalize('s', NFKC)) AS x;",
+            "RETURN toUpper(normalize('s', NFKC)) AS x;",
+        ),
     ] {
         roundtrip(printed);
         let emitted = decypher::parse(query).unwrap().to_cypher();
