@@ -5,7 +5,9 @@
 
 mod shared;
 
-use self::shared::{decode_string_content, parse_double, parse_integer, parse_integer_magnitude};
+use self::shared::{
+    decode_string_content, parse_double, parse_integer, parse_integer_magnitude, without_separators,
+};
 use crate::error::{CypherError, ErrorKind, Expected, NumberReason, Result, Span};
 use crate::syntax::SyntaxKind;
 use crate::syntax::ast::AstNode;
@@ -549,12 +551,159 @@ fn build_match(c: MatchClause) -> Result<ast_c::Match> {
         .and_then(|w| w.expr())
         .map(build_expression)
         .transpose()?;
+    // `REPEATABLE …` / `DIFFERENT …`: the match mode's words are tokens of
+    // the clause itself (see `parse_match_mode`).
+    let mode = c
+        .syntax()
+        .children_with_tokens()
+        .filter_map(|t| t.into_token())
+        .find_map(|t| match t.text().to_ascii_uppercase().as_str() {
+            "REPEATABLE" => Some(ast_c::MatchMode::RepeatableElements),
+            "DIFFERENT" => Some(ast_c::MatchMode::DifferentRelationships),
+            _ => None,
+        });
+    let hints = c
+        .syntax()
+        .children()
+        .filter(|n| n.kind() == SyntaxKind::HINT)
+        .map(|h| build_hint(&h))
+        .collect::<Result<Vec<_>>>()?;
     Ok(ast_c::Match {
         optional,
+        mode,
         pattern,
+        hints,
         where_clause,
         span: sp,
     })
+}
+
+/// The `ANY` or `ALL` of a dynamic label `$any(…)` / `$all(…)`.
+fn dynamic_quantifier(
+    node: &rowan::SyntaxNode<crate::syntax::CypherLang>,
+) -> Option<ast_c::DynamicQuantifier> {
+    node.children_with_tokens().find_map(|t| match t.kind() {
+        SyntaxKind::KW_ANY => Some(ast_c::DynamicQuantifier::Any),
+        SyntaxKind::KW_ALL => Some(ast_c::DynamicQuantifier::All),
+        _ => None,
+    })
+}
+
+/// A `USING …` planner hint, from its `HINT` node.
+fn build_hint(h: &rowan::SyntaxNode<crate::syntax::CypherLang>) -> Result<ast_c::Hint> {
+    let sp = span_of(h);
+    let words: Vec<String> = h
+        .children_with_tokens()
+        .filter_map(|t| t.into_token())
+        .filter(|t| !matches!(t.kind(), SyntaxKind::WHITESPACE | SyntaxKind::COMMENT))
+        .map(|t| t.text().to_ascii_uppercase())
+        .collect();
+    let names: Vec<ast_c::SymbolicName> = h
+        .children()
+        .filter_map(cst_c::SymbolicName::cast)
+        .map(|s| ast_c::SymbolicName {
+            name: symbolic_name_text(&s),
+            span: span_of(s.syntax()),
+        })
+        .collect();
+    let variables: Vec<ast_c::Variable> = h
+        .children()
+        .filter_map(expressions::Variable::cast)
+        .map(build_top_variable)
+        .collect();
+    let first_variable = || {
+        variables
+            .first()
+            .cloned()
+            .ok_or_else(|| internal("missing hint variable", sp))
+    };
+    let first_name = || {
+        names
+            .first()
+            .cloned()
+            .ok_or_else(|| internal("missing hint label", sp))
+    };
+    match words.get(1).map(String::as_str) {
+        Some("JOIN") => Ok(ast_c::Hint::Join { variables }),
+        Some("SCAN") => Ok(ast_c::Hint::Scan {
+            variable: first_variable()?,
+            label: first_name()?,
+        }),
+        Some("EXPAND") => {
+            // Each step starts at `ALL`, `INTO`, `FROM` or `VIA` after a comma
+            // (or `EXPAND`); a variable belongs to the keyword before it.
+            let mut steps = Vec::new();
+            let mut step = ast_c::ExpandHintStep {
+                mode: None,
+                from: None,
+                to: None,
+                via: None,
+            };
+            let mut role = "";
+            for child in h.children_with_tokens().skip(1) {
+                if let Some(node) = child.as_node() {
+                    let Some(v) = expressions::Variable::cast(node.clone()) else {
+                        continue;
+                    };
+                    let v = build_top_variable(v);
+                    match role {
+                        "FROM" => step.from = Some(v),
+                        "TO" => step.to = Some(v),
+                        _ => step.via = Some(v),
+                    }
+                    continue;
+                }
+                let Some(token) = child.as_token() else {
+                    continue;
+                };
+                match token.text().to_ascii_uppercase().as_str() {
+                    "ALL" | "INTO" => step.mode = Some(token.text().to_ascii_uppercase()),
+                    "," => {
+                        steps.push(step.clone());
+                        step = ast_c::ExpandHintStep {
+                            mode: None,
+                            from: None,
+                            to: None,
+                            via: None,
+                        };
+                    }
+                    word @ ("FROM" | "TO" | "VIA") => role = word_role(word),
+                    _ => {}
+                }
+            }
+            steps.push(step);
+            Ok(ast_c::Hint::Expand { steps })
+        }
+        _ => {
+            let kind = h
+                .children()
+                .find(|n| n.kind() == SyntaxKind::INDEX_KIND)
+                .map(
+                    |k| match k.text().to_string().trim().to_ascii_uppercase().as_str() {
+                        "TEXT" => ast_c::IndexKind::Text,
+                        "POINT" => ast_c::IndexKind::Point,
+                        "BTREE" => ast_c::IndexKind::Btree,
+                        _ => ast_c::IndexKind::Range,
+                    },
+                );
+            Ok(ast_c::Hint::Index {
+                kind,
+                seek: words.iter().any(|w| w == "SEEK"),
+                variable: first_variable()?,
+                label: first_name()?,
+                properties: names.iter().skip(1).cloned().collect(),
+            })
+        }
+    }
+}
+
+/// The role a keyword of a `USING EXPAND` step gives the variable after it.
+fn word_role(word: &str) -> &'static str {
+    match word {
+        "FROM" => "FROM",
+        "TO" => "TO",
+        _ => "VIA",
+    }
 }
 
 fn build_unwind(c: UnwindClause) -> Result<ast_c::Unwind> {
@@ -582,7 +731,15 @@ fn build_create(c: CreateClause) -> Result<ast_c::Create> {
         .map(build_pattern)
         .transpose()?
         .ok_or_else(|| internal("missing pattern in CREATE", sp))?;
-    Ok(ast_c::Create { pattern, span: sp })
+    let insert = c
+        .syntax()
+        .first_token()
+        .is_some_and(|t| t.text().eq_ignore_ascii_case("INSERT"));
+    Ok(ast_c::Create {
+        insert,
+        pattern,
+        span: sp,
+    })
 }
 
 fn build_merge(c: MergeClause) -> Result<ast_c::Merge> {
@@ -694,6 +851,7 @@ fn build_label_item(
                         .ok_or_else(|| internal("missing dynamic label expression", sp))
                         .and_then(build_expression)
                         .map(|expression| ast_c::LabelExpression::Dynamic {
+                            quantifier: None,
                             expression: Box::new(expression),
                             span: span_of(dynamic.syntax()),
                         }),
@@ -768,9 +926,15 @@ fn build_with(c: WithClause) -> Result<ast_c::With> {
         .and_then(|w| w.expr())
         .map(build_expression)
         .transpose()?;
+    // A clause of its own `ORDER BY` / `SKIP` / `LIMIT` has no `WITH` and
+    // means `WITH *` (see `parse_order_skip_limit_clause`).
+    let implicit_star = !c
+        .syntax()
+        .children_with_tokens()
+        .any(|t| t.kind() == SyntaxKind::KW_WITH);
     Ok(ast_c::With {
         distinct: proj.distinct,
-        star: proj.star,
+        star: proj.star || implicit_star,
         items: proj.items,
         order: proj.order,
         skip: proj.skip,
@@ -996,6 +1160,7 @@ fn build_path_selector(pp: &PatternPart) -> Result<Option<ast_c::PathSelector>> 
         };
         return Ok(Some(ast_c::PathSelector {
             kind,
+            mode: None,
             span: token_span(&name),
         }));
     }
@@ -1004,17 +1169,43 @@ fn build_path_selector(pp: &PatternPart) -> Result<Option<ast_c::PathSelector>> 
         return Ok(None);
     };
     let span = span_of(selector.syntax());
-    let count = selector
-        .count()
-        .map(|lit| build_selector_count(lit, span))
-        .transpose()?;
+    let count = match selector.syntax().children().find_map(|n| {
+        expressions::Parameter::cast(n.clone())
+            .map(Ok)
+            .or_else(|| Literal::cast(n).map(Err))
+    }) {
+        Some(Ok(param)) => match build_parameter(param)? {
+            ast_c::Expression::Parameter(param) => Some(ast_c::SelectorCount::Parameter(param)),
+            _ => return Err(internal("expected a parameter path count", span)),
+        },
+        Some(Err(lit)) => Some(ast_c::SelectorCount::Literal(build_selector_count(
+            lit, span,
+        )?)),
+        None => None,
+    };
+    let mut mode = None;
     let words: Vec<String> = selector
         .words()
         .map(|w| w.text().to_ascii_uppercase())
-        .filter(|w| w != "PATH" && w != "PATHS")
+        .filter(|w| match w.as_str() {
+            "WALK" => {
+                mode = Some(ast_c::PathMode::Walk);
+                false
+            }
+            "TRAIL" => {
+                mode = Some(ast_c::PathMode::Trail);
+                false
+            }
+            "ACYCLIC" => {
+                mode = Some(ast_c::PathMode::Acyclic);
+                false
+            }
+            w => w != "PATH" && w != "PATHS",
+        })
         .collect();
     let words: Vec<&str> = words.iter().map(String::as_str).collect();
     let kind = match (words.as_slice(), count) {
+        ([], None) => K::Unspecified,
         (["ALL"], None) => K::All,
         (["ANY"], count) => K::Any { count },
         (["ALL", "SHORTEST"], None) => K::AllShortest,
@@ -1024,10 +1215,9 @@ fn build_path_selector(pp: &PatternPart) -> Result<Option<ast_c::PathSelector>> 
         _ => return Err(internal("malformed path selector", span)),
     };
 
-    Ok(Some(ast_c::PathSelector { kind, span }))
+    Ok(Some(ast_c::PathSelector { kind, mode, span }))
 }
 
-/// Builds the path count of a path selector (`k` in `SHORTEST k`).
 fn build_selector_count(lit: Literal, span: Span) -> Result<i64> {
     match build_literal(lit)? {
         ast_c::Expression::Literal(ast_c::Literal::Number {
@@ -1075,7 +1265,22 @@ fn build_pattern_element(pe: PatternElement) -> Result<ast_c::PatternElement> {
         });
     }
     if let Some(inner) = pe.syntax().children().find_map(PatternElement::cast) {
-        return build_pattern_element(inner);
+        let element = build_pattern_element(inner)?;
+        // `(element WHERE predicate)`; plain parentheses are dropped.
+        let where_clause = pe
+            .syntax()
+            .children()
+            .find(|n| n.kind() == SyntaxKind::WHERE_CLAUSE)
+            .and_then(|w| expressions::comma_separated_exprs(&w).pop())
+            .map(build_expression)
+            .transpose()?;
+        return Ok(match where_clause {
+            Some(predicate) => ast_c::PatternElement::Parenthesized {
+                element: Box::new(element),
+                where_clause: Some(Box::new(predicate)),
+            },
+            None => element,
+        });
     }
     let node = pe
         .syntax()
@@ -1378,6 +1583,7 @@ fn build_label_expr_node(node: LabelExprNode) -> Result<ast_c::LabelExpression> 
             }
             if let Some(dynamic) = atom.dynamic_label() {
                 return Ok(ast_c::LabelExpression::Dynamic {
+                    quantifier: dynamic_quantifier(dynamic.syntax()),
                     expression: Box::new(build_expression(
                         dynamic
                             .expression()
@@ -1388,6 +1594,7 @@ fn build_label_expr_node(node: LabelExprNode) -> Result<ast_c::LabelExpression> 
             }
             if let Some(dynamic) = atom.dynamic_rel_type() {
                 return Ok(ast_c::LabelExpression::Dynamic {
+                    quantifier: dynamic_quantifier(dynamic.syntax()),
                     expression: Box::new(build_expression(
                         dynamic
                             .expression()
@@ -1568,8 +1775,13 @@ fn normalize_type_text(node: &rowan::SyntaxNode<crate::syntax::CypherLang>) -> S
         .filter(|t| !matches!(t.kind(), SyntaxKind::WHITESPACE | SyntaxKind::COMMENT))
     {
         match token.kind() {
-            SyntaxKind::LT | SyntaxKind::GT | SyntaxKind::BANG => out.push_str(token.text()),
+            SyntaxKind::LT
+            | SyntaxKind::GT
+            | SyntaxKind::BANG
+            | SyntaxKind::L_PAREN
+            | SyntaxKind::R_PAREN => out.push_str(token.text()),
             SyntaxKind::PIPE => out.push_str(" | "),
+            SyntaxKind::COMMA => out.push_str(", "),
             _ => {
                 if out.ends_with(|c: char| c.is_ascii_alphanumeric() || c == '>') {
                     out.push(' ');
@@ -2044,7 +2256,7 @@ fn build_number_literal(n: NumberLiteral) -> Result<ast_c::NumberLiteral> {
                 .map(ast_c::NumberLiteral::Integer)
                 .map_err(|_| invalid(NumberReason::Overflow))
         }
-        SyntaxKind::FLOAT => match text.trim().parse::<f64>() {
+        SyntaxKind::FLOAT => match without_separators(text.trim()).parse::<f64>() {
             Ok(v) if v.is_finite() => Ok(ast_c::NumberLiteral::Float(v)),
             Ok(_) => Err(invalid(NumberReason::Overflow)),
             Err(_) => Err(invalid(NumberReason::Other)),
@@ -2144,6 +2356,35 @@ fn build_function_invocation(f: FunctionInvocation) -> Result<ast_c::Expression>
 
     let args: Result<Vec<_>> = f.arguments().map(build_expression).collect();
     let mut args = args?;
+
+    // Cypher 25's `vector(v, n, INT8)`, `vector_distance(a, b, EUCLIDEAN)`,
+    // `vector_norm(v, EUCLIDEAN)` and `property_exists(n, key)` take a keyword
+    // or a property key, not an expression: it becomes a string that prints
+    // as written.
+    let keyword_argument = match name_parts.as_slice() {
+        [name] => match name.name.to_ascii_lowercase().as_str() {
+            "vector" | "vector_distance" => Some(2),
+            "vector_norm" | "property_exists" => Some(1),
+            _ => None,
+        },
+        _ => None,
+    };
+    // A keyword is never escaped; a property key may be (`` `my key` ``).
+    let key_argument = matches!(name_parts.as_slice(), [name] if name.name.eq_ignore_ascii_case("property_exists"));
+    if let Some(index) = keyword_argument
+        && let Some(ast_c::Expression::Variable(variable)) = args.get(index)
+        && let Some(token) = f
+            .arguments()
+            .nth(index)
+            .and_then(|a| a.syntax().first_token())
+            .filter(|t| key_argument || t.kind() != SyntaxKind::ESCAPED_IDENT)
+    {
+        args[index] = ast_c::Expression::Literal(ast_c::Literal::String(ast_c::StringLiteral {
+            value: variable.name.name.clone(),
+            span: token_span(&token),
+            raw: Some(token.text().to_owned()),
+        }));
+    }
 
     // Only `trim` takes `FROM`; elsewhere the parser reports it.
     if let (Some(_), [name]) = (f.from_token(), name_parts.as_slice())

@@ -321,27 +321,41 @@ impl<'a> Parser<'a> {
 
     /// Returns true if the current token starts a clause.
     fn is_clause_start(&self) -> bool {
-        matches!(
-            self.current_kind,
-            SyntaxKind::KW_MATCH
-                | SyntaxKind::KW_RETURN
-                | SyntaxKind::KW_WITH
-                | SyntaxKind::KW_UNWIND
-                | SyntaxKind::KW_CREATE
-                | SyntaxKind::KW_MERGE
-                | SyntaxKind::KW_DELETE
-                | SyntaxKind::KW_SET
-                | SyntaxKind::KW_REMOVE
-                | SyntaxKind::KW_CALL
-                | SyntaxKind::KW_FOREACH
-                | SyntaxKind::KW_OPTIONAL
-                | SyntaxKind::KW_DETACH
-                | SyntaxKind::KW_SHOW
-                | SyntaxKind::KW_USE
-                | SyntaxKind::KW_DROP
-                | SyntaxKind::KW_LOAD
-                | SyntaxKind::KW_FINISH
-        )
+        // GQL's `INSERT` and `NODETACH DELETE` (Neo4j's `insertClause`,
+        // `deleteClause`) are words, not keywords.
+        if self.at_bare_word("INSERT")
+            || (self.at_bare_word("NODETACH")
+                && self.peek_next_non_trivia() == Some(SyntaxKind::KW_DELETE))
+        {
+            return true;
+        }
+        // `ORDER BY`, `SKIP`/`OFFSET` and `LIMIT` also make a clause of their
+        // own (Neo4j's `orderBySkipLimitClause`).
+        self.at_bare_word("OFFSET")
+            || matches!(
+                self.current_kind,
+                SyntaxKind::KW_MATCH
+                    | SyntaxKind::KW_RETURN
+                    | SyntaxKind::KW_WITH
+                    | SyntaxKind::KW_UNWIND
+                    | SyntaxKind::KW_CREATE
+                    | SyntaxKind::KW_MERGE
+                    | SyntaxKind::KW_DELETE
+                    | SyntaxKind::KW_SET
+                    | SyntaxKind::KW_REMOVE
+                    | SyntaxKind::KW_CALL
+                    | SyntaxKind::KW_FOREACH
+                    | SyntaxKind::KW_OPTIONAL
+                    | SyntaxKind::KW_DETACH
+                    | SyntaxKind::KW_SHOW
+                    | SyntaxKind::KW_USE
+                    | SyntaxKind::KW_DROP
+                    | SyntaxKind::KW_LOAD
+                    | SyntaxKind::KW_FINISH
+                    | SyntaxKind::KW_ORDER
+                    | SyntaxKind::KW_SKIP
+                    | SyntaxKind::KW_LIMIT
+            )
     }
 
     /// Returns the current token kind.
