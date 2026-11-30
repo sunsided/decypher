@@ -1735,3 +1735,40 @@ fn rt_in_transactions_options() {
         decypher::parse(format!("{call} IN CONCURRENTLY TRANSACTIONS RETURN x").as_str()).is_err()
     );
 }
+
+/// Round-trip `rt insert and nodetach`: GQL's `INSERT` and `NODETACH
+/// DELETE` (#181).
+///
+/// Unit: `ToCypher::to_cypher` / `parse`
+/// Precondition: `INSERT` at the top level, after a clause and in a
+///               subquery, with `&` labels; `NODETACH DELETE`; a variable
+///               named `insert`.
+/// Expectation: `INSERT` prints as written, `NODETACH DELETE` as `DELETE`;
+///              each round-trips.
+#[test]
+fn rt_insert_and_nodetach() {
+    for (query, printed) in [
+        (
+            "INSERT (a:A {x: 1})-[:R]->(b:B);",
+            "INSERT (a:A {x: 1})-[:R]->(b:B);",
+        ),
+        ("INSERT (a:A&B);", "INSERT (a:A&B);"),
+        (
+            "UNWIND [1] AS x INSERT (:A {x: x}) RETURN x;",
+            "UNWIND [1] AS x INSERT (:A {x: x}) RETURN x;",
+        ),
+        (
+            "MATCH (n) CALL { WITH n INSERT (:A) } RETURN n;",
+            "MATCH (n) CALL { WITH n INSERT (:A) } RETURN n;",
+        ),
+        ("MATCH (n) NODETACH DELETE n;", "MATCH (n) DELETE n;"),
+        (
+            "WITH 1 AS insert RETURN insert;",
+            "WITH 1 AS insert RETURN insert;",
+        ),
+    ] {
+        let emitted = decypher::parse(query).unwrap().to_cypher();
+        check!(emitted == printed, "query: {query}");
+        roundtrip(printed);
+    }
+}

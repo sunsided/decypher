@@ -321,6 +321,14 @@ impl<'a> Parser<'a> {
 
     /// Returns true if the current token starts a clause.
     fn is_clause_start(&self) -> bool {
+        // GQL's `INSERT` and `NODETACH DELETE` (Neo4j's `insertClause`,
+        // `deleteClause`) are words, not keywords.
+        if self.at_bare_word("INSERT")
+            || (self.at_bare_word("NODETACH")
+                && self.peek_next_non_trivia() == Some(SyntaxKind::KW_DELETE))
+        {
+            return true;
+        }
         matches!(
             self.current_kind,
             SyntaxKind::KW_MATCH

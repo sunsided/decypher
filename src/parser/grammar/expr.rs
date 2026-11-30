@@ -2073,6 +2073,8 @@ pub fn parse_clause(p: &mut Parser) {
     match p.current_kind() {
         SyntaxKind::KW_MATCH | SyntaxKind::KW_OPTIONAL => parse_match_clause(p),
         SyntaxKind::KW_RETURN => parse_return_clause(p),
+        SyntaxKind::IDENT if p.at_bare_word("INSERT") => parse_create_pattern(p),
+        SyntaxKind::IDENT if p.at_bare_word("NODETACH") => parse_delete_clause(p),
         SyntaxKind::KW_WITH => parse_with_clause(p),
         SyntaxKind::KW_UNWIND => parse_unwind_clause(p),
         SyntaxKind::KW_CREATE => parse_create_clause(p),
@@ -2164,6 +2166,8 @@ fn parse_create_clause(p: &mut Parser) {
     }
 }
 
+/// `CREATE pattern`, or GQL's `INSERT pattern` (Neo4j's `insertClause`),
+/// which is a `CREATE_CLAUSE` too.
 fn parse_create_pattern(p: &mut Parser) {
     p.start_node(SyntaxKind::CREATE_CLAUSE);
     p.bump();
@@ -2212,7 +2216,10 @@ fn parse_merge_clause(p: &mut Parser) {
 
 fn parse_delete_clause(p: &mut Parser) {
     p.start_node(SyntaxKind::DELETE_CLAUSE);
-    p.eat(SyntaxKind::KW_DETACH);
+    // `NODETACH DELETE` (Neo4j's `deleteClause`) is a plain `DELETE`.
+    if !p.eat(SyntaxKind::KW_DETACH) && p.at_bare_word("NODETACH") {
+        p.bump();
+    }
     p.skip_trivia();
     p.bump();
     p.skip_trivia();
@@ -3342,24 +3349,26 @@ fn skip_stray_token(p: &mut Parser, reported: &mut bool) {
 }
 
 fn is_clause_start_for_subquery(p: &Parser) -> bool {
-    matches!(
-        p.current_kind(),
-        SyntaxKind::KW_MATCH
-            | SyntaxKind::KW_RETURN
-            | SyntaxKind::KW_WITH
-            | SyntaxKind::KW_UNWIND
-            | SyntaxKind::KW_CREATE
-            | SyntaxKind::KW_MERGE
-            | SyntaxKind::KW_DELETE
-            | SyntaxKind::KW_SET
-            | SyntaxKind::KW_REMOVE
-            | SyntaxKind::KW_CALL
-            | SyntaxKind::KW_FOREACH
-            | SyntaxKind::KW_OPTIONAL
-            | SyntaxKind::KW_DETACH
-            | SyntaxKind::KW_USE
-            | SyntaxKind::KW_FINISH
-    )
+    p.at_bare_word("INSERT")
+        || (p.at_bare_word("NODETACH") && p.peek_next_non_trivia() == Some(SyntaxKind::KW_DELETE))
+        || matches!(
+            p.current_kind(),
+            SyntaxKind::KW_MATCH
+                | SyntaxKind::KW_RETURN
+                | SyntaxKind::KW_WITH
+                | SyntaxKind::KW_UNWIND
+                | SyntaxKind::KW_CREATE
+                | SyntaxKind::KW_MERGE
+                | SyntaxKind::KW_DELETE
+                | SyntaxKind::KW_SET
+                | SyntaxKind::KW_REMOVE
+                | SyntaxKind::KW_CALL
+                | SyntaxKind::KW_FOREACH
+                | SyntaxKind::KW_OPTIONAL
+                | SyntaxKind::KW_DETACH
+                | SyntaxKind::KW_USE
+                | SyntaxKind::KW_FINISH
+        )
 }
 
 // ── Schema commands ─────────────────────────────────────────────
