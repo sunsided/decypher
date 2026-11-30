@@ -10,6 +10,7 @@ use crate::ast::clause::{
     Create, Delete, Finish, Foreach, LoadCsv, Match, Merge, Remove, Return, Set, Unwind, With,
 };
 use crate::ast::expr::Expression;
+use crate::ast::names::Variable;
 use crate::ast::procedure::{InQueryCall, StandaloneCall};
 use crate::ast::schema::{SchemaCommand, Show, Use};
 use crate::error::Span;
@@ -146,6 +147,9 @@ pub struct CallSubquery {
     /// `true` for `OPTIONAL CALL { … }`, which keeps a row with `null`s when
     /// the subquery returns nothing.
     pub optional: bool,
+    /// The variables the subquery imports (`CALL (a, b) { … }`), or `None`
+    /// for `CALL { … }`, which sees every variable in scope.
+    pub scope: Option<SubqueryScope>,
     /// The inner query body.
     pub query: RegularQuery,
     /// Optional `IN TRANSACTIONS` modifier.
@@ -154,18 +158,51 @@ pub struct CallSubquery {
     pub span: Span,
 }
 
-/// `IN TRANSACTIONS [OF n ROWS] [ON ERROR {CONTINUE|BREAK|FAIL}]`
+/// The `(…)` after `CALL`: which outer variables a subquery imports.
+#[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize))]
+pub enum SubqueryScope {
+    /// `CALL (*) { … }`: every variable in scope.
+    All,
+    /// `CALL (a, b) { … }`: only these; `CALL () { … }` imports none.
+    Variables(Vec<Variable>),
+}
+
+/// `IN [[n] CONCURRENT] TRANSACTIONS [OF n ROWS] [ON ERROR …]
+/// [REPORT STATUS AS s] [DISJOINT BY …]`
 ///
 /// Controls how `CALL { … }` batches its inner query for large writes.
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize))]
 pub struct InTransactions {
+    /// `IN [n] CONCURRENT TRANSACTIONS`: `Some(None)` without a number,
+    /// `None` for `IN TRANSACTIONS`.
+    pub concurrency: Option<Option<Expression>>,
     /// Optional batch size expression (`OF n ROWS`).
     pub of_rows: Option<Expression>,
-    /// Optional error-handling mode.
+    /// Optional error-handling mode (`ON ERROR mode`, or the `THEN mode` of
+    /// `ON ERROR RETRY`).
     pub on_error: Option<OnErrorBehavior>,
+    /// `ON ERROR RETRY [FOR d SECONDS]`: `Some(None)` without a duration.
+    pub retry: Option<Option<Expression>>,
+    /// The variable of `REPORT STATUS AS s`.
+    pub report_status: Option<Variable>,
+    /// `DISJOINT BY …` (Cypher 25).
+    pub disjoint_by: Option<DisjointBy>,
     /// Byte-offset span of the `IN TRANSACTIONS` modifier.
     pub span: Span,
+}
+
+/// `DISJOINT BY AUTO | NONE | (exprs)` of `IN CONCURRENT TRANSACTIONS`.
+#[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize))]
+pub enum DisjointBy {
+    /// `DISJOINT BY AUTO`
+    Auto,
+    /// `DISJOINT BY NONE`
+    None,
+    /// `DISJOINT BY (e, …)`
+    Expressions(Vec<Expression>),
 }
 
 /// Error-handling mode for `IN TRANSACTIONS`.

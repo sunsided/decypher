@@ -1516,7 +1516,7 @@ pub fn walk_expression<'ast, V: Visit<'ast>>(v: &mut V, node: &'ast Expression) 
             v.visit_expression(source);
         }
         Expression::Normalize { source, .. } => v.visit_expression(source),
-        Expression::CountStar { .. } => {}
+        Expression::CountStar { .. } | Expression::CaseOperand { .. } => {}
         Expression::Case(case) => v.visit_case_expression(case),
         Expression::ListComprehension(lc) => v.visit_list_comprehension(lc),
         Expression::PatternComprehension(pc) => v.visit_pattern_comprehension(pc),
@@ -2152,7 +2152,7 @@ pub fn walk_expression_mut<V: VisitMut>(v: &mut V, node: &mut Expression) {
             v.visit_expression(source);
         }
         Expression::Normalize { source, .. } => v.visit_expression(source),
-        Expression::CountStar { .. } => {}
+        Expression::CountStar { .. } | Expression::CaseOperand { .. } => {}
         Expression::Case(case) => v.visit_case_expression(case),
         Expression::ListComprehension(lc) => v.visit_list_comprehension(lc),
         Expression::PatternComprehension(pc) => v.visit_pattern_comprehension(pc),
@@ -2341,6 +2341,11 @@ pub fn walk_foreach_update<'ast, V: Visit<'ast>>(v: &mut V, node: &'ast ForeachU
 }
 
 pub fn walk_call_subquery<'ast, V: Visit<'ast>>(v: &mut V, node: &'ast CallSubquery) {
+    if let Some(SubqueryScope::Variables(vars)) = &node.scope {
+        for var in vars {
+            v.visit_variable(var);
+        }
+    }
     v.visit_regular_query(&node.query);
     if let Some(it) = &node.in_transactions {
         v.visit_in_transactions(it);
@@ -2348,8 +2353,22 @@ pub fn walk_call_subquery<'ast, V: Visit<'ast>>(v: &mut V, node: &'ast CallSubqu
 }
 
 pub fn walk_in_transactions<'ast, V: Visit<'ast>>(v: &mut V, node: &'ast InTransactions) {
+    if let Some(Some(n)) = &node.concurrency {
+        v.visit_expression(n);
+    }
     if let Some(of_rows) = &node.of_rows {
         v.visit_expression(of_rows);
+    }
+    if let Some(Some(duration)) = &node.retry {
+        v.visit_expression(duration);
+    }
+    if let Some(DisjointBy::Expressions(exprs)) = &node.disjoint_by {
+        for e in exprs {
+            v.visit_expression(e);
+        }
+    }
+    if let Some(status) = &node.report_status {
+        v.visit_variable(status);
     }
     if let Some(on_err) = &node.on_error {
         v.visit_on_error_behavior(on_err);
@@ -2519,6 +2538,11 @@ pub fn walk_foreach_update_mut<V: VisitMut>(v: &mut V, node: &mut ForeachUpdate)
 }
 
 pub fn walk_call_subquery_mut<V: VisitMut>(v: &mut V, node: &mut CallSubquery) {
+    if let Some(SubqueryScope::Variables(vars)) = &mut node.scope {
+        for var in vars {
+            v.visit_variable(var);
+        }
+    }
     v.visit_regular_query(&mut node.query);
     if let Some(it) = &mut node.in_transactions {
         v.visit_in_transactions_mut(it);
@@ -2526,8 +2550,22 @@ pub fn walk_call_subquery_mut<V: VisitMut>(v: &mut V, node: &mut CallSubquery) {
 }
 
 pub fn walk_in_transactions_mut<V: VisitMut>(v: &mut V, node: &mut InTransactions) {
+    if let Some(Some(n)) = &mut node.concurrency {
+        v.visit_expression(n);
+    }
     if let Some(of_rows) = &mut node.of_rows {
         v.visit_expression(of_rows);
+    }
+    if let Some(Some(duration)) = &mut node.retry {
+        v.visit_expression(duration);
+    }
+    if let Some(DisjointBy::Expressions(exprs)) = &mut node.disjoint_by {
+        for e in exprs {
+            v.visit_expression(e);
+        }
+    }
+    if let Some(status) = &mut node.report_status {
+        v.visit_variable(status);
     }
     if let Some(on_err) = &mut node.on_error {
         v.visit_on_error_behavior_mut(on_err);

@@ -313,10 +313,29 @@ pub struct CallSubqueryOp {
 /// `IN TRANSACTIONS [OF n ROWS] [ON ERROR …]` modifier.
 #[derive(Debug, Clone)]
 pub struct InTransactions {
+    /// `IN [n] CONCURRENT TRANSACTIONS`: `Some(None)` without a number.
+    pub concurrency: Option<Option<ExprId>>,
     /// Optional batch size (`OF n ROWS`).
     pub of_rows: Option<ExprId>,
-    /// Error-handling behaviour.
+    /// Error-handling behaviour (after the retries, with `ON ERROR RETRY`).
     pub on_error: OnErrorBehavior,
+    /// `ON ERROR RETRY [FOR d SECONDS]`: `Some(None)` without a duration.
+    pub retry: Option<Option<ExprId>>,
+    /// The outer variable `REPORT STATUS AS s` binds.
+    pub report_status: Option<BindingId>,
+    /// `DISJOINT BY …` (Cypher 25).
+    pub disjoint_by: Option<DisjointBy>,
+}
+
+/// `DISJOINT BY AUTO | NONE | (exprs)` of `IN CONCURRENT TRANSACTIONS`.
+#[derive(Debug, Clone, PartialEq)]
+pub enum DisjointBy {
+    /// `DISJOINT BY AUTO`
+    Auto,
+    /// `DISJOINT BY NONE`
+    None,
+    /// `DISJOINT BY (e, …)`
+    Expressions(Vec<ExprId>),
 }
 
 /// Error-handling mode for `IN TRANSACTIONS`.
