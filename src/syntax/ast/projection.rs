@@ -132,6 +132,14 @@ impl ProjectionItem {
     }
 
     pub fn as_name(&self) -> Option<super::expressions::Variable> {
+        // Cypher 25's `LET name = expr`: the name comes first, before `=`.
+        let children: Vec<_> = self.0.children_with_tokens().collect();
+        if let Some(eq) = children.iter().position(|c| c.kind() == SyntaxKind::EQ) {
+            return children[..eq]
+                .iter()
+                .filter_map(|c| c.as_node())
+                .find_map(|n| super::expressions::Variable::cast(n.clone()));
+        }
         // Look for a VARIABLE that appears after a KW_AS token
         let mut found_as = false;
         for child in self.0.children_with_tokens() {

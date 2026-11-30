@@ -312,6 +312,10 @@ impl<'a> Parser<'a> {
 
     /// Returns true if the current token starts a clause.
     fn is_clause_start(&self) -> bool {
+        // Cypher 25's `LET name = …` and `FOR name IN …`.
+        if grammar::expr::at_let_clause(self) || grammar::expr::at_for_clause(self) {
+            return true;
+        }
         // GQL's `INSERT` and `NODETACH DELETE` (Neo4j's `insertClause`,
         // `deleteClause`) are words, not keywords.
         if self.at_bare_word("INSERT")
@@ -322,31 +326,7 @@ impl<'a> Parser<'a> {
         }
         // `ORDER BY`, `SKIP`/`OFFSET` and `LIMIT` also make a clause of their
         // own (Neo4j's `orderBySkipLimitClause`).
-        self.at_bare_word("OFFSET")
-            || matches!(
-                self.current_kind,
-                SyntaxKind::KW_MATCH
-                    | SyntaxKind::KW_RETURN
-                    | SyntaxKind::KW_WITH
-                    | SyntaxKind::KW_UNWIND
-                    | SyntaxKind::KW_CREATE
-                    | SyntaxKind::KW_MERGE
-                    | SyntaxKind::KW_DELETE
-                    | SyntaxKind::KW_SET
-                    | SyntaxKind::KW_REMOVE
-                    | SyntaxKind::KW_CALL
-                    | SyntaxKind::KW_FOREACH
-                    | SyntaxKind::KW_OPTIONAL
-                    | SyntaxKind::KW_DETACH
-                    | SyntaxKind::KW_SHOW
-                    | SyntaxKind::KW_USE
-                    | SyntaxKind::KW_DROP
-                    | SyntaxKind::KW_LOAD
-                    | SyntaxKind::KW_FINISH
-                    | SyntaxKind::KW_ORDER
-                    | SyntaxKind::KW_SKIP
-                    | SyntaxKind::KW_LIMIT
-            )
+        self.at_bare_word("OFFSET") || starts_clause(self.current_kind)
     }
 
     /// Returns the current token kind.
@@ -818,6 +798,36 @@ fn kind_to_str(kind: SyntaxKind) -> Cow<'static, str> {
         SyntaxKind::KW_CONCURRENTLY => Cow::Borrowed("CONCURRENTLY"),
         _ => Cow::Owned(format!("{:?}", kind)),
     }
+}
+
+/// Whether a token of `kind` starts a clause (or a statement such as
+/// `SHOW` or `DROP`). Bare-word clauses (`LET`, `OFFSET`) are not covered.
+pub(crate) fn starts_clause(kind: SyntaxKind) -> bool {
+    matches!(
+        kind,
+        SyntaxKind::KW_FILTER
+            | SyntaxKind::KW_MATCH
+            | SyntaxKind::KW_RETURN
+            | SyntaxKind::KW_WITH
+            | SyntaxKind::KW_UNWIND
+            | SyntaxKind::KW_CREATE
+            | SyntaxKind::KW_MERGE
+            | SyntaxKind::KW_DELETE
+            | SyntaxKind::KW_SET
+            | SyntaxKind::KW_REMOVE
+            | SyntaxKind::KW_CALL
+            | SyntaxKind::KW_FOREACH
+            | SyntaxKind::KW_OPTIONAL
+            | SyntaxKind::KW_DETACH
+            | SyntaxKind::KW_SHOW
+            | SyntaxKind::KW_USE
+            | SyntaxKind::KW_DROP
+            | SyntaxKind::KW_LOAD
+            | SyntaxKind::KW_FINISH
+            | SyntaxKind::KW_ORDER
+            | SyntaxKind::KW_SKIP
+            | SyntaxKind::KW_LIMIT
+    )
 }
 
 #[cfg(test)]

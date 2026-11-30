@@ -90,12 +90,29 @@ are marked **Breaking** below.
 - A list slice without bounds (`l[..]`) is the whole list; it was an
   internal error, "missing rhs". An empty index (`l[]`) is a syntax error
   (#213).
+- **Breaking:** `RETURN *` after `SHOW … YIELD` keeps its star; it was
+  dropped, so `RETURN *, name AS n` printed as `RETURN name AS n`.
+  `schema::ReturnBody` gains `star: bool` (#204).
 
 - The removed parameter syntax `{name}` is a syntax error (expected `:`)
   with a hint to write `$name`; it was an internal error, "missing value".
   A map entry without `:` is the same syntax error (#184).
 
 ### Added
+
+- Cypher 25's `n IS [NOT] [LABELED] A` (printed as `n:A` or `NOT n:A`), and
+  node and relationship patterns that start with `WHERE`: `(WHERE n.x > 1)`
+  and `-[WHERE r.w > 0]->`. A variable named `where` still works where
+  nothing but the rest of a pattern follows it (#183).
+- **Breaking:** Cypher 25's `FILTER [WHERE] e`, `LET x = e, …`,
+  `FOR x IN list`, `RETURN ALL`/`WITH ALL` and `GROUP BY ()`/`ALL`/`e, …`.
+  `FILTER` and `LET` become a `With` with `star` set (they keep every
+  variable), `FOR` an `Unwind`; `With` and `Return` gain
+  `group_by: Option<GroupBy>`. The HIR accepts `GROUP BY` keys that are
+  the non-aggregating items (without an aggregate, the projection is
+  `DISTINCT`), reports a non-aggregating item that is no key, and reports
+  keys that are not projected, or items computed from the keys, as
+  unsupported (#183).
 
 - **Breaking:** planner hints after a `MATCH` pattern (Neo4j's `hint`):
   `USING [TEXT | RANGE | POINT | BTREE] INDEX [SEEK] n:A(x, …)`,

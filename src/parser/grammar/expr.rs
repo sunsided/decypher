@@ -656,16 +656,22 @@ fn is_label_check_follow(p: &Parser) -> bool {
 /// or the type predicate `IS :: <type>` / `IS TYPED <type>`.
 fn is_label_predicate_after_is(p: &Parser) -> bool {
     let mut lx = p.lexer.clone();
-    let next = loop {
+    let mut next = || loop {
         match lx.advance() {
             Some(tok) if matches!(tok.kind, SyntaxKind::WHITESPACE | SyntaxKind::COMMENT) => {}
-            other => break other,
+            other => break other.map(|tok| (tok, lx.position())),
         }
     };
-    let Some(tok) = next else {
+    let Some((mut tok, mut end)) = next() else {
         return false;
     };
-    let end = lx.position();
+    // `IS NOT A` (Cypher 25) negates the label predicate.
+    if tok.kind == SyntaxKind::KW_NOT {
+        let Some(after_not) = next() else {
+            return false;
+        };
+        (tok, end) = after_not;
+    }
     let text = p.input.get(end - tok.text_len..end).unwrap_or_default();
     match tok.kind {
         SyntaxKind::NULL_KW | SyntaxKind::KW_NOT | SyntaxKind::COLON => false,
@@ -685,12 +691,35 @@ fn is_label_predicate_after_is(p: &Parser) -> bool {
     }
 }
 
-/// `n IS Person` (GQL): a label predicate, equivalent to `n:Person`.
+/// `n IS [NOT] [LABELED] Person` (GQL): a label predicate, equivalent to
+/// `n:Person`, or to `NOT n:Person` with `NOT`. `IS` and `NOT` stay in the
+/// `PROPERTY_OR_LABELS_EXPR`, before its `NODE_LABELS`.
 fn parse_is_label(p: &mut Parser) {
     p.start_node(SyntaxKind::PROPERTY_OR_LABELS_EXPR);
-    p.start_node(SyntaxKind::NODE_LABELS);
     p.bump(); // IS
     p.skip_trivia();
+    p.eat(SyntaxKind::KW_NOT);
+    p.skip_trivia();
+    p.start_node(SyntaxKind::NODE_LABELS);
+    // `LABELED` is the optional keyword when a label follows; alone, it is
+    // the label. A keyword after it is the next clause (`n IS LABELED
+    // RETURN n`), so a label named like a keyword needs backticks here.
+    if p.at_bare_word("LABELED")
+        && matches!(
+            p.peek_next_non_trivia(),
+            Some(
+                SyntaxKind::IDENT
+                    | SyntaxKind::ESCAPED_IDENT
+                    | SyntaxKind::L_PAREN
+                    | SyntaxKind::BANG
+                    | SyntaxKind::DOLLAR
+                    | SyntaxKind::PERCENT
+            )
+        )
+    {
+        p.bump();
+        p.skip_trivia();
+    }
     parse_label_expression(
         p,
         SyntaxKind::NODE_LABEL,
@@ -1682,7 +1711,7 @@ fn parse_node_pattern_for_atom(p: &mut Parser) {
     p.start_node(SyntaxKind::NODE_PATTERN);
     p.bump(); // (
     p.skip_trivia();
-    if p.at(SyntaxKind::IDENT) || p.at(SyntaxKind::ESCAPED_IDENT) || is_keyword_as_name(p) {
+    if at_pattern_variable(p) {
         p.start_node(SyntaxKind::VARIABLE);
         p.start_node(SyntaxKind::SYMBOLIC_NAME);
         p.bump();
@@ -2142,6 +2171,9 @@ pub fn parse_clause(p: &mut Parser) {
         }
         SyntaxKind::KW_MATCH | SyntaxKind::KW_OPTIONAL => parse_match_clause(p),
         SyntaxKind::KW_RETURN => parse_return_clause(p),
+        SyntaxKind::KW_FILTER => parse_filter_clause(p),
+        SyntaxKind::KW_FOR if at_for_clause(p) => parse_for_clause(p),
+        SyntaxKind::IDENT if at_let_clause(p) => parse_let_clause(p),
         SyntaxKind::IDENT if p.at_bare_word("INSERT") => parse_create_pattern(p),
         SyntaxKind::IDENT if p.at_bare_word("NODETACH") => parse_delete_clause(p),
         SyntaxKind::KW_ORDER | SyntaxKind::KW_SKIP | SyntaxKind::KW_LIMIT => {
@@ -2331,6 +2363,106 @@ fn parse_order_skip_limit_clause(p: &mut Parser) {
     p.start_node(SyntaxKind::PROJECTION_BODY);
     parse_order_skip_limit(p);
     p.builder.finish_node();
+    p.builder.finish_node();
+}
+
+/// Whether a keyword of `kind` after a projection item ends it or continues
+/// its expression (`RETURN all ORDER BY …`, `RETURN all AND x`), so an `ALL`
+/// before it is a name, not the modifier.
+fn ends_projection_item(kind: SyntaxKind) -> bool {
+    crate::parser::starts_clause(kind)
+        || matches!(
+            kind,
+            SyntaxKind::KW_AS
+                | SyntaxKind::KW_ORDER
+                | SyntaxKind::KW_SKIP
+                | SyntaxKind::KW_LIMIT
+                | SyntaxKind::KW_WHERE
+                | SyntaxKind::KW_UNION
+                | SyntaxKind::KW_AND
+                | SyntaxKind::KW_OR
+                | SyntaxKind::KW_XOR
+                | SyntaxKind::KW_IS
+                | SyntaxKind::KW_IN
+                | SyntaxKind::KW_STARTS
+                | SyntaxKind::KW_ENDS
+                | SyntaxKind::KW_CONTAINS
+        )
+}
+
+/// Whether `LET` at the current position starts Cypher 25's `letClause`:
+/// `LET name = …`.
+pub(crate) fn at_let_clause(p: &Parser) -> bool {
+    p.at_bare_word("LET")
+        && p.peek_next_non_trivia().is_some_and(|kind| {
+            matches!(kind, SyntaxKind::IDENT | SyntaxKind::ESCAPED_IDENT)
+                || keyword_can_be_name(kind)
+        })
+        && nth_significant_kind(p, 2) == Some(SyntaxKind::EQ)
+}
+
+/// Whether `FOR` at the current position starts Cypher 25's `forListClause`
+/// (`FOR name IN …`), not the `FOR 2 SECONDS` of `ON ERROR RETRY`.
+pub(crate) fn at_for_clause(p: &Parser) -> bool {
+    p.at(SyntaxKind::KW_FOR)
+        && p.peek_next_non_trivia().is_some_and(|kind| {
+            matches!(kind, SyntaxKind::IDENT | SyntaxKind::ESCAPED_IDENT)
+                || keyword_can_be_name(kind)
+        })
+}
+
+/// Cypher 25's `FILTER [WHERE] expr`, which means `WITH * WHERE expr`: a
+/// `WITH_CLAUSE` without `WITH` and items, with a `WHERE_CLAUSE`.
+fn parse_filter_clause(p: &mut Parser) {
+    p.start_node(SyntaxKind::WITH_CLAUSE);
+    p.bump(); // FILTER
+    p.skip_trivia();
+    p.start_node(SyntaxKind::PROJECTION_BODY);
+    p.builder.finish_node();
+    p.start_node(SyntaxKind::WHERE_CLAUSE);
+    p.eat(SyntaxKind::KW_WHERE);
+    p.skip_trivia();
+    expr_bp(p, Prec::MIN);
+    p.builder.finish_node();
+    p.builder.finish_node();
+}
+
+/// Cypher 25's `LET name = expr, …`, which means `WITH *, expr AS name, …`:
+/// a `WITH_CLAUSE` without `WITH` whose items are `name = expr`.
+fn parse_let_clause(p: &mut Parser) {
+    p.start_node(SyntaxKind::WITH_CLAUSE);
+    p.bump(); // LET
+    p.skip_trivia();
+    p.start_node(SyntaxKind::PROJECTION_BODY);
+    p.start_node(SyntaxKind::PROJECTION_ITEMS);
+    loop {
+        p.start_node(SyntaxKind::PROJECTION_ITEM);
+        parse_schema_variable(p);
+        p.expect(SyntaxKind::EQ);
+        p.skip_trivia();
+        expr_bp(p, Prec::MIN);
+        p.builder.finish_node();
+        p.skip_trivia();
+        if !p.eat(SyntaxKind::COMMA) {
+            break;
+        }
+        p.skip_trivia();
+    }
+    p.builder.finish_node();
+    p.builder.finish_node();
+    p.builder.finish_node();
+}
+
+/// Cypher 25's `FOR name IN list`, which means `UNWIND list AS name`: an
+/// `UNWIND_CLAUSE` with the variable first.
+fn parse_for_clause(p: &mut Parser) {
+    p.start_node(SyntaxKind::UNWIND_CLAUSE);
+    p.bump(); // FOR
+    p.skip_trivia();
+    parse_schema_variable(p);
+    p.expect(SyntaxKind::KW_IN);
+    p.skip_trivia();
+    expr_bp(p, Prec::MIN);
     p.builder.finish_node();
 }
 
@@ -2956,7 +3088,7 @@ fn parse_relationship_detail(p: &mut Parser) {
     p.start_node(SyntaxKind::RELATIONSHIP_DETAIL);
     p.bump();
     p.skip_trivia();
-    if p.at(SyntaxKind::IDENT) || p.at(SyntaxKind::ESCAPED_IDENT) || is_keyword_as_name(p) {
+    if at_pattern_variable(p) {
         p.start_node(SyntaxKind::VARIABLE);
         p.start_node(SyntaxKind::SYMBOLIC_NAME);
         p.bump();
@@ -3033,11 +3165,32 @@ fn parse_relationship_detail(p: &mut Parser) {
     p.builder.finish_node();
 }
 
+/// Whether a node or relationship pattern's variable starts here. Neo4j
+/// reads `WHERE` there as the keyword (`(WHERE n.x > 1)`, also `(WHERE $p)`
+/// and `(WHERE {…}…)`), unless what follows cannot start an expression
+/// (`(where)`, `(where:A)`).
+fn at_pattern_variable(p: &Parser) -> bool {
+    if p.at(SyntaxKind::KW_WHERE) {
+        return matches!(
+            nth_significant_kind(p, 1),
+            Some(
+                SyntaxKind::R_PAREN
+                    | SyntaxKind::R_BRACKET
+                    | SyntaxKind::COLON
+                    | SyntaxKind::STAR
+                    | SyntaxKind::KW_IS
+                    | SyntaxKind::KW_WHERE
+            )
+        );
+    }
+    p.at(SyntaxKind::IDENT) || p.at(SyntaxKind::ESCAPED_IDENT) || is_keyword_as_name(p)
+}
+
 fn parse_node_pattern(p: &mut Parser) {
     p.start_node(SyntaxKind::NODE_PATTERN);
     p.bump();
     p.skip_trivia();
-    if p.at(SyntaxKind::IDENT) || p.at(SyntaxKind::ESCAPED_IDENT) || is_keyword_as_name(p) {
+    if at_pattern_variable(p) {
         p.start_node(SyntaxKind::VARIABLE);
         p.start_node(SyntaxKind::SYMBOLIC_NAME);
         p.bump();
@@ -3096,10 +3249,63 @@ fn parse_node_pattern(p: &mut Parser) {
 fn parse_projection_body(p: &mut Parser) {
     p.start_node(SyntaxKind::PROJECTION_BODY);
     p.skip_trivia();
-    p.eat(SyntaxKind::KW_DISTINCT);
+    // `ALL` (Cypher 25) is the default of `DISTINCT`; before `(` it is the
+    // `all(…)` quantifier.
+    // `ALL` (Cypher 25) is the default of `DISTINCT`. It is the modifier only
+    // where an item starts after it; `all(…)`, `all.x` or `all + 1` read a
+    // name or the quantifier.
+    if !p.eat(SyntaxKind::KW_DISTINCT)
+        && p.at(SyntaxKind::KW_ALL)
+        && p.peek_next_non_trivia().is_some_and(|kind| {
+            matches!(
+                kind,
+                SyntaxKind::IDENT
+                    | SyntaxKind::ESCAPED_IDENT
+                    | SyntaxKind::INTEGER
+                    | SyntaxKind::FLOAT
+                    | SyntaxKind::STRING
+                    | SyntaxKind::DOLLAR
+                    | SyntaxKind::STAR
+                    | SyntaxKind::L_BRACE
+                    | SyntaxKind::TRUE_KW
+                    | SyntaxKind::FALSE_KW
+                    | SyntaxKind::NULL_KW
+            ) || (keyword_can_be_name(kind) && !ends_projection_item(kind))
+        })
+        && !peek_texts(p, 1).first().is_some_and(|word| {
+            ["GROUP", "OFFSET", "LET"]
+                .iter()
+                .any(|w| word.eq_ignore_ascii_case(w))
+        })
+    {
+        p.bump();
+    }
     p.skip_trivia();
     parse_projection_items(p);
     p.skip_trivia();
+    // `GROUP BY ()`, `GROUP BY ALL` or `GROUP BY e, …` (Cypher 25).
+    if p.at_bare_word("GROUP") && p.peek_next_non_trivia() == Some(SyntaxKind::KW_BY) {
+        p.start_node(SyntaxKind::GROUP_BY);
+        p.bump();
+        p.skip_trivia();
+        p.bump(); // BY
+        p.skip_trivia();
+        if p.at(SyntaxKind::L_PAREN) && p.peek_next_non_trivia() == Some(SyntaxKind::R_PAREN) {
+            p.bump();
+            p.skip_trivia();
+            p.bump();
+        } else if !p.eat(SyntaxKind::KW_ALL) {
+            expr_bp(p, Prec::MIN);
+            p.skip_trivia();
+            while p.eat(SyntaxKind::COMMA) {
+                p.skip_trivia();
+                expr_bp(p, Prec::MIN);
+                p.skip_trivia();
+            }
+        }
+        p.builder.finish_node();
+        p.skip_trivia();
+    }
     parse_order_skip_limit(p);
     p.builder.finish_node();
 }
@@ -3664,12 +3870,15 @@ fn skip_stray_token(p: &mut Parser, reported: &mut bool) {
 }
 
 fn is_clause_start_for_subquery(p: &Parser) -> bool {
-    p.at_bare_word("INSERT")
+    at_let_clause(p)
+        || at_for_clause(p)
+        || p.at_bare_word("INSERT")
         || (p.at_bare_word("NODETACH") && p.peek_next_non_trivia() == Some(SyntaxKind::KW_DELETE))
         || p.at_bare_word("OFFSET")
         || matches!(
             p.current_kind(),
-            SyntaxKind::KW_MATCH
+            SyntaxKind::KW_FILTER
+                | SyntaxKind::KW_MATCH
                 | SyntaxKind::KW_RETURN
                 | SyntaxKind::KW_WITH
                 | SyntaxKind::KW_UNWIND

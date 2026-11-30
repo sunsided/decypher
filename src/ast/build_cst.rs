@@ -925,13 +925,15 @@ fn build_with(c: WithClause) -> Result<ast_c::With> {
         .and_then(|w| w.expr())
         .map(build_expression)
         .transpose()?;
-    // A clause of its own `ORDER BY` / `SKIP` / `LIMIT` has no `WITH` and
-    // means `WITH *` (see `parse_order_skip_limit_clause`).
+    // `FILTER`, `LET` (Cypher 25) and a clause of its own `ORDER BY` / `SKIP`
+    // / `LIMIT` are `WITH_CLAUSE`s without `WITH`; they keep every variable,
+    // as `WITH *` does.
     let implicit_star = !c
         .syntax()
         .children_with_tokens()
         .any(|t| t.kind() == SyntaxKind::KW_WITH);
     Ok(ast_c::With {
+        group_by: proj.group_by,
         distinct: proj.distinct,
         star: proj.star || implicit_star,
         items: proj.items,
@@ -962,6 +964,7 @@ fn build_return(c: ReturnClause) -> Result<ast_c::Return> {
         }
     };
     Ok(ast_c::Return {
+        group_by: proj.group_by,
         distinct: proj.distinct,
         star: proj.star,
         items: proj.items,
@@ -1006,6 +1009,7 @@ fn build_foreach(c: ForeachClause) -> Result<ast_c::Foreach> {
 // ── Projection ───────────────────────────────────────────────────────
 
 struct ProjResult {
+    group_by: Option<ast_c::GroupBy>,
     distinct: bool,
     star: bool,
     items: Vec<ast_c::ProjectionItem>,
@@ -1027,7 +1031,25 @@ fn build_projection_body(body: ProjectionBody) -> Result<ProjResult> {
         .limit()
         .and_then(|l| l.expr().map(build_expression))
         .transpose()?;
+    let group_by = body
+        .syntax()
+        .children()
+        .find(|n| n.kind() == SyntaxKind::GROUP_BY)
+        .map(|g| -> Result<ast_c::GroupBy> {
+            if g.children_with_tokens()
+                .any(|t| t.kind() == SyntaxKind::KW_ALL)
+            {
+                return Ok(ast_c::GroupBy::All);
+            }
+            let keys = expressions::comma_separated_exprs(&g)
+                .into_iter()
+                .map(build_expression)
+                .collect::<Result<Vec<_>>>()?;
+            Ok(ast_c::GroupBy::Keys(keys))
+        })
+        .transpose()?;
     Ok(ProjResult {
+        group_by,
         distinct,
         star,
         items: items?,
@@ -1878,11 +1900,23 @@ fn finish_binary_expr(
                         .ok_or_else(|| internal("missing postfix label expression", sp))
                 })
                 .collect();
-            Ok(ast_c::Expression::NodeLabels {
+            let check = ast_c::Expression::NodeLabels {
                 base: Box::new(lhs),
                 labels: labels?,
                 span: sp,
-            })
+            };
+            // `n IS NOT A` (Cypher 25) is `NOT n:A`.
+            if b.syntax()
+                .children_with_tokens()
+                .any(|t| t.kind() == SyntaxKind::KW_NOT)
+            {
+                return Ok(ast_c::Expression::UnaryOp {
+                    op: ast_c::UnaryOperator::Not,
+                    operand: Box::new(check),
+                    span: sp,
+                });
+            }
+            Ok(check)
         }
         // A slice (`[start..end]`, `[..end]`, `[start..]`, `[..]`) may have
         // no bound at all, so it is built before the right-hand side is
@@ -3727,6 +3761,7 @@ fn build_return_body(rc: ReturnClause) -> Result<ast_c::ReturnBody> {
         .ok_or_else(|| internal("missing projection", span_of(rc.syntax())))?;
     Ok(ast_c::ReturnBody {
         distinct: proj.distinct,
+        star: proj.star,
         items: proj.items,
         order: proj.order,
         skip: proj.skip,

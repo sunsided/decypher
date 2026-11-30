@@ -2274,6 +2274,236 @@ fn rt_open_list_slice() {
     ));
 }
 
+/// `RETURN *` after `SHOW … YIELD` keeps its star, alone and before items
+/// (#204).
+///
+/// Unit: `ToCypher::to_cypher` / `parse`
+/// Precondition: `SHOW INDEXES … YIELD … RETURN *`, `SHOW CONSTRAINTS …`,
+///               `RETURN *, name AS n` and `RETURN DISTINCT * ORDER BY …`.
+/// Expectation: Each prints as written and round-trips; the `ReturnBody`
+///              has `star` set.
+#[test]
+fn rt_show_return_star() {
+    for query in [
+        "SHOW INDEXES YIELD name, type, labelsOrTypes, properties RETURN *;",
+        "SHOW CONSTRAINTS YIELD name RETURN *;",
+        "SHOW INDEXES YIELD name RETURN *, name AS n;",
+        "SHOW INDEXES YIELD name RETURN DISTINCT * ORDER BY name LIMIT 2;",
+    ] {
+        let parsed = decypher::parse(query).unwrap();
+        check!(parsed.to_cypher() == query, "query: {query}");
+        roundtrip(query);
+        let star = match parsed.statements.as_slice() {
+            [decypher::ast::QueryBody::Show(show)] => {
+                show.return_clause.as_ref().is_some_and(|r| r.star)
+            }
+            _ => false,
+        };
+        check!(star, "query: {query}");
+    }
+}
+
+/// Cypher 25's `FILTER`, `LET`, `FOR`, `RETURN ALL` and `GROUP BY` parse
+/// and print in their Cypher 5 form (#183).
+///
+/// Unit: `ToCypher::to_cypher` / `parse`
+/// Precondition: Each clause, plus names (`let`, `all`, `filter`, `for`)
+///               that must stay names, and `RETRY FOR 2 SECONDS`.
+/// Expectation: `FILTER` prints as `WITH * WHERE`, `LET` as `WITH *, … AS`,
+///              `FOR` as `UNWIND`; `ALL` is dropped; `GROUP BY` prints as
+///              written; the names round-trip.
+#[test]
+fn rt_gql_clauses() {
+    for (query, printed) in [
+        (
+            "MATCH (n) FILTER n.x > 1 RETURN n;",
+            "MATCH (n) WITH * WHERE n.x > 1 RETURN n;",
+        ),
+        (
+            "MATCH (n) FILTER WHERE n.x > 1 RETURN n;",
+            "MATCH (n) WITH * WHERE n.x > 1 RETURN n;",
+        ),
+        (
+            "MATCH (n) LET x = n.a, y = 2 RETURN x, y;",
+            "MATCH (n) WITH *, n.a AS x, 2 AS y RETURN x, y;",
+        ),
+        ("FOR x IN [1, 2] RETURN x;", "UNWIND [1, 2] AS x RETURN x;"),
+        (
+            "LET count = 1 RETURN count;",
+            "WITH *, 1 AS `count` RETURN `count`;",
+        ),
+        ("MATCH (n) RETURN ALL n;", "MATCH (n) RETURN n;"),
+        (
+            "MATCH (n) RETURN n.a AS a, count(*) AS c GROUP BY a;",
+            "MATCH (n) RETURN n.a AS a, COUNT(*) AS c GROUP BY a;",
+        ),
+        (
+            "MATCH (n) RETURN count(*) AS c GROUP BY ();",
+            "MATCH (n) RETURN COUNT(*) AS c GROUP BY ();",
+        ),
+        (
+            "MATCH (n) WITH n.a AS a, count(*) AS c GROUP BY ALL RETURN a;",
+            "MATCH (n) WITH n.a AS a, COUNT(*) AS c GROUP BY ALL RETURN a;",
+        ),
+        (
+            "MATCH (n) WITH n AS let LET y = 1 RETURN y;",
+            "MATCH (n) WITH n AS let WITH *, 1 AS y RETURN y;",
+        ),
+        (
+            "WITH 1 AS all RETURN all + 1 AS y;",
+            "WITH 1 AS `all` RETURN `all` + 1 AS y;",
+        ),
+        (
+            "WITH 1 AS filter RETURN filter;",
+            "WITH 1 AS filter RETURN filter;",
+        ),
+        (
+            "WITH 1 AS all RETURN all ORDER BY all;",
+            "WITH 1 AS `all` RETURN `all` ORDER BY `all`;",
+        ),
+        (
+            "WITH 1 AS all RETURN all OFFSET 1;",
+            "WITH 1 AS `all` RETURN `all` SKIP 1;",
+        ),
+        (
+            "WITH 1 AS all WITH all WHERE all > 0 RETURN all UNION RETURN 2 AS all;",
+            "WITH 1 AS `all` WITH `all` WHERE `all` > 0 RETURN `all` UNION RETURN 2 AS `all`;",
+        ),
+        (
+            "MATCH (n) RETURN ALL NOT n.x AS a;",
+            "MATCH (n) RETURN NOT n.x AS a;",
+        ),
+        (
+            "RETURN ALL all(x IN [1] WHERE x > 0) AS a;",
+            "RETURN ALL(x IN [1] WHERE x > 0) AS a;",
+        ),
+        (
+            "MATCH (n) WITH n.a AS a, n.x = 1 AS eq RETURN eq;",
+            "MATCH (n) WITH n.a AS a, n.x = 1 AS eq RETURN eq;",
+        ),
+        (
+            "UNWIND [1] AS x CALL { WITH x CREATE (:A) } IN TRANSACTIONS ON ERROR RETRY FOR 2 SECONDS THEN FAIL RETURN 1 AS y;",
+            "UNWIND [1] AS x CALL { WITH x CREATE (:A) } IN TRANSACTIONS ON ERROR RETRY FOR 2 SECONDS THEN FAIL RETURN 1 AS y;",
+        ),
+        (
+            "WITH [1] AS for UNWIND for AS x RETURN x;",
+            "WITH [1] AS for UNWIND for AS x RETURN x;",
+        ),
+    ] {
+        let emitted = decypher::parse(query).unwrap().to_cypher();
+        check!(emitted == printed, "query: {query}");
+        roundtrip(printed);
+    }
+}
+
+/// Cypher 25's `IS [NOT] [LABELED]` label predicate prints as `n:A` or
+/// `NOT n:A`, and a pattern may start with `WHERE` (#183).
+///
+/// Unit: `ToCypher::to_cypher` / `parse`
+/// Precondition: `IS NOT A`, `IS LABELED A`, `IS NOT LABELED A|B`, a label
+///               named `LABELED`, the other `IS NOT` predicates, `(WHERE …)`
+///               and `[WHERE …]`, and a variable named `where`.
+/// Expectation: Label predicates print in colon form, negated with `NOT`;
+///              `IS NOT NULL` and friends keep their meaning; a pattern
+///              `WHERE` prints right after the bracket; `where` stays a name.
+#[test]
+fn rt_is_labeled_and_pattern_where() {
+    for (query, printed) in [
+        (
+            "MATCH (n) WHERE n IS NOT A RETURN n;",
+            "MATCH (n) WHERE NOT n:A RETURN n;",
+        ),
+        (
+            "MATCH (n) WHERE n IS LABELED A RETURN n;",
+            "MATCH (n) WHERE n:A RETURN n;",
+        ),
+        (
+            "MATCH (n) WHERE n IS NOT LABELED A|B RETURN n;",
+            "MATCH (n) WHERE NOT n:A|B RETURN n;",
+        ),
+        (
+            "MATCH (n) WHERE n IS LABELED RETURN n;",
+            "MATCH (n) WHERE n:LABELED RETURN n;",
+        ),
+        (
+            "MATCH (n) WHERE n.x = 1 AND n IS NOT A OR true RETURN n;",
+            "MATCH (n) WHERE n.x = 1 AND NOT n:A OR true RETURN n;",
+        ),
+        (
+            "MATCH (n) WHERE n IS NOT NULL RETURN n;",
+            "MATCH (n) WHERE n IS NOT NULL RETURN n;",
+        ),
+        (
+            "MATCH (n) WHERE n IS NOT TYPED INTEGER RETURN n;",
+            "MATCH (n) WHERE n IS NOT :: INTEGER RETURN n;",
+        ),
+        // `WHERE` right after the bracket is the keyword (Cypher 25).
+        (
+            "MATCH (WHERE true) RETURN 1 AS x;",
+            "MATCH (WHERE true) RETURN 1 AS x;",
+        ),
+        (
+            "MATCH ()-[WHERE true]->() RETURN 1 AS x;",
+            "MATCH ()-[WHERE true]->() RETURN 1 AS x;",
+        ),
+        (
+            "MATCH (n) WHERE (n)-->(WHERE true) RETURN n;",
+            "MATCH (n) WHERE (n)-->(WHERE true) RETURN n;",
+        ),
+        (
+            "MATCH (WHERE $p) RETURN 1 AS x;",
+            "MATCH (WHERE $p) RETURN 1 AS x;",
+        ),
+        (
+            "MATCH (WHERE {a: 1}.a = 1) RETURN 1 AS x;",
+            "MATCH (WHERE {a: 1}.a = 1) RETURN 1 AS x;",
+        ),
+        (
+            "MATCH (where /* c */) RETURN where;",
+            "MATCH (`where`) RETURN `where`;",
+        ),
+        (
+            "MATCH (n)-[where /* c */]->(m) RETURN where;",
+            "MATCH (n)-[`where`]->(m) RETURN `where`;",
+        ),
+        (
+            "MATCH (n)-[WHERE $p]->(m) RETURN n;",
+            "MATCH (n)-[WHERE $p]->(m) RETURN n;",
+        ),
+        (
+            "MATCH (n)-[WHERE {w: 1}.w = 1]->(m) RETURN n;",
+            "MATCH (n)-[WHERE {w: 1}.w = 1]->(m) RETURN n;",
+        ),
+        // A label named `NOT` sits inside the label expression and negates
+        // nothing.
+        ("MATCH (n IS NOT) RETURN n;", "MATCH (n:`NOT`) RETURN n;"),
+        (
+            "MATCH (n) WHERE n:NOT RETURN n;",
+            "MATCH (n) WHERE n:`NOT` RETURN n;",
+        ),
+        (
+            "MATCH (n) WHERE n IS NOT A&!(B) RETURN n;",
+            "MATCH (n) WHERE NOT n:A&!(B) RETURN n;",
+        ),
+        (
+            "MATCH (where) RETURN where;",
+            "MATCH (`where`) RETURN `where`;",
+        ),
+        (
+            "MATCH (where:A WHERE where.x = 1) RETURN where;",
+            "MATCH (`where`:A WHERE `where`.x = 1) RETURN `where`;",
+        ),
+        (
+            "MATCH (a)-[where]->(b) RETURN where;",
+            "MATCH (a)-[`where`]->(b) RETURN `where`;",
+        ),
+    ] {
+        let emitted = decypher::parse(query).unwrap().to_cypher();
+        check!(emitted == printed, "query: {query}");
+        roundtrip(printed);
+    }
+}
+
 /// An index, constraint or database name may be a keyword or a parameter
 /// (Neo4j's `commandNameExpression`), and `SHOW DATABASE` takes an optional
 /// name. A `FOREACH` variable may be a keyword.
