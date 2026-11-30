@@ -51,6 +51,23 @@ describe("parse", () => {
   it("rejects empty input", () => {
     assert.equal(parse("   ").ok, false);
   });
+
+  it("returns integers outside the safe range as decimal strings", () => {
+    // Collects every `{ Integer: … }` value in the tree.
+    const integers = (node) =>
+      node === null || typeof node !== "object"
+        ? []
+        : Object.entries(node).flatMap(([key, value]) =>
+            key === "Integer" ? [value] : integers(value),
+          );
+
+    for (const literal of ["9223372036854775807", "0x7FFFFFFFFFFFFFFF"]) {
+      const result = parse(`RETURN ${literal} AS x, 42 AS y`);
+      assert.equal(result.ok, true);
+      assert.deepEqual(integers(result.ast), ["9223372036854775807", 42]);
+    }
+    assert.deepEqual(integers(parse("RETURN 9007199254740991 AS x").ast), [9007199254740991]);
+  });
 });
 
 describe("validate", () => {

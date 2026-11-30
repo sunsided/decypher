@@ -10,6 +10,8 @@ are marked **Breaking** below.
 
 ### Added
 
+- `js-safe-integers` feature: with `serde`, AST integers beyond
+  ±(2^53 − 1) serialise as decimal strings. The wasm bindings enable it.
 - **Breaking:** Cypher 25's interpolated strings, `s'Hello {name}!'` and
   `S"sum: {1 + 2}"`, with nesting and `\{` / `\}` escapes; `s` right before
   a quote starts one, so `s + 'x'` stays a variable. The lexer gains modes
@@ -322,6 +324,13 @@ are marked **Breaking** below.
 - A `\u` escape in a string takes exactly four hex digits and `\U` eight,
   as the lexer reads them: `'\u0041BC'` is `ABC`. Both read up to eight
   digits, so `\u` before a hex digit failed with `InvalidEscape`.
+- An empty `CALL { }` or `COLLECT { }` body is a syntax error ("expected
+  subquery clause"); it was an internal error, "query is missing clauses".
+- The wasm `parse()` threw "can't be represented as a JavaScript number" on
+  valid queries with an integer beyond ±(2^53 − 1), such as
+  `RETURN 9223372036854775807`. Such integers are now decimal strings in the
+  AST; others stay numbers. A result that still cannot be converted comes
+  back as `{ ok: false, errors }` instead of an exception.
 - **Breaking:** `CALL { … }` without a scope clause sees only the outer
   variables its leading importing `WITH` names, as the Cypher 25 and
   Cypher 5 manuals require ("Variables from the outer scope must be

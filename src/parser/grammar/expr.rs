@@ -1526,7 +1526,7 @@ fn parse_atom(p: &mut Parser) {
                 p.skip_trivia();
                 p.bump(); // {
                 p.skip_trivia();
-                parse_regular_query_body(p);
+                parse_subquery_body(p);
                 p.expect(SyntaxKind::R_BRACE);
                 p.builder.finish_node();
             } else if next == Some(SyntaxKind::L_BRACE) {
@@ -4173,7 +4173,7 @@ fn parse_call_subquery(p: &mut Parser) {
         p.bump();
         p.skip_trivia();
         // The inner query, with `UNION`, `NEXT` and `WHEN`.
-        parse_regular_query_body(p);
+        parse_subquery_body(p);
         p.expect(SyntaxKind::R_BRACE);
     } else {
         p.error_here(&[Expected::Symbol(Cow::Borrowed("{"))]);
@@ -4320,21 +4320,6 @@ fn at_in_transactions_end(p: &Parser) -> bool {
         || p.at_bare_word("DISJOINT")
         || p.is_clause_start()
         || at_query_end(p)
-}
-
-/// [`parse_regular_query_body_unguarded`] within the nesting limit (see `MAX_NESTING`).
-fn parse_regular_query_body(p: &mut Parser) {
-    // Building a subquery level takes several times the stack of an
-    // expression level, so it counts `SUBQUERY_WEIGHT` levels.
-    if !p.enter_weighted(SUBQUERY_WEIGHT) {
-        return;
-    }
-    parse_regular_query_body_unguarded(p);
-    p.leave_weighted(SUBQUERY_WEIGHT);
-}
-
-fn parse_regular_query_body_unguarded(p: &mut Parser) {
-    parse_next_statement(p, parse_query_part);
 }
 
 /// Parses the clauses of one single query in braces: until `UNION`, `NEXT`,

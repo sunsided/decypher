@@ -107,7 +107,13 @@ pub enum PathSelectorKind {
 #[cfg_attr(feature = "serde", derive(serde::Serialize))]
 pub enum SelectorCount {
     /// `SHORTEST 2`
-    Literal(i64),
+    Literal(
+        #[cfg_attr(
+            feature = "js-safe-integers",
+            serde(serialize_with = "crate::ast::js_int::serialize")
+        )]
+        i64,
+    ),
     /// `SHORTEST $k`
     Parameter(crate::ast::expr::Parameter),
 }
@@ -270,8 +276,16 @@ pub struct RelationshipDetail {
 #[cfg_attr(feature = "serde", derive(serde::Serialize))]
 pub struct RangeLiteral {
     /// Minimum number of hops (inclusive), or `None` for 0/unspecified.
+    #[cfg_attr(
+        feature = "js-safe-integers",
+        serde(serialize_with = "crate::ast::js_int::option")
+    )]
     pub start: Option<i64>,
     /// Maximum number of hops (inclusive), or `None` for unbounded.
+    #[cfg_attr(
+        feature = "js-safe-integers",
+        serde(serialize_with = "crate::ast::js_int::option")
+    )]
     pub end: Option<i64>,
     /// Byte-offset span of the range literal.
     pub span: Span,
@@ -284,8 +298,16 @@ pub struct RangeLiteral {
 #[cfg_attr(feature = "serde", derive(serde::Serialize))]
 pub struct Quantifier {
     /// Minimum number of repetitions, or `None`.
+    #[cfg_attr(
+        feature = "js-safe-integers",
+        serde(serialize_with = "crate::ast::js_int::option")
+    )]
     pub start: Option<i64>,
     /// Maximum number of repetitions, or `None` for unbounded.
+    #[cfg_attr(
+        feature = "js-safe-integers",
+        serde(serialize_with = "crate::ast::js_int::option")
+    )]
     pub end: Option<i64>,
     /// Byte-offset span of the quantifier.
     pub span: Span,
