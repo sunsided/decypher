@@ -2889,3 +2889,251 @@ fn rt_local_definitions() {
         [decypher::ast::QueryBody::SingleQuery(_)]
     ));
 }
+
+/// Keywords that the parser accepts as names (`keyword_can_be_name`), in
+/// source spelling. The lexer kinds `CALL {` and `IN TRANSACTIONS` span
+/// several words, so they are not single names.
+const KEYWORD_NAMES: &[&str] = &[
+    "ACCESS",
+    "ADD",
+    "ALL",
+    "AND",
+    "ANY",
+    "AS",
+    "ASC",
+    "ASCENDING",
+    "BREAK",
+    "BY",
+    "CALL",
+    "CASE",
+    "CONTAINS",
+    "CONTINUE",
+    "CONSTRAINT",
+    "CONSTRAINTS",
+    "CREATE",
+    "DATABASE",
+    "DATABASES",
+    "DELETE",
+    "DESC",
+    "DESCENDING",
+    "DETACH",
+    "DISTINCT",
+    "DO",
+    "DROP",
+    "ELSE",
+    "END",
+    "ENDS",
+    "ERROR",
+    "EXISTS",
+    "EXTRACT",
+    "FAIL",
+    "FILTER",
+    "FOR",
+    "FOREACH",
+    "EACH",
+    "FUNCTIONS",
+    "GRAPH",
+    "FULLTEXT",
+    "IF",
+    "IN",
+    "INDEX",
+    "INDEXES",
+    "IS",
+    "KEY",
+    "LIMIT",
+    "LOOKUP",
+    "MANDATORY",
+    "MATCH",
+    "MERGE",
+    "NODE",
+    "NONE",
+    "NOT",
+    "OF",
+    "ON",
+    "OPTIONAL",
+    "OPTIONS",
+    "OR",
+    "ORDER",
+    "POINT",
+    "PROCEDURES",
+    "PROPERTY",
+    "RANGE",
+    "REDUCE",
+    "REMOVE",
+    "REQUIRE",
+    "RETURN",
+    "ROWS",
+    "SCALAR",
+    "SET",
+    "SHOW",
+    "SINGLE",
+    "SKIP",
+    "STARTS",
+    "TEXT",
+    "THEN",
+    "TRANSACTIONS",
+    "TYPE",
+    "TYPES",
+    "UNION",
+    "UNIQUE",
+    "UNWIND",
+    "USE",
+    "WHEN",
+    "WHERE",
+    "WITH",
+    "XOR",
+    "YIELD",
+    "COUNT",
+    "CONCURRENTLY",
+    "FROM",
+    "HEADERS",
+    "LOAD",
+    "CSV",
+    "FINISH",
+    "FIELDTERMINATOR",
+];
+
+/// Whether `query` parses, and its printed form parses and prints the same
+/// again. Unlike [`roundtrip`] this ignores spans, which shift where the
+/// printer quotes a name or rewrites a clause (`FILTER` to `WITH * WHERE`).
+fn reprints(query: &str) -> bool {
+    let Ok(ast) = parse(query) else {
+        return false;
+    };
+    let printed = ast.to_cypher();
+    parse(&printed).is_ok_and(|ast| ast.to_cypher() == printed)
+}
+
+/// A keyword usable as a name is a variable in every binding position.
+///
+/// Unit: `parse` (variable positions) / `ToCypher::to_cypher`
+/// Precondition: Each keyword that may be a name is bound by `REMOVE`, a
+/// named path, a pattern comprehension, `FOREACH`, `UNWIND` and `SET`.
+/// Expectation: Every query parses, and its printed form parses and prints
+/// the same again.
+#[test]
+fn rt_keyword_names_in_every_variable_position() {
+    // The names are only bound here, not read: as an expression some of
+    // them start something else (`RETURN case`, `RETURN not`, `RETURN
+    // distinct`), which is ambiguous in that position, not in these.
+    let templates = [
+        "MATCH (v) REMOVE v:L RETURN 1",
+        "MATCH v = (a)-->(b) RETURN 1",
+        "RETURN [v = (a)-->() | 1]",
+        "FOREACH (v IN [1] | CREATE (:L))",
+        "UNWIND [1] AS v RETURN 1",
+        "MATCH (v) SET v:L RETURN 1",
+    ];
+    let failed: Vec<String> = KEYWORD_NAMES
+        .iter()
+        .flat_map(|word| templates.map(|t| t.replace('v', &word.to_lowercase())))
+        .filter(|query| !reprints(query))
+        .collect();
+    check!(failed.is_empty(), "{failed:#?}");
+}
+
+/// Every clause start is a clause, not a graph name, a stray token or a
+/// name, after `USE g`, at the start of `CALL { … }` and after `RETURN all`.
+///
+/// Unit: `parse` (`Parser::is_clause_start` and its users)
+/// Precondition: Each clause the Neo4j grammar allows in that position,
+/// keywords (`MATCH`, `FILTER`, `FOR`, `WHEN`, `UNION`, `LOAD CSV`,
+/// `FINISH`) and bare words (`LET`, `INSERT`, `OFFSET`, `NEXT`) alike.
+/// Expectation: Every query parses and prints the same again; `NEXT`,
+/// `UNION` and `WHEN` after a lone `USE g`, which is no query, fail.
+#[test]
+fn rt_clause_starts_after_use_call_and_return() {
+    let clauses = [
+        "MATCH (n) RETURN n",
+        "FILTER true RETURN 1 AS y",
+        "LET x = 1 RETURN x",
+        "FOR x IN [1] RETURN x",
+        "INSERT (n) RETURN n",
+        "OFFSET 1 RETURN 1 AS y",
+        "LOAD CSV FROM 'f' AS r RETURN r",
+        "FINISH",
+    ];
+    let mut queries: Vec<String> = Vec::new();
+    for clause in clauses {
+        queries.push(format!("USE g {clause}"));
+        queries.push(format!("CALL {{ {clause} }} RETURN 1 AS z"));
+    }
+    queries.extend(
+        [
+            "CALL { RETURN 1 AS x NEXT RETURN x } RETURN x",
+            "CALL { RETURN 1 AS x UNION RETURN 2 AS x } RETURN x",
+            "CALL { WHEN true THEN RETURN 1 AS x } RETURN x",
+            // After `RETURN` only a query may follow, or the projection's
+            // own `OFFSET`.
+            "WITH 1 AS all RETURN all NEXT RETURN 1 AS y",
+            "WITH 1 AS all RETURN all UNION RETURN 1 AS all",
+            "WITH 1 AS all RETURN all OFFSET 1",
+        ]
+        .map(String::from),
+    );
+    let failed: Vec<&String> = queries.iter().filter(|query| !reprints(query)).collect();
+    check!(failed.is_empty(), "{failed:#?}");
+    for query in [
+        "USE graph NEXT RETURN 1",
+        "USE graph UNION RETURN 1",
+        "USE graph WHEN true THEN RETURN 1 AS x",
+    ] {
+        check!(parse(query).is_err(), "query: {query}");
+    }
+}
+
+/// The audit's reproducers: clauses after `USE graph` and in `CALL { … }`,
+/// `NEXT` after `RETURN all`, and keyword-named variables.
+///
+/// Unit: `parse` / `ToCypher::to_cypher`
+/// Precondition: Each query failed to parse or was misread before.
+/// Expectation: Each parses and prints as given.
+#[test]
+fn rt_clause_keyword_reproducers() {
+    for (query, printed) in [
+        (
+            "CALL { LOAD CSV FROM 'f' AS r RETURN r } RETURN r",
+            "CALL { LOAD CSV FROM 'f' AS r RETURN r } RETURN r;",
+        ),
+        (
+            "USE graph FILTER true RETURN 1",
+            "USE graph WITH * WHERE true RETURN 1;",
+        ),
+        (
+            "USE graph LET x = 1 RETURN x",
+            "USE graph WITH *, 1 AS x RETURN x;",
+        ),
+        (
+            "USE graph FOR x IN [1] RETURN x",
+            "USE graph UNWIND [1] AS x RETURN x;",
+        ),
+        (
+            "USE graph OFFSET 1 RETURN 1",
+            "USE graph WITH * SKIP 1 RETURN 1;",
+        ),
+        (
+            "USE graph INSERT (n) RETURN n",
+            "USE graph INSERT (n) RETURN n;",
+        ),
+        (
+            "WITH 1 AS all RETURN all NEXT RETURN 1 AS y",
+            "WITH 1 AS `all` RETURN `all` NEXT RETURN 1 AS y;",
+        ),
+        (
+            "MATCH (from) REMOVE from:Person RETURN from",
+            "MATCH (from) REMOVE from:Person RETURN from;",
+        ),
+        (
+            "MATCH from = (a)-->(b) RETURN from",
+            "MATCH from = (a)-->(b) RETURN from;",
+        ),
+        (
+            "RETURN [from = (a)-->() | from]",
+            "RETURN [from = (a)-->() | from];",
+        ),
+    ] {
+        let emitted = parse(query).map(|ast| ast.to_cypher()).ok();
+        check!(emitted.as_deref() == Some(printed), "query: {query}");
+        roundtrip(printed);
+    }
+}
