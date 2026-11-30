@@ -850,6 +850,51 @@ fn analyze_match_and_path_modes() {
     check!(m.pattern.paths[0].mode.is_none());
 }
 
+/// `$any(…)` lowers to `LabelExpr::DynamicAny`; `$all(…)` and `$(…)` to
+/// `LabelExpr::Dynamic` (#176).
+///
+/// Unit: `analyze()`
+/// Precondition: A node pattern with each form.
+/// Expectation: The node's label expression is the matching variant.
+#[test]
+fn analyze_dynamic_any_all() {
+    use decypher::hir::LabelExpr;
+    let label = |query: &str| {
+        let hir = analyze(query).unwrap();
+        let m = find_match_operation(&hir.parts[0].operations);
+        m.pattern.nodes[0]
+            .label_expression
+            .clone()
+            .expect("a label expression")
+    };
+    check!(matches!(
+        label("MATCH (a:$any(['A'])) RETURN a"),
+        LabelExpr::DynamicAny(_)
+    ));
+    check!(matches!(
+        label("MATCH (a:$all(['A'])) RETURN a"),
+        LabelExpr::Dynamic(_)
+    ));
+    check!(matches!(
+        label("MATCH (a:$(['A'])) RETURN a"),
+        LabelExpr::Dynamic(_)
+    ));
+    // Relationship types lower the same way.
+    let hir = analyze("MATCH ()-[r:$any(['R', 'S'])]->() RETURN r").unwrap();
+    let m = find_match_operation(&hir.parts[0].operations);
+    check!(matches!(
+        m.pattern.relationships[0].type_expression,
+        Some(LabelExpr::DynamicAny(_))
+    ));
+    // `SET` and `REMOVE` keep only `$(…)`, as in Neo4j's grammar.
+    for query in [
+        "MATCH (n) SET n:$any(['A'])",
+        "MATCH (n) REMOVE n:$all(['A'])",
+    ] {
+        check!(decypher::parse(query).is_err(), "query: {query}");
+    }
+}
+
 /// `MATCH (n) SET n[$key] = $value RETURN n` lowers to a SetDynamicProperty item.
 ///
 /// Unit: `analyze()`

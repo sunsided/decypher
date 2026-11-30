@@ -1383,8 +1383,16 @@ impl ToCypher for LabelExpression {
         match self {
             LabelExpression::Static(sym) => sym.write_cypher(w),
             LabelExpression::Wildcard { .. } => write!(w, "%"),
-            LabelExpression::Dynamic { expression, .. } => {
-                write!(w, "$(")?;
+            LabelExpression::Dynamic {
+                quantifier,
+                expression,
+                ..
+            } => {
+                match quantifier {
+                    None => write!(w, "$(")?,
+                    Some(DynamicQuantifier::All) => write!(w, "$all(")?,
+                    Some(DynamicQuantifier::Any) => write!(w, "$any(")?,
+                }
                 expression.write_cypher(w)?;
                 write!(w, ")")
             }

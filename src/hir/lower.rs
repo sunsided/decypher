@@ -2194,6 +2194,11 @@ impl<'cfg> LoweringContext<'cfg> {
                 self.arenas.labels.intern(&sym.name, Id)
             }),
             LabelExpression::Wildcard { .. } => HirLabelExpr::Wildcard,
+            LabelExpression::Dynamic {
+                quantifier: Some(crate::ast::pattern::DynamicQuantifier::Any),
+                expression,
+                ..
+            } => HirLabelExpr::DynamicAny(self.lower_expr(expression)),
             LabelExpression::Dynamic { expression, .. } => {
                 HirLabelExpr::Dynamic(self.lower_expr(expression))
             }

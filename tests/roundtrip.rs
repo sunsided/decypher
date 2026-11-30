@@ -1976,3 +1976,27 @@ fn rt_match_and_path_modes() {
         roundtrip(printed);
     }
 }
+
+/// Round-trip `rt dynamic any all`: `$any(…)` and `$all(…)` labels and types
+/// (#176).
+///
+/// Unit: `ToCypher::to_cypher` / `parse`
+/// Precondition: Each form on nodes, relationships and in a label
+///               predicate, next to `$(…)` and a variable named `any`.
+/// Expectation: Each prints as written and round-trips.
+#[test]
+fn rt_dynamic_any_all() {
+    for query in [
+        "MATCH (a:$any(['A', 'B'])) RETURN a;",
+        "MATCH (a:$all(['A', 'B'])) RETURN a;",
+        "MATCH (a:$(['A'])) RETURN a;",
+        "MATCH ()-[r:$any(['R', 'S'])]->() RETURN r;",
+        "MATCH (a) WHERE a:$any(['A']) RETURN a;",
+        "MATCH (a:$any(['A'])|B) RETURN a;",
+        "WITH 'A' AS any MATCH (a:$(any)) RETURN a;",
+    ] {
+        roundtrip(query);
+        let emitted = decypher::parse(query).unwrap().to_cypher();
+        check!(emitted == query, "query: {query}");
+    }
+}

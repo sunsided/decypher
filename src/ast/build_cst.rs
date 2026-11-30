@@ -576,6 +576,17 @@ fn build_match(c: MatchClause) -> Result<ast_c::Match> {
     })
 }
 
+/// The `ANY` or `ALL` of a dynamic label `$any(…)` / `$all(…)`.
+fn dynamic_quantifier(
+    node: &rowan::SyntaxNode<crate::syntax::CypherLang>,
+) -> Option<ast_c::DynamicQuantifier> {
+    node.children_with_tokens().find_map(|t| match t.kind() {
+        SyntaxKind::KW_ANY => Some(ast_c::DynamicQuantifier::Any),
+        SyntaxKind::KW_ALL => Some(ast_c::DynamicQuantifier::All),
+        _ => None,
+    })
+}
+
 /// A `USING …` planner hint, from its `HINT` node.
 fn build_hint(h: &rowan::SyntaxNode<crate::syntax::CypherLang>) -> Result<ast_c::Hint> {
     let sp = span_of(h);
@@ -830,6 +841,7 @@ fn build_label_item(
                         .ok_or_else(|| internal("missing dynamic label expression", sp))
                         .and_then(build_expression)
                         .map(|expression| ast_c::LabelExpression::Dynamic {
+                            quantifier: None,
                             expression: Box::new(expression),
                             span: span_of(dynamic.syntax()),
                         }),
@@ -1561,6 +1573,7 @@ fn build_label_expr_node(node: LabelExprNode) -> Result<ast_c::LabelExpression> 
             }
             if let Some(dynamic) = atom.dynamic_label() {
                 return Ok(ast_c::LabelExpression::Dynamic {
+                    quantifier: dynamic_quantifier(dynamic.syntax()),
                     expression: Box::new(build_expression(
                         dynamic
                             .expression()
@@ -1571,6 +1584,7 @@ fn build_label_expr_node(node: LabelExprNode) -> Result<ast_c::LabelExpression> 
             }
             if let Some(dynamic) = atom.dynamic_rel_type() {
                 return Ok(ast_c::LabelExpression::Dynamic {
+                    quantifier: dynamic_quantifier(dynamic.syntax()),
                     expression: Box::new(build_expression(
                         dynamic
                             .expression()
