@@ -715,6 +715,10 @@ fn test_parenthesized_where_in_create() {
 #[test]
 fn test_no_internal_errors() {
     for query in [
+        // An empty `CALL { }` or `COLLECT { }` body.
+        "MATCH (a) CALL { } RETURN a",
+        "CALL { } RETURN 1",
+        "RETURN COLLECT { } AS c",
         // `SET` without a target.
         "MATCH (n) SET",
         "SET = 1",

@@ -272,6 +272,8 @@ are marked **Breaking** below.
 
 ### Fixed
 
+- An empty `CALL { }` or `COLLECT { }` body is a syntax error ("expected
+  subquery clause"); it was an internal error, "query is missing clauses".
 - The wasm `parse()` threw "can't be represented as a JavaScript number" on
   valid queries with an integer beyond ±(2^53 − 1), such as
   `RETURN 9223372036854775807`. Such integers are now decimal strings in the
