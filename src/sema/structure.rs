@@ -768,7 +768,16 @@ fn inline_predicates(element: &PatternElement) -> Vec<&Expression> {
                 .flatten()
                 .collect()
         }
-        PatternElement::Parenthesized { element: inner, .. } => inline_predicates(inner),
+        // The `WHERE` of a parenthesized path counts too: `CREATE` and
+        // `MERGE` cannot use one.
+        PatternElement::Parenthesized {
+            element: inner,
+            where_clause,
+        } => where_clause
+            .as_deref()
+            .into_iter()
+            .chain(inline_predicates(inner))
+            .collect(),
         PatternElement::Quantified { element, .. } => inline_predicates(element),
         PatternElement::Sequence(elements) => elements.iter().flat_map(inline_predicates).collect(),
     }

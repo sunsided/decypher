@@ -112,8 +112,10 @@ pub enum PatternElement {
     Parenthesized {
         /// The subpattern.
         element: Box<PatternElement>,
-        /// The `WHERE` predicate: checked on each repetition when the group
-        /// is quantified, and on the match otherwise.
+        /// The `WHERE` predicate. When a quantifier follows the parentheses
+        /// (`((a)-->(b) WHERE …)+`), it holds on each repetition; otherwise
+        /// it holds once, for the match (`(((a)-->(b))+ WHERE …)` tests the
+        /// group's lists).
         where_clause: Option<Box<Expression>>,
     },
     /// A quantified pattern `element{n,m}`.
