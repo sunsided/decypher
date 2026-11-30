@@ -27,6 +27,11 @@ are marked **Breaking** below.
     EUCLIDEAN)` and `vector_norm(…, EUCLIDEAN)`, and the key of
     `property_exists(n, key)`, are strings that print as written; they were
     read as variables (#182).
+### Fixed
+
+- The removed parameter syntax `{name}` is a syntax error (expected `:`)
+  with a hint to write `$name`; it was an internal error, "missing value".
+  A map entry without `:` is the same syntax error (#184).
 
 ### Added
 
