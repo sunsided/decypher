@@ -149,9 +149,10 @@ impl Local {
             LocalDefinition::Procedure(p) => {
                 outputs = match &p.outputs {
                     Some(fields) => Some(fields.iter().map(|f| f.name.name.name.clone()).collect()),
-                    // `RETURN *` and an unaliased expression have columns
-                    // that are not known here.
-                    None if p.body.final_return().is_some_and(|r| {
+                    // A body without a final `RETURN`, `RETURN *` and an
+                    // unaliased expression have columns that are not known
+                    // here.
+                    None if p.body.final_return().is_none_or(|r| {
                         r.star
                             || r.items.iter().any(|item| {
                                 item.alias.is_none()

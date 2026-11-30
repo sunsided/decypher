@@ -1554,6 +1554,7 @@ fn analyze_local_calls() {
         "DEFINE PROCEDURE p() { RETURN 1 AS a } CALL p() YIELD a RETURN a",
         // Columns that are not known are not checked.
         "DEFINE PROCEDURE p() { MATCH (n) RETURN * } CALL p() YIELD n RETURN n",
+        "DEFINE PROCEDURE p() { MATCH (n) SET n.x = 1 } CALL p() YIELD x RETURN x",
         // A local function hides a built-in, here one of a different arity.
         "DEFINE FUNCTION abs(x, y) = x RETURN abs(1, 2) AS r",
         "DEFINE FUNCTION f(a) = a CALL { RETURN f(1) AS x } RETURN x",
