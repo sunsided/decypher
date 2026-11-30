@@ -1735,3 +1735,47 @@ fn rt_in_transactions_options() {
         decypher::parse(format!("{call} IN CONCURRENTLY TRANSACTIONS RETURN x").as_str()).is_err()
     );
 }
+
+/// Round-trip `rt keyword names`: keywords, `TRUE`, `FALSE` and `NULL`
+/// included, as property keys, labels and relationship types (#180).
+///
+/// Unit: `ToCypher::to_cypher` / `parse`
+/// Precondition: Such names after `.`, after `:` in patterns, label
+///               predicates and `SET`/`REMOVE`.
+/// Expectation: They parse as names and print escaped; `WHERE` after a
+///              label still starts a predicate.
+#[test]
+fn rt_keyword_names() {
+    for (query, printed) in [
+        (
+            "MATCH (n) RETURN n.true AS a, n.null AS b, n.where AS c;",
+            "MATCH (n) RETURN n.`true` AS a, n.`null` AS b, n.`where` AS c;",
+        ),
+        ("MATCH (n:Null) RETURN n;", "MATCH (n:`Null`) RETURN n;"),
+        ("MATCH (n:Where) RETURN n;", "MATCH (n:`Where`) RETURN n;"),
+        (
+            "MATCH (n:TRUE:FALSE) RETURN n;",
+            "MATCH (n:`TRUE`:`FALSE`) RETURN n;",
+        ),
+        (
+            "MATCH ()-[r:NULL]->() RETURN r;",
+            "MATCH ()-[r:`NULL`]->() RETURN r;",
+        ),
+        (
+            "MATCH (n) WHERE n:Null RETURN n;",
+            "MATCH (n) WHERE n:`Null` RETURN n;",
+        ),
+        (
+            "MATCH (n) SET n:Null RETURN n;",
+            "MATCH (n) SET n:`Null` RETURN n;",
+        ),
+        (
+            "MATCH (n:A WHERE n.x > 1) RETURN n;",
+            "MATCH (n:A WHERE n.x > 1) RETURN n;",
+        ),
+    ] {
+        let emitted = decypher::parse(query).unwrap().to_cypher();
+        check!(emitted == printed, "query: {query}");
+        roundtrip(printed);
+    }
+}
