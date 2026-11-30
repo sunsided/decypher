@@ -1156,6 +1156,41 @@ fn rt_trim_from() {
         ("RETURN trim('x' FROM s);", "trim('x' FROM s)"),
         ("RETURN trim('  a ');", "trim('  a ')"),
         ("WITH 1 AS both RETURN trim(both);", "trim(both)"),
+        // A character that is not a string, parameter or name still follows
+        // the spec when the call has a `FROM`.
+        (
+            "RETURN trim(LEADING NULL FROM s);",
+            "trim(LEADING NULL FROM s)",
+        ),
+        ("RETURN trim(BOTH 1 FROM s);", "trim(BOTH 1 FROM s)"),
+        // Before `(` or `[` the word stays a call or an index, as in 0.4.1,
+        // even with a `FROM` later in the call (`$from` included).
+        (
+            "WITH [1] AS both RETURN trim(both[0] + $from + 'x');",
+            "trim(both[0] + $from + 'x')",
+        ),
+        ("RETURN trim(both(x, y) FROM s);", "trim(both(x, y) FROM s)"),
+        (
+            "RETURN trim(LEADING toLower('X') FROM s);",
+            "trim(LEADING toLower('X') FROM s)",
+        ),
+        // Without one of those, the word is a variable.
+        (
+            "WITH {x: 'a'} AS both RETURN trim(both.x FROM s);",
+            "trim(both.x FROM s)",
+        ),
+        (
+            "WITH 1 AS both RETURN trim(both * 2 FROM s);",
+            "trim(both * 2 FROM s)",
+        ),
+        (
+            "WITH 'a' AS both RETURN trim(both || 'x' FROM s);",
+            "trim(both || 'x' FROM s)",
+        ),
+        (
+            "WITH 'a' AS leading RETURN trim(leading + 'x');",
+            "trim(leading + 'x')",
+        ),
     ] {
         roundtrip(query);
         let emitted = decypher::parse(query).unwrap().to_cypher();

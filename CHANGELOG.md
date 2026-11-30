@@ -14,7 +14,7 @@ are marked **Breaking** below.
   as `null` or `CASE … END` and with a comment after the specification.
   `trim(FROM source)`, with neither specification nor character, parses too. A
   character that starts with `(` or `[` is still read as a call or an index of
-  `BOTH`, `LEADING` or `TRAILING`.
+  `BOTH`, `LEADING` or `TRAILING`, as before (#159, #160).
 
 ## [0.4.1] - 2026-11-27
 

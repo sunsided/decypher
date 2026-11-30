@@ -2426,6 +2426,7 @@ fn trim_from_lowers_to_the_matching_trim_function() {
         ("RETURN trim('x' FROM 'xa')", "btrim", 2),
         ("RETURN trim(FROM '  a  ')", "btrim", 1),
         ("RETURN trim(BOTH null FROM 'a')", "btrim", 2),
+        ("RETURN trim(LEADING null FROM 'xa')", "ltrim", 2),
     ] {
         let hir = analyze(query).unwrap();
         let ExprKind::FunctionCall {
