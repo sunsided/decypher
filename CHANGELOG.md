@@ -8,6 +8,26 @@ are marked **Breaking** below.
 
 ## [Unreleased]
 
+### Changed
+
+- **Breaking:** the built-in function catalog follows the Neo4j 5 and
+  Cypher 25 function lists (checked against the Cypher 25 manual):
+  - Cypher 25's aggregate names `collect_list`, `percentile_cont`,
+    `percentile_disc`, `stdev_samp` and `stdev_pop` are aggregates, so they
+    group and nest like `collect` & co.
+  - New: `coll.*`, `string.indexOf`/`join`/`regexReplace`, `ln`,
+    `ceiling`, `cardinality`, `path_length`, `uuid`, `uuid.*Bits`,
+    `duration_between`, `format`, `zoned_datetime`, `local_datetime`,
+    `local_time`, `zoned_time`, `vector`, `vector_distance`, `vector_norm`,
+    `vector_dimension_count`, `property_exists`.
+  - `<temporal>.truncate` takes 1 to 3 arguments (`date.truncate('day')`).
+  - Removed, as neither manual has them: `distance` (use `point.distance`),
+    `var`, `varP`, and `length` of a string or list (use `size`).
+  - The keyword argument of `vector(v, n, INT8)`, `vector_distance(…,
+    EUCLIDEAN)` and `vector_norm(…, EUCLIDEAN)`, and the key of
+    `property_exists(n, key)`, are strings that print as written; they were
+    read as variables (#182).
+
 ### Added
 
 - **Breaking:** extended `WHEN` in a simple `CASE` (Neo4j's
