@@ -2084,3 +2084,24 @@ fn rt_use_graph() {
         roundtrip(printed);
     }
 }
+
+/// Round-trip `rt digit separators`: `_` between digits in number literals
+/// (#179).
+///
+/// Unit: `ToCypher::to_cypher` / `parse`
+/// Precondition: Decimal, float, hexadecimal, octal and exponent forms; a
+///               trailing or doubled `_`; names starting with `_`.
+/// Expectation: The values print without separators; a `_` that separates
+///              no two digits is no part of the number.
+#[test]
+fn rt_digit_separators() {
+    let emitted = decypher::parse("RETURN 1_000 AS a, 1_000.5 AS b, 0xFF_FF AS c, 0o7_7 AS d;")
+        .unwrap()
+        .to_cypher();
+    check!(emitted == "RETURN 1000 AS a, 1000.5 AS b, 65535 AS c, 63 AS d;");
+    roundtrip(&emitted);
+    for query in ["RETURN 1_ AS x", "RETURN 1__0 AS x"] {
+        check!(decypher::parse(query).is_err(), "query: {query}");
+    }
+    roundtrip("WITH 1 AS _x RETURN _x;");
+}
