@@ -615,19 +615,18 @@ fn test_number_literals() {
 /// Precondition: Variables named `node`, `types`, `rows`, `match` and `key`
 ///               (including as a list comprehension variable), and map keys
 ///               `null`, `true`, `false`.
-/// Expectation: Each query parses and prints back with the same names,
-///              in backticks where they spell a keyword.
+/// Expectation: Each query parses and prints back with the same names.
 #[test]
 fn test_keywords_as_names() {
     for (input, printed) in [
-        ("RETURN node", "RETURN `node`;"),
+        ("RETURN node", "RETURN node;"),
         (
             "WITH 1 AS node RETURN node.x",
-            "WITH 1 AS `node` RETURN `node`.x;",
+            "WITH 1 AS node RETURN node.x;",
         ),
         (
             "WITH 1 AS rows RETURN size(rows)",
-            "WITH 1 AS `rows` RETURN size(`rows`);",
+            "WITH 1 AS rows RETURN size(rows);",
         ),
         (
             "WITH 1 AS match RETURN match",
@@ -635,7 +634,7 @@ fn test_keywords_as_names() {
         ),
         (
             "WITH [1] AS k RETURN [key IN k | key]",
-            "WITH [1] AS k RETURN [`key` IN k | `key`];",
+            "WITH [1] AS k RETURN [key IN k | key];",
         ),
         (
             "RETURN {null: 1, true: 2, false: 3} AS m",
@@ -669,7 +668,7 @@ fn test_misc_valid_forms() {
             "MATCH (n:A) SET (n).name = 'neo4j' RETURN n",
             "MATCH (n:A) SET (n).name = 'neo4j' RETURN n;",
         ),
-        ("MATCH (n) RETURN n:TYPE", "MATCH (n) RETURN n:`TYPE`;"),
+        ("MATCH (n) RETURN n:TYPE", "MATCH (n) RETURN n:TYPE;"),
         ("RETURN (-3) - 2 AS b", "RETURN (-3) - 2 AS b;"),
     ] {
         check_roundtrip(input, printed);

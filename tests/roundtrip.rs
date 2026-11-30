@@ -22,16 +22,6 @@ fn roundtrip(input: &str) {
     );
 }
 
-/// Asserts that `input`, written with bare keyword names, prints as
-/// `printed`, with backticks, and that `printed` round-trips.
-fn check_printed(input: &str, printed: &str) {
-    let emitted = parse(input)
-        .unwrap_or_else(|e| panic!("{input}: {e}"))
-        .to_cypher();
-    check!(emitted == printed, "input: {input}");
-    roundtrip(printed);
-}
-
 /// Round-trip `rt match return`: parse → serialise → re-parse must yield equal ASTs.
 ///
 /// Unit: `ToCypher::to_cypher` / `parse`
@@ -269,11 +259,7 @@ fn rt_list_literal() {
 /// Expectation: Re-parsed AST equals the original parsed AST.
 #[test]
 fn rt_map_literal() {
-    roundtrip("RETURN {name: 'value'};");
-    check_printed(
-        "RETURN {key: 'value'} AS m;",
-        "RETURN {`key`: 'value'} AS m;",
-    );
+    roundtrip("RETURN {key: 'value'};");
 }
 
 /// Round-trip `rt optional match`: parse → serialise → re-parse must yield equal ASTs.
@@ -981,16 +967,12 @@ fn rt_use_clauses() {
         "USE graph.byElementId($id) MATCH (n) RETURN n;",
         "USE a RETURN 1 AS x UNION USE b RETURN 2 AS x;",
         "CALL { USE graph.byName('g') MATCH (n) RETURN n } RETURN n;",
-        "WITH 1 AS `graph` RETURN `graph`;",
+        "WITH 1 AS graph RETURN graph;",
         "SHOW INDEXES;",
     ] {
         roundtrip(query);
         check!(parse(query).unwrap().to_cypher() == query);
     }
-    check_printed(
-        "WITH 1 AS graph RETURN graph;",
-        "WITH 1 AS `graph` RETURN `graph`;",
-    );
 }
 
 /// `IF EXISTS` follows the name in `DROP INDEX` / `DROP CONSTRAINT`; printing
@@ -1256,30 +1238,17 @@ fn rt_trim_operands() {
         "trim(FROM '  a  ')",
         "trim(FROM s)",
         "trim(FROM ('a'))",
-        "trim(FROM `from`)",
-        "trim(`from` FROM 'xa')",
-        "trim(BOTH `from` FROM 'xa')",
+        "trim(FROM from)",
+        "trim(from FROM 'xa')",
+        "trim(BOTH from FROM 'xa')",
         "trim(both{.x} FROM s)",
-        "trim(BOTH FROM `from`.name)",
-        "trim(`from` FROM `IS`)",
+        "trim(BOTH FROM from.name)",
+        "trim(from FROM `IS`)",
     ] {
         let query = format!("RETURN {call} AS t;");
         roundtrip(&query);
         let emitted = decypher::parse(&query).unwrap().to_cypher();
         check!(emitted.contains(call), "query: {query}, emitted: {emitted}");
-    }
-    // `from` is a keyword: bare as a name, it prints with backticks.
-    for (call, printed) in [
-        ("trim(FROM from)", "trim(FROM `from`)"),
-        ("trim(from FROM 'xa')", "trim(`from` FROM 'xa')"),
-        ("trim(BOTH from FROM 'xa')", "trim(BOTH `from` FROM 'xa')"),
-        ("trim(BOTH FROM from.name)", "trim(BOTH FROM `from`.name)"),
-        ("trim(from FROM `IS`)", "trim(`from` FROM `IS`)"),
-    ] {
-        check_printed(
-            &format!("RETURN {call} AS t;"),
-            &format!("RETURN {printed} AS t;"),
-        );
     }
 }
 
@@ -1355,14 +1324,8 @@ fn trim_keywords_stay_names() {
         let emitted = decypher::parse(&query)
             .unwrap_or_else(|e| panic!("query: {query}, got: {e}"))
             .to_cypher();
-        // `from` and `contains` are keywords, so as names they print with
-        // backticks.
-        let printed = argument
-            .replace("from", "`from`")
-            .replace("$`from`", "$from")
-            .replace(".contains", ".`contains`");
         check!(
-            emitted.contains(&format!("trim({printed})")),
+            emitted.contains(&format!("trim({argument})")),
             "query: {query}, emitted: {emitted}"
         );
     }
@@ -1529,7 +1492,7 @@ fn rt_keyword_literals() {
             "RETURN normalize('a', NFKD) AS a, normalize('b', nfc) AS b;",
             "RETURN normalize('a', NFKD) AS a, normalize('b', NFC) AS b;",
         ),
-        ("RETURN nan(1) AS x;", "RETURN `nan`(1) AS x;"),
+        ("RETURN nan(1) AS x;", "RETURN nan(1) AS x;"),
         (
             "WITH {x: 1} AS inf RETURN inf.x AS x;",
             "WITH {x: 1} AS `inf` RETURN `inf`.x AS x;",
@@ -1546,7 +1509,7 @@ fn rt_keyword_literals() {
         ),
         (
             "MATCH (n:inf)-[:NaN]->(m) RETURN {inf: 1, nan: n.infinity} AS m;",
-            "MATCH (n:`inf`)-[:`NaN`]->(m) RETURN {`inf`: 1, `nan`: n.`infinity`} AS m;",
+            "MATCH (n:inf)-[:NaN]->(m) RETURN {inf: 1, nan: n.infinity} AS m;",
         ),
         (
             "RETURN toUpper(normalize('s', NFKC)) AS x;",
@@ -2035,16 +1998,12 @@ fn rt_dynamic_any_all() {
         "MATCH ()-[r:$any(['R', 'S'])]->() RETURN r;",
         "MATCH (a) WHERE a:$any(['A']) RETURN a;",
         "MATCH (a:$any(['A'])|B) RETURN a;",
-        "WITH 'A' AS `any` MATCH (a:$(`any`)) RETURN a;",
+        "WITH 'A' AS any MATCH (a:$(any)) RETURN a;",
     ] {
         roundtrip(query);
         let emitted = decypher::parse(query).unwrap().to_cypher();
         check!(emitted == query, "query: {query}");
     }
-    check_printed(
-        "WITH 'A' AS any MATCH (a:$(any)) RETURN a;",
-        "WITH 'A' AS `any` MATCH (a:$(`any`)) RETURN a;",
-    );
 }
 
 /// Round-trip `rt set remove is`: `SET n IS A` and `REMOVE n IS A` mean
@@ -2120,16 +2079,16 @@ fn rt_use_graph() {
         ),
         (
             "USE graph MATCH (n) RETURN n;",
-            "USE `graph` MATCH (n) RETURN n;",
+            "USE graph MATCH (n) RETURN n;",
         ),
         // A keyword names a graph too, unless it starts the next clause.
         (
             "USE GRAPH index MATCH (n) RETURN n;",
-            "USE `index` MATCH (n) RETURN n;",
+            "USE index MATCH (n) RETURN n;",
         ),
         (
             "USE GRAPH graph MATCH (n) RETURN n;",
-            "USE `graph` MATCH (n) RETURN n;",
+            "USE graph MATCH (n) RETURN n;",
         ),
     ] {
         let emitted = decypher::parse(query).unwrap().to_cypher();
@@ -2334,7 +2293,7 @@ fn rt_open_list_slice() {
 #[test]
 fn rt_show_return_star() {
     for query in [
-        "SHOW INDEXES YIELD name, `type`, labelsOrTypes, properties RETURN *;",
+        "SHOW INDEXES YIELD name, type, labelsOrTypes, properties RETURN *;",
         "SHOW CONSTRAINTS YIELD name RETURN *;",
         "SHOW INDEXES YIELD name RETURN *, name AS n;",
         "SHOW INDEXES YIELD name RETURN DISTINCT * ORDER BY name LIMIT 2;",
@@ -2353,10 +2312,6 @@ fn rt_show_return_star() {
         };
         check!(star, "query: {query}");
     }
-    check_printed(
-        "SHOW INDEXES YIELD name, type, labelsOrTypes, properties RETURN *;",
-        "SHOW INDEXES YIELD name, `type`, labelsOrTypes, properties RETURN *;",
-    );
 }
 
 /// Cypher 25's `FILTER`, `LET`, `FOR`, `RETURN ALL` and `GROUP BY` parse
@@ -2386,7 +2341,7 @@ fn rt_gql_clauses() {
         ("FOR x IN [1, 2] RETURN x;", "UNWIND [1, 2] AS x RETURN x;"),
         (
             "LET count = 1 RETURN count;",
-            "WITH *, 1 AS `count` RETURN `count`;",
+            "WITH *, 1 AS count RETURN count;",
         ),
         ("MATCH (n) RETURN ALL n;", "MATCH (n) RETURN n;"),
         (
@@ -2407,7 +2362,7 @@ fn rt_gql_clauses() {
         ),
         (
             "WITH 1 AS all RETURN all + 1 AS y;",
-            "WITH 1 AS `all` RETURN `all` + 1 AS y;",
+            "WITH 1 AS all RETURN all + 1 AS y;",
         ),
         (
             "WITH 1 AS filter RETURN filter;",
@@ -2415,15 +2370,15 @@ fn rt_gql_clauses() {
         ),
         (
             "WITH 1 AS all RETURN all ORDER BY all;",
-            "WITH 1 AS `all` RETURN `all` ORDER BY `all`;",
+            "WITH 1 AS all RETURN all ORDER BY all;",
         ),
         (
             "WITH 1 AS all RETURN all OFFSET 1;",
-            "WITH 1 AS `all` RETURN `all` SKIP 1;",
+            "WITH 1 AS all RETURN all SKIP 1;",
         ),
         (
             "WITH 1 AS all WITH all WHERE all > 0 RETURN all UNION RETURN 2 AS all;",
-            "WITH 1 AS `all` WITH `all` WHERE `all` > 0 RETURN `all` UNION RETURN 2 AS `all`;",
+            "WITH 1 AS all WITH all WHERE all > 0 RETURN all UNION RETURN 2 AS all;",
         ),
         (
             "MATCH (n) RETURN ALL NOT n.x AS a;",
@@ -2443,7 +2398,7 @@ fn rt_gql_clauses() {
         ),
         (
             "WITH [1] AS for UNWIND for AS x RETURN x;",
-            "WITH [1] AS `for` UNWIND `for` AS x RETURN x;",
+            "WITH [1] AS for UNWIND for AS x RETURN x;",
         ),
     ] {
         let emitted = decypher::parse(query).unwrap().to_cypher();
@@ -2516,11 +2471,11 @@ fn rt_is_labeled_and_pattern_where() {
         ),
         (
             "MATCH (where /* c */) RETURN where;",
-            "MATCH (`where`) RETURN `where`;",
+            "MATCH (where) RETURN where;",
         ),
         (
             "MATCH (n)-[where /* c */]->(m) RETURN where;",
-            "MATCH (n)-[`where`]->(m) RETURN `where`;",
+            "MATCH (n)-[where]->(m) RETURN where;",
         ),
         (
             "MATCH (n)-[WHERE $p]->(m) RETURN n;",
@@ -2532,26 +2487,23 @@ fn rt_is_labeled_and_pattern_where() {
         ),
         // A label named `NOT` sits inside the label expression and negates
         // nothing.
-        ("MATCH (n IS NOT) RETURN n;", "MATCH (n:`NOT`) RETURN n;"),
+        ("MATCH (n IS NOT) RETURN n;", "MATCH (n:NOT) RETURN n;"),
         (
             "MATCH (n) WHERE n:NOT RETURN n;",
-            "MATCH (n) WHERE n:`NOT` RETURN n;",
+            "MATCH (n) WHERE n:NOT RETURN n;",
         ),
         (
             "MATCH (n) WHERE n IS NOT A&!(B) RETURN n;",
             "MATCH (n) WHERE NOT n:A&!(B) RETURN n;",
         ),
-        (
-            "MATCH (where) RETURN where;",
-            "MATCH (`where`) RETURN `where`;",
-        ),
+        ("MATCH (where) RETURN where;", "MATCH (where) RETURN where;"),
         (
             "MATCH (where:A WHERE where.x = 1) RETURN where;",
-            "MATCH (`where`:A WHERE `where`.x = 1) RETURN `where`;",
+            "MATCH (where:A WHERE where.x = 1) RETURN where;",
         ),
         (
             "MATCH (a)-[where]->(b) RETURN where;",
-            "MATCH (a)-[`where`]->(b) RETURN `where`;",
+            "MATCH (a)-[where]->(b) RETURN where;",
         ),
     ] {
         let emitted = decypher::parse(query).unwrap().to_cypher();
@@ -2574,14 +2526,14 @@ fn rt_is_labeled_and_pattern_where() {
 #[test]
 fn rt_drop_and_show_names() {
     for query in [
-        "DROP INDEX `node`;",
-        "DROP INDEX `index`;",
+        "DROP INDEX node;",
+        "DROP INDEX index;",
         "DROP INDEX $name;",
-        "DROP INDEX `node` IF EXISTS;",
+        "DROP INDEX node IF EXISTS;",
         "DROP INDEX $name IF EXISTS;",
-        "DROP CONSTRAINT `constraint`;",
+        "DROP CONSTRAINT constraint;",
         "DROP CONSTRAINT $c;",
-        "DROP CONSTRAINT `constraint` IF EXISTS;",
+        "DROP CONSTRAINT constraint IF EXISTS;",
         "DROP CONSTRAINT $c IF EXISTS;",
         "CREATE INDEX $n FOR (n:A) ON (n.x);",
         "CREATE INDEX $n IF NOT EXISTS FOR (n:A) ON (n.x);",
@@ -2592,32 +2544,11 @@ fn rt_drop_and_show_names() {
         "SHOW DATABASE my_index;",
         "SHOW DATABASE $db;",
         "SHOW DATABASES;",
-        "FOREACH (`node` IN [1] | CREATE ());",
+        "FOREACH (node IN [1] | CREATE ());",
     ] {
         let emitted = decypher::parse(query).unwrap().to_cypher();
         check!(emitted == query, "query: {query}");
         roundtrip(query);
-    }
-    // Keywords name indexes, constraints and variables bare, and print with
-    // backticks.
-    for (input, printed) in [
-        ("DROP INDEX node;", "DROP INDEX `node`;"),
-        ("DROP INDEX index;", "DROP INDEX `index`;"),
-        ("DROP INDEX node IF EXISTS;", "DROP INDEX `node` IF EXISTS;"),
-        (
-            "DROP CONSTRAINT constraint;",
-            "DROP CONSTRAINT `constraint`;",
-        ),
-        (
-            "DROP CONSTRAINT constraint IF EXISTS;",
-            "DROP CONSTRAINT `constraint` IF EXISTS;",
-        ),
-        (
-            "FOREACH (node IN [1] | CREATE ());",
-            "FOREACH (`node` IN [1] | CREATE ());",
-        ),
-    ] {
-        check_printed(input, printed);
     }
 }
 
@@ -3300,12 +3231,26 @@ fn reserved_words() -> Vec<String> {
             "START",
             "NORMALIZED",
             "NFC",
+            "NFD",
+            "NFKC",
+            "NFKD",
             "TYPED",
             "DEFINE",
             "NEXT",
             "EXPLAIN",
             "PROFILE",
             "CYPHER",
+            "COLLECT",
+            "LET",
+            "INSERT",
+            "OFFSET",
+            "LABELED",
+            "GROUP",
+            "SEARCH",
+            "ALLREDUCE",
+            "BOTH",
+            "LEADING",
+            "TRAILING",
         ]
         .map(str::to_owned),
     );
@@ -3351,11 +3296,28 @@ fn rt_reserved_words_as_names() {
         "DROP INDEX ${w}",
         "CREATE INDEX ${w} FOR (n:A) ON (n.x)",
         "SHOW DATABASE ${w}",
+        "SHOW DATABASE {w}",
+        "SHOW INDEXES YIELD name, {w} RETURN *",
+        "SHOW INDEXES YIELD {w} AS x WHERE x RETURN x",
+        "USE {w}.{w} MATCH (n) RETURN n",
+        "CALL p() YIELD {w} AS x RETURN x",
+        "CALL p() YIELD {w}",
+        "CREATE INDEX {w} IF NOT EXISTS FOR (n:A) ON (n.x)",
         "MATCH (n ${w}) RETURN n",
         "CALL {w}()",
         "CALL {w}() YIELD a RETURN a",
         "CALL p.{w}",
         "CALL {w}",
+        "WITH 'NFC' AS {w} RETURN normalize('a', {w}) AS x, trim({w}) AS y",
+        "WITH {{a: 1}} AS {w} RETURN {w}{{.a}} AS x, {w}.a AS y",
+        "WITH [1] AS {w} RETURN {w}[0] AS x, {w}[0..1] AS y",
+        "MATCH ({w}) WHERE {w}.p = 1 AND {w}:A RETURN DISTINCT {w} AS x ORDER BY {w}",
+        "WITH 1 AS {w} RETURN f({w}) AS x, -{w} AS y, NOT {w} AS z, {w} IS NULL AS u",
+        "WITH 1 AS {w} RETURN CASE {w} WHEN {w} THEN {w} ELSE {w} END AS x, [{w}, {w}] AS y",
+        "WITH 1 AS {w} WITH {w}, {w} + 1 AS y RETURN {w} AS x",
+        "MATCH ({w}) SET {w}.p = 1, {w}:A REMOVE {w}.q DELETE {w}",
+        "MATCH ({w}) RETURN {w}",
+        "WITH 1 AS {w} RETURN {w} AS x SKIP {w} LIMIT {w}",
     ];
     let mut failures = Vec::new();
     for word in reserved_words() {
@@ -3442,7 +3404,7 @@ fn rt_rewritten_item_ignores_stale_text() {
         panic!("not a property lookup");
     };
     property.name.name = "Type".to_owned();
-    check!(ast.to_cypher() == "MATCH (n) RETURN n.`Type`;");
+    check!(ast.to_cypher() == "MATCH (n) RETURN n.Type;");
 
     let mut ast = parse("RETURN 'a'").unwrap();
     let Expression::Literal(Literal::String(s)) = first_return_item(&mut ast) else {
@@ -3528,35 +3490,35 @@ fn rt_clause_keyword_reproducers() {
         ),
         (
             "USE graph FILTER true RETURN 1",
-            "USE `graph` WITH * WHERE true RETURN 1;",
+            "USE graph WITH * WHERE true RETURN 1;",
         ),
         (
             "USE graph LET x = 1 RETURN x",
-            "USE `graph` WITH *, 1 AS x RETURN x;",
+            "USE graph WITH *, 1 AS x RETURN x;",
         ),
         (
             "USE graph FOR x IN [1] RETURN x",
-            "USE `graph` UNWIND [1] AS x RETURN x;",
+            "USE graph UNWIND [1] AS x RETURN x;",
         ),
         (
             "USE graph OFFSET 1 RETURN 1",
-            "USE `graph` WITH * SKIP 1 RETURN 1;",
+            "USE graph WITH * SKIP 1 RETURN 1;",
         ),
         (
             "USE graph INSERT (n) RETURN n",
-            "USE `graph` INSERT (n) RETURN n;",
+            "USE graph INSERT (n) RETURN n;",
         ),
         (
             "WITH 1 AS all RETURN all NEXT RETURN 1 AS y",
-            "WITH 1 AS `all` RETURN `all` NEXT RETURN 1 AS y;",
+            "WITH 1 AS all RETURN all NEXT RETURN 1 AS y;",
         ),
         (
             "MATCH (from) REMOVE from:Person RETURN from",
-            "MATCH (`from`) REMOVE `from`:Person RETURN `from`;",
+            "MATCH (from) REMOVE from:Person RETURN from;",
         ),
         (
             "MATCH from = (a)-->(b) RETURN from",
-            "MATCH `from` = (a)-->(b) RETURN `from`;",
+            "MATCH from = (a)-->(b) RETURN from;",
         ),
         (
             "RETURN [from = (a)-->() | from]",

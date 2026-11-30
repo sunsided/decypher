@@ -485,7 +485,7 @@ fn peek_two(p: &Parser) -> (Option<SyntaxKind>, Option<SyntaxKind>) {
 
 /// Whether `kind` can follow an expression as part of it or end it, without
 /// being able to start a new one. `+` and `-` count as operators here.
-fn continues_expression(kind: SyntaxKind) -> bool {
+pub(crate) fn continues_expression(kind: SyntaxKind) -> bool {
     matches!(
         kind,
         SyntaxKind::R_PAREN

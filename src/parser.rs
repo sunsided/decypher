@@ -844,7 +844,7 @@ fn kind_to_str(kind: SyntaxKind) -> Cow<'static, str> {
 /// Whether a token of `kind` starts a clause (or a statement such as
 /// `SHOW` or `DROP`). Bare-word clauses (`LET`, `OFFSET`) are not covered:
 /// use `Parser::is_clause_start`, which adds them.
-fn starts_clause(kind: SyntaxKind) -> bool {
+pub(crate) fn starts_clause(kind: SyntaxKind) -> bool {
     matches!(
         kind,
         SyntaxKind::KW_FILTER

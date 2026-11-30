@@ -33,8 +33,11 @@ use crate::ast::pattern::*;
 use crate::ast::procedure::*;
 use crate::ast::query::*;
 use crate::ast::schema::*;
-use crate::parser::grammar::expr::{Prec, keyword_can_be_name, keyword_starts_call};
+use crate::parser::grammar::expr::{
+    Prec, continues_expression, keyword_can_be_name, keyword_starts_call,
+};
 use crate::parser::lexer::keyword_kind;
+use crate::parser::starts_clause;
 use crate::syntax::SyntaxKind;
 
 pub trait ToCypher {
@@ -1746,7 +1749,7 @@ impl ToCypher for CollectSubqueryExpression {
 impl ToCypher for LabelExpression {
     fn write_cypher(&self, w: &mut dyn fmt::Write) -> fmt::Result {
         match self {
-            LabelExpression::Static(sym) => sym.write_cypher(w),
+            LabelExpression::Static(sym) => write_name(&sym.name, NamePosition::Key, w),
             LabelExpression::Wildcard { .. } => write!(w, "%"),
             LabelExpression::Dynamic {
                 quantifier,
@@ -1875,7 +1878,7 @@ impl ToCypher for YieldItems {
 
 impl ToCypher for YieldItem {
     fn write_cypher(&self, w: &mut dyn fmt::Write) -> fmt::Result {
-        self.procedure_field.write_cypher(w)?;
+        write_name(&self.procedure_field.name, NamePosition::Variable, w)?;
         if let Some(alias) = &self.alias {
             write!(w, " AS ")?;
             alias.write_cypher(w)?;
@@ -1886,7 +1889,7 @@ impl ToCypher for YieldItem {
 
 impl ToCypher for Variable {
     fn write_cypher(&self, w: &mut dyn fmt::Write) -> fmt::Result {
-        self.name.write_cypher(w)
+        write_name(&self.name.name, NamePosition::Variable, w)
     }
 }
 
@@ -1898,27 +1901,36 @@ impl ToCypher for SymbolicName {
 
 impl ToCypher for LabelName {
     fn write_cypher(&self, w: &mut dyn fmt::Write) -> fmt::Result {
-        self.name.write_cypher(w)
+        write_name(&self.name.name, NamePosition::Key, w)
     }
 }
 
 impl ToCypher for RelTypeName {
     fn write_cypher(&self, w: &mut dyn fmt::Write) -> fmt::Result {
-        self.name.write_cypher(w)
+        write_name(&self.name.name, NamePosition::Key, w)
     }
 }
 
 impl ToCypher for PropertyKeyName {
     fn write_cypher(&self, w: &mut dyn fmt::Write) -> fmt::Result {
-        self.name.write_cypher(w)
+        write_name(&self.name.name, NamePosition::Key, w)
     }
 }
 
 /// Where a name is printed, for [`needs_backticks`].
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum NamePosition {
-    /// A variable, label, property key, alias, index name, graph name, …
+    /// The variable before a map projection (`count{…}` would be a
+    /// subquery), and any name printed without a position of its own.
     Name,
+    /// The name of an index, constraint or database in a command.
+    Command,
+    /// A variable or alias, path variables included, a graph name or a
+    /// `YIELD` field.
+    Variable,
+    /// A label, relationship type, property key or map key: after `:`,
+    /// `IS`, `.`, `{` or `,`, where the parser takes any word as a name.
+    Key,
     /// The first part of a function or procedure name; `alone` when there
     /// is no namespace (`count(n)`, not `count.f(n)`).
     CallStart {
@@ -1930,17 +1942,35 @@ enum NamePosition {
     AfterSigil,
 }
 
-/// Whether `name` must be written with backticks at `position`: it is not a
-/// plain identifier, or the lexer reads it as a keyword (in any case), or it
-/// is a word that means something else in some position: `Inf`, `Infinity`
-/// and `NaN` are floats, `START` starts a clause, and `NORMALIZED`, `NFC`,
-/// `NFD`, `NFKC`, `NFKD` and `TYPED` continue `IS`.
+/// Whether `name` must be written with backticks at `position`, so that it
+/// reads back as the same name there. A name that is not a plain identifier
+/// always needs them. For a keyword (in any case, per the lexer's
+/// `keyword_kind`) it depends on what the parser takes in that position:
 ///
-/// Every position takes this rule, except where the parser reads a keyword
-/// as a plain name: before `(` it calls `count(n)`, `type(r)` and the other
-/// [`keyword_starts_call`] words, and `exists(…)` alone; after the `.` of
-/// a call or the `$` of a parameter it takes any keyword it allows as a
-/// name (`db.index.fulltext.queryNodes`, `$type`).
+/// - [`NamePosition::Key`]: any keyword it allows as a name
+///   (`keyword_can_be_name`), so `n.type`, `(n:Node)` and `{key: 1}` stay
+///   bare; `TRUE`, `FALSE`, `NULL` and `WHERE` do not.
+/// - [`NamePosition::Variable`]: the same, except the keywords that start a
+///   clause (`starts_clause`: `ORDER`, `SKIP`, …), continue an expression
+///   (`continues_expression`: `IS`, `CONTAINS`, …), or shape one (`CASE` …
+///   `END`, `NOT`, `DISTINCT`, `UNION`); `Inf`, `Infinity` and `NaN`,
+///   which are floats; and the normal forms `NFC`, `NFD`, `NFKC` and `NFKD`,
+///   which `normalize(s, NFC)` reads as such.
+/// - [`NamePosition::Name`]: no keyword, nor `Inf`, `Infinity`, `NaN`,
+///   `START`, or `NORMALIZED`, `NFC`, `NFD`, `NFKC`, `NFKD` and `TYPED`, which
+///   continue `IS`: the strict rule, for the variable of a map projection
+///   and names printed without a position.
+/// - [`NamePosition::Command`]: any keyword it allows as a name, except
+///   `FOR`, `ON`, `IF`, `CONCURRENTLY`, `YIELD`, `WHERE` and `RETURN`, which
+///   may follow the name
+///   (`CREATE INDEX node FOR …`, `DROP INDEX node IF EXISTS`).
+/// - [`NamePosition::CallStart`]: no keyword, except that a call may start
+///   with `count(n)`, `type(r)` and the other [`keyword_starts_call`] words,
+///   and `exists(…)` alone. `nan(1)` is a call, not a float.
+/// - [`NamePosition::AfterSigil`]: after the `.` of a call or the `$` of a
+///   parameter, any keyword it allows as a name (`$type`).
+///
+/// `tests/roundtrip.rs` checks every keyword in every position.
 fn needs_backticks(name: &str, position: NamePosition) -> bool {
     if !is_valid_identifier(name) {
         return true;
@@ -1948,11 +1978,50 @@ fn needs_backticks(name: &str, position: NamePosition) -> bool {
     let kind = keyword_kind(name);
     let is_keyword = kind != SyntaxKind::IDENT;
     match position {
+        // `TRUE`, `FALSE` and `NULL` are literals, and a `WHERE` after a
+        // label in a pattern starts its predicate.
+        NamePosition::Key => {
+            is_keyword && (!keyword_can_be_name(kind) || kind == SyntaxKind::KW_WHERE)
+        }
+        NamePosition::Variable => {
+            (is_keyword
+                && (!keyword_can_be_name(kind)
+                    || starts_clause(kind)
+                    || continues_expression(kind)
+                    || matches!(
+                        kind,
+                        SyntaxKind::KW_CASE
+                            | SyntaxKind::KW_WHEN
+                            | SyntaxKind::KW_THEN
+                            | SyntaxKind::KW_ELSE
+                            | SyntaxKind::KW_END
+                            | SyntaxKind::KW_NOT
+                            | SyntaxKind::KW_DISTINCT
+                            | SyntaxKind::KW_UNION
+                    )))
+                || matches!(
+                    name.to_ascii_uppercase().as_str(),
+                    "INF" | "INFINITY" | "NAN" | "NFC" | "NFD" | "NFKC" | "NFKD"
+                )
+        }
         NamePosition::AfterSigil => is_keyword && !keyword_can_be_name(kind),
+        // The parser stops the name before the keywords that follow it.
+        NamePosition::Command => {
+            is_keyword
+                && (!keyword_can_be_name(kind)
+                    || matches!(
+                        kind,
+                        SyntaxKind::KW_FOR
+                            | SyntaxKind::KW_ON
+                            | SyntaxKind::KW_IF
+                            | SyntaxKind::KW_CONCURRENTLY
+                            | SyntaxKind::KW_YIELD
+                            | SyntaxKind::KW_WHERE
+                            | SyntaxKind::KW_RETURN
+                    ))
+        }
         NamePosition::CallStart { alone } => {
-            needs_backticks(name, NamePosition::Name)
-                && !keyword_starts_call(kind)
-                && !(alone && kind == SyntaxKind::KW_EXISTS)
+            is_keyword && !keyword_starts_call(kind) && !(alone && kind == SyntaxKind::KW_EXISTS)
         }
         NamePosition::Name => {
             is_keyword
@@ -2175,7 +2244,7 @@ impl ToCypher for CreateIndex {
 impl ToCypher for CommandName {
     fn write_cypher(&self, w: &mut dyn fmt::Write) -> fmt::Result {
         match self {
-            CommandName::Name(name) => name.write_cypher(w),
+            CommandName::Name(name) => write_name(&name.name, NamePosition::Command, w),
             CommandName::Parameter(param) => param.write_cypher(w),
         }
     }
@@ -2221,7 +2290,7 @@ impl ToCypher for SchemaPattern {
         let write_labels = |w: &mut dyn fmt::Write| -> fmt::Result {
             for (i, label) in self.labels.iter().enumerate() {
                 write!(w, "{}", if i == 0 { ":" } else { "|" })?;
-                label.write_cypher(w)?;
+                write_name(&label.name, NamePosition::Key, w)?;
             }
             Ok(())
         };
@@ -2409,7 +2478,7 @@ impl ToCypher for GraphReference {
                     if i > 0 {
                         write!(w, ".")?;
                     }
-                    part.write_cypher(w)?;
+                    write_name(&part.name, NamePosition::Variable, w)?;
                 }
                 Ok(())
             }
@@ -2420,7 +2489,7 @@ impl ToCypher for GraphReference {
 
 impl ToCypher for ShowYieldItem {
     fn write_cypher(&self, w: &mut dyn fmt::Write) -> fmt::Result {
-        self.procedure_field.write_cypher(w)?;
+        write_name(&self.procedure_field.name, NamePosition::Variable, w)?;
         if let Some(alias) = &self.alias {
             write!(w, " AS ")?;
             alias.write_cypher(w)?;
@@ -2431,7 +2500,13 @@ impl ToCypher for ShowYieldItem {
 
 impl ToCypher for MapProjection {
     fn write_cypher(&self, w: &mut dyn fmt::Write) -> fmt::Result {
-        self.base.write_cypher(w)?;
+        // `count{…}`, `exists{…}` or `collect{…}` would start a subquery.
+        let base = &self.base.name.name;
+        if base.eq_ignore_ascii_case("collect") {
+            write!(w, "`{base}`")?;
+        } else {
+            write_name(base, NamePosition::Name, w)?;
+        }
         write!(w, "{{")?;
         for (i, item) in self.items.iter().enumerate() {
             if i > 0 {
