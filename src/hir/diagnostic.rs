@@ -123,6 +123,16 @@ pub enum HirDiagnostic {
         /// Source location of the conflicting use.
         span: Span,
     },
+    /// A local function or procedure whose name an earlier definition in
+    /// the query already has (`DEFINE FUNCTION f() = 1 DEFINE FUNCTION f() = 2`).
+    DuplicateLocalDefinition {
+        /// The dot-joined name.
+        name: String,
+        /// Location of the first definition.
+        first: Span,
+        /// Location of the duplicate definition.
+        second: Span,
+    },
     /// A function a strict [`crate::sema::Catalog`] does not know.
     UnknownFunction {
         /// The dot-joined function name.
@@ -238,6 +248,15 @@ impl From<crate::sema::StructuralError> for HirDiagnostic {
                 used_as,
                 span,
             },
+            E::DuplicateLocalDefinition {
+                name,
+                first_span,
+                span,
+            } => HirDiagnostic::DuplicateLocalDefinition {
+                name,
+                first: first_span,
+                second: span,
+            },
         }
     }
 }
@@ -302,6 +321,12 @@ impl HirDiagnostic {
                 bound_as: *bound_as,
                 used_as: *used_as,
             },
+            HirDiagnostic::DuplicateLocalDefinition { name, first, .. } => {
+                ErrorKind::DuplicateLocalDefinition {
+                    name: name.clone(),
+                    first_span: *first,
+                }
+            }
             HirDiagnostic::UnionColumnMismatch { .. } => ErrorKind::UnionColumnMismatch,
             HirDiagnostic::UnknownFunction { name, .. } => {
                 ErrorKind::UnknownFunction { name: name.clone() }
@@ -351,6 +376,7 @@ impl HirDiagnostic {
             HirDiagnostic::NonDeterministicAggregate { span } => *span,
             HirDiagnostic::PatternExpressionOutsidePredicate { span } => *span,
             HirDiagnostic::VariableTypeConflict { span, .. } => *span,
+            HirDiagnostic::DuplicateLocalDefinition { second, .. } => *second,
             HirDiagnostic::UnknownFunction { span, .. } => *span,
             HirDiagnostic::ProcedureNotFound { span, .. } => *span,
             HirDiagnostic::InvalidArgumentType { span, .. } => *span,
