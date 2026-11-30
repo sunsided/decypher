@@ -2892,8 +2892,9 @@ fn parse_relationship_detail(p: &mut Parser) {
 }
 
 /// Whether a node or relationship pattern's variable starts here. Neo4j
-/// reads `WHERE` there as the keyword (`(WHERE n.x > 1)`), unless nothing
-/// but the rest of a pattern follows it (`(where)`, `(where:A)`).
+/// reads `WHERE` there as the keyword (`(WHERE n.x > 1)`, also `(WHERE $p)`
+/// and `(WHERE {…}…)`), unless what follows cannot start an expression
+/// (`(where)`, `(where:A)`).
 fn at_pattern_variable(p: &Parser) -> bool {
     if p.at(SyntaxKind::KW_WHERE) {
         return matches!(
@@ -2902,8 +2903,6 @@ fn at_pattern_variable(p: &Parser) -> bool {
                 SyntaxKind::R_PAREN
                     | SyntaxKind::R_BRACKET
                     | SyntaxKind::COLON
-                    | SyntaxKind::L_BRACE
-                    | SyntaxKind::DOLLAR
                     | SyntaxKind::STAR
                     | SyntaxKind::KW_IS
                     | SyntaxKind::KW_WHERE
