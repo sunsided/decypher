@@ -73,10 +73,25 @@ pub enum Operation {
 /// `MATCH` / `OPTIONAL MATCH` operation.
 #[derive(Debug, Clone)]
 pub struct MatchOp {
+    /// The match mode: whether the pattern may bind one relationship more
+    /// than once.
+    pub mode: MatchMode,
     /// The graph pattern to match.
     pub pattern: GraphPattern,
     /// Additional predicate expressions (from `WHERE`).
     pub predicates: Vec<ExprId>,
+}
+
+/// A match mode (`MATCH REPEATABLE ELEMENTS …`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum MatchMode {
+    /// Relationship isomorphism: each relationship is bound at most once in
+    /// one `MATCH` (`DIFFERENT RELATIONSHIPS`, the default).
+    #[default]
+    DifferentRelationships,
+    /// Homomorphism: nodes and relationships may repeat
+    /// (`REPEATABLE ELEMENTS`).
+    RepeatableElements,
 }
 
 /// `UNWIND list AS variable` operation.

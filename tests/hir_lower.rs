@@ -685,6 +685,43 @@ fn lower_stray_case_operand_is_an_error() {
     check!(decypher::hir::lower::lower(&query, &LowerConfig::default()).is_err());
 }
 
+/// The HIR keeps the match mode, the path mode and a parameter path count
+/// (#175).
+///
+/// Unit: `analyze()`
+/// Precondition: `MATCH REPEATABLE ELEMENTS p = SHORTEST $k TRAIL …`, and a
+///               plain `MATCH`.
+/// Expectation: `RepeatableElements`, `Trail`, `Shortest(Parameter(_))`;
+///              the plain one has the default mode and no path mode.
+#[test]
+fn analyze_match_and_path_modes() {
+    use decypher::hir::PathSelector;
+    use decypher::hir::ops::MatchMode;
+    use decypher::hir::pattern::{PathCount, PathMode};
+    let matched = |query: &str| {
+        let hir = analyze(query).unwrap();
+        hir.parts[0]
+            .operations
+            .iter()
+            .find_map(|op| match op {
+                Operation::Match(m) => Some(m.clone()),
+                _ => None,
+            })
+            .expect("a MATCH")
+    };
+    let m = matched("MATCH REPEATABLE ELEMENTS p = SHORTEST $k TRAIL (a)-->(b) RETURN p");
+    check!(m.mode == MatchMode::RepeatableElements);
+    let path = &m.pattern.paths[0];
+    check!(path.mode == Some(PathMode::Trail));
+    check!(matches!(
+        path.selector,
+        PathSelector::Shortest(PathCount::Parameter(_))
+    ));
+    let m = matched("MATCH p = (a)-->(b) RETURN p");
+    check!(m.mode == MatchMode::DifferentRelationships);
+    check!(m.pattern.paths[0].mode.is_none());
+}
+
 /// `MATCH (n) SET n[$key] = $value RETURN n` lowers to a SetDynamicProperty item.
 ///
 /// Unit: `analyze()`
@@ -2210,9 +2247,10 @@ fn analyze_checks_inline_pattern_predicates() {
 #[test]
 fn analyze_lowers_path_selectors() {
     use decypher::hir::PathSelector;
+    use decypher::hir::pattern::PathCount;
     use std::num::NonZeroU32;
 
-    let k = |n: u32| NonZeroU32::new(n).expect("test counts are positive");
+    let k = |n: u32| PathCount::Fixed(NonZeroU32::new(n).expect("test counts are positive"));
     for (query, expected) in [
         ("MATCH p = (a)-[*]-(c) RETURN p", PathSelector::All),
         ("MATCH p = ALL (a)-[*]-(c) RETURN p", PathSelector::All),

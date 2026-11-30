@@ -506,8 +506,20 @@ fn build_match(c: MatchClause) -> Result<ast_c::Match> {
         .and_then(|w| w.expr())
         .map(build_expression)
         .transpose()?;
+    // `REPEATABLE …` / `DIFFERENT …`: the match mode's words are tokens of
+    // the clause itself (see `parse_match_mode`).
+    let mode = c
+        .syntax()
+        .children_with_tokens()
+        .filter_map(|t| t.into_token())
+        .find_map(|t| match t.text().to_ascii_uppercase().as_str() {
+            "REPEATABLE" => Some(ast_c::MatchMode::RepeatableElements),
+            "DIFFERENT" => Some(ast_c::MatchMode::DifferentRelationships),
+            _ => None,
+        });
     Ok(ast_c::Match {
         optional,
+        mode,
         pattern,
         where_clause,
         span: sp,
@@ -953,6 +965,7 @@ fn build_path_selector(pp: &PatternPart) -> Result<Option<ast_c::PathSelector>> 
         };
         return Ok(Some(ast_c::PathSelector {
             kind,
+            mode: None,
             span: token_span(&name),
         }));
     }
@@ -961,17 +974,43 @@ fn build_path_selector(pp: &PatternPart) -> Result<Option<ast_c::PathSelector>> 
         return Ok(None);
     };
     let span = span_of(selector.syntax());
-    let count = selector
-        .count()
-        .map(|lit| build_selector_count(lit, span))
-        .transpose()?;
+    let count = match selector.syntax().children().find_map(|n| {
+        expressions::Parameter::cast(n.clone())
+            .map(Ok)
+            .or_else(|| Literal::cast(n).map(Err))
+    }) {
+        Some(Ok(param)) => match build_parameter(param)? {
+            ast_c::Expression::Parameter(param) => Some(ast_c::SelectorCount::Parameter(param)),
+            _ => return Err(internal("expected a parameter path count", span)),
+        },
+        Some(Err(lit)) => Some(ast_c::SelectorCount::Literal(build_selector_count(
+            lit, span,
+        )?)),
+        None => None,
+    };
+    let mut mode = None;
     let words: Vec<String> = selector
         .words()
         .map(|w| w.text().to_ascii_uppercase())
-        .filter(|w| w != "PATH" && w != "PATHS")
+        .filter(|w| match w.as_str() {
+            "WALK" => {
+                mode = Some(ast_c::PathMode::Walk);
+                false
+            }
+            "TRAIL" => {
+                mode = Some(ast_c::PathMode::Trail);
+                false
+            }
+            "ACYCLIC" => {
+                mode = Some(ast_c::PathMode::Acyclic);
+                false
+            }
+            w => w != "PATH" && w != "PATHS",
+        })
         .collect();
     let words: Vec<&str> = words.iter().map(String::as_str).collect();
     let kind = match (words.as_slice(), count) {
+        ([], None) => K::Unspecified,
         (["ALL"], None) => K::All,
         (["ANY"], count) => K::Any { count },
         (["ALL", "SHORTEST"], None) => K::AllShortest,
@@ -981,10 +1020,9 @@ fn build_path_selector(pp: &PatternPart) -> Result<Option<ast_c::PathSelector>> 
         _ => return Err(internal("malformed path selector", span)),
     };
 
-    Ok(Some(ast_c::PathSelector { kind, span }))
+    Ok(Some(ast_c::PathSelector { kind, mode, span }))
 }
 
-/// Builds the path count of a path selector (`k` in `SHORTEST k`).
 fn build_selector_count(lit: Literal, span: Span) -> Result<i64> {
     match build_literal(lit)? {
         ast_c::Expression::Literal(ast_c::Literal::Number {

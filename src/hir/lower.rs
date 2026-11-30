@@ -46,16 +46,17 @@ use super::expr::{
 };
 use super::ops::{
     AggregateItem, AggregateOp, CallProcedureOp, CallSubqueryOp, CreateOp, DeleteOp, FilterOp,
-    ForeachOp, InTransactions as HirInTransactions, LimitOp, LoadCsvOp, MatchOp, MergeOp,
-    OnErrorBehavior as HirOnErrorBehavior, Operation, ProcedureYield, ProjectOp, ProjectionItem,
-    RemoveItem as HirRemoveItem, RemoveOp, ReturnOp, SetItem as HirSetItem, SetOp, SkipOp,
-    SortDirection, SortItem, SortOp, UnionOp, UnwindOp,
+    ForeachOp, InTransactions as HirInTransactions, LimitOp, LoadCsvOp, MatchMode, MatchOp,
+    MergeOp, OnErrorBehavior as HirOnErrorBehavior, Operation, ProcedureYield, ProjectOp,
+    ProjectionItem, RemoveItem as HirRemoveItem, RemoveOp, ReturnOp, SetItem as HirSetItem, SetOp,
+    SkipOp, SortDirection, SortItem, SortOp, UnionOp, UnwindOp,
 };
 use super::pattern::{
     GraphPattern, GroupVariable, LabelExpr as HirLabelExpr, NodeIndex,
-    NodePattern as HirNodePattern, PathPattern, PathSelector as HirPathSelector, QuantifiedIndex,
-    QuantifiedPattern, RelIndex, RelationshipDirection as HirRelationshipDirection,
-    RelationshipLength, RelationshipPattern as HirRelationshipPattern,
+    NodePattern as HirNodePattern, PathCount as HirPathCount, PathMode as HirPathMode, PathPattern,
+    PathSelector as HirPathSelector, QuantifiedIndex, QuantifiedPattern, RelIndex,
+    RelationshipDirection as HirRelationshipDirection, RelationshipLength,
+    RelationshipPattern as HirRelationshipPattern,
 };
 use super::{HirArenas, HirDiagnostic, HirQuery, QueryPart};
 
@@ -492,7 +493,49 @@ impl<'cfg> LoweringContext<'cfg> {
         }
     }
 
+    /// The selector of a pattern part. A count outside `1..=u32::MAX` is
+    /// reported by the structural checks, so the query fails; it lowers to 1
+    /// here only to give the lowering a value.
+    fn lower_path_selector(
+        &mut self,
+        selector: Option<&crate::ast::pattern::PathSelector>,
+    ) -> HirPathSelector {
+        use crate::ast::pattern::{PathSelectorKind as K, SelectorCount};
+
+        let one = HirPathCount::Fixed(NonZeroU32::MIN);
+        let mut count = |k: Option<&SelectorCount>| match k {
+            None => one,
+            Some(SelectorCount::Literal(k)) => u32::try_from(*k)
+                .ok()
+                .and_then(NonZeroU32::new)
+                .map_or(one, HirPathCount::Fixed),
+            Some(SelectorCount::Parameter(p)) => {
+                HirPathCount::Parameter(self.arenas.parameters.intern(&p.name.name, Id))
+            }
+        };
+        match selector.map(|s| &s.kind) {
+            None | Some(K::All | K::Unspecified) => HirPathSelector::All,
+            Some(K::Any { count: k }) => HirPathSelector::Any(count(k.as_ref())),
+            Some(K::ShortestPathFunction | K::AnyShortest) => HirPathSelector::Shortest(one),
+            Some(K::Shortest { count: k }) => HirPathSelector::Shortest(count(Some(k))),
+            Some(K::AllShortestPathsFunction | K::AllShortest) => {
+                HirPathSelector::ShortestGroups(one)
+            }
+            Some(K::ShortestGroups { count: k }) => {
+                HirPathSelector::ShortestGroups(count(k.as_ref()))
+            }
+        }
+    }
+
     fn lower_match(&mut self, m: &Match) {
+        let mode = match m.mode {
+            Some(crate::ast::pattern::MatchMode::RepeatableElements) => {
+                MatchMode::RepeatableElements
+            }
+            Some(crate::ast::pattern::MatchMode::DifferentRelationships) | None => {
+                MatchMode::DifferentRelationships
+            }
+        };
         let pattern = self.lower_pattern(&m.pattern);
         let mut predicates = Vec::new();
         if let Some(where_expr) = &m.where_clause {
@@ -500,11 +543,13 @@ impl<'cfg> LoweringContext<'cfg> {
         }
         let op = if m.optional {
             Operation::OptionalMatch(MatchOp {
+                mode,
                 pattern,
                 predicates,
             })
         } else {
             Operation::Match(MatchOp {
+                mode,
                 pattern,
                 predicates,
             })
@@ -1674,6 +1719,7 @@ impl<'cfg> LoweringContext<'cfg> {
                 let scope = inner.scope_stack.push_scope(&mut inner.arenas);
                 let pattern = inner.lower_pattern(pat);
                 let mut ops = vec![Operation::Match(MatchOp {
+                    mode: MatchMode::default(),
                     pattern,
                     predicates: Vec::new(),
                 })];
@@ -1743,8 +1789,17 @@ impl<'cfg> LoweringContext<'cfg> {
             });
             let mark = builder.mark();
             self.lower_element_into(&part.anonymous.element, &mut builder);
-            let path =
-                builder.path_since(mark, binding, lower_path_selector(part.selector.as_ref()));
+            let selector = self.lower_path_selector(part.selector.as_ref());
+            let mut path = builder.path_since(mark, binding, selector);
+            path.mode = part
+                .selector
+                .as_ref()
+                .and_then(|s| s.mode)
+                .map(|m| match m {
+                    crate::ast::pattern::PathMode::Walk => HirPathMode::Walk,
+                    crate::ast::pattern::PathMode::Trail => HirPathMode::Trail,
+                    crate::ast::pattern::PathMode::Acyclic => HirPathMode::Acyclic,
+                });
             builder.pattern.paths.push(path);
         }
 
@@ -2583,32 +2638,6 @@ fn expr_span(expr: &Expression) -> Span {
     expr.span()
 }
 
-/// Lowers the path selector of a pattern part to its meaning; see
-/// [`HirPathSelector`] for which spellings are the same.
-///
-/// A count that is not in `1..=u32::MAX` is reported by the structural
-/// checks, so the query fails. Such a count lowers to 1 here only to give the
-/// lowering a value.
-fn lower_path_selector(selector: Option<&crate::ast::pattern::PathSelector>) -> HirPathSelector {
-    use crate::ast::pattern::PathSelectorKind as K;
-
-    let one = NonZeroU32::MIN;
-    let count = |k: Option<i64>| {
-        k.map_or(Some(one), |k| {
-            u32::try_from(k).ok().and_then(NonZeroU32::new)
-        })
-        .unwrap_or(one)
-    };
-    match selector.map(|s| s.kind) {
-        None | Some(K::All) => HirPathSelector::All,
-        Some(K::Any { count: k }) => HirPathSelector::Any(count(k)),
-        Some(K::ShortestPathFunction | K::AnyShortest) => HirPathSelector::Shortest(one),
-        Some(K::Shortest { count: k }) => HirPathSelector::Shortest(count(Some(k))),
-        Some(K::AllShortestPathsFunction | K::AllShortest) => HirPathSelector::ShortestGroups(one),
-        Some(K::ShortestGroups { count: k }) => HirPathSelector::ShortestGroups(count(k)),
-    }
-}
-
 /// A [`GraphPattern`] under construction, with the inline predicates that
 /// wait until all of its variables are bound.
 #[derive(Default)]
@@ -2699,6 +2728,7 @@ impl<'ast> PatternBuilder<'ast> {
         PathPattern {
             binding,
             selector,
+            mode: None,
             nodes: (mark.nodes..self.pattern.nodes.len()).collect(),
             relationships: (mark.relationships..self.pattern.relationships.len()).collect(),
             quantified: (mark.quantified..self.pattern.quantified.len()).collect(),

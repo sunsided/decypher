@@ -1632,3 +1632,65 @@ fn rt_extended_case() {
         roundtrip(printed);
     }
 }
+
+/// Round-trip `rt match and path modes`: match modes, path modes, `PATH
+/// GROUP` and parameter counts in path selectors (#175).
+///
+/// Unit: `ToCypher::to_cypher` / `parse`
+/// Precondition: Neo4j's `matchMode` and `pathPatternPrefix` forms that were
+///               rejected; variables named like the new words.
+/// Expectation: Each prints in its canonical form (`PATH`/`PATHS` dropped,
+///              `ELEMENT BINDINGS` as `ELEMENTS`) and round-trips.
+#[test]
+fn rt_match_and_path_modes() {
+    for (query, printed) in [
+        (
+            "MATCH p = SHORTEST 1 PATH GROUP (a)-[:R]->(b) RETURN p;",
+            "MATCH p = SHORTEST 1 GROUPS (a)-[:R]->(b) RETURN p;",
+        ),
+        (
+            "MATCH REPEATABLE ELEMENTS (n)-->(m) RETURN n;",
+            "MATCH REPEATABLE ELEMENTS (n)-->(m) RETURN n;",
+        ),
+        (
+            "MATCH REPEATABLE ELEMENT BINDINGS (n)-->(m) RETURN n;",
+            "MATCH REPEATABLE ELEMENTS (n)-->(m) RETURN n;",
+        ),
+        (
+            "MATCH DIFFERENT RELATIONSHIPS (n)-->(m) RETURN n;",
+            "MATCH DIFFERENT RELATIONSHIPS (n)-->(m) RETURN n;",
+        ),
+        (
+            "MATCH p = ANY SHORTEST TRAIL PATHS (a)-[:R]->(b) RETURN p;",
+            "MATCH p = ANY SHORTEST TRAIL (a)-[:R]->(b) RETURN p;",
+        ),
+        (
+            "MATCH p = ACYCLIC PATH (a)-->(b) RETURN p;",
+            "MATCH p = ACYCLIC (a)-->(b) RETURN p;",
+        ),
+        (
+            "MATCH p = SHORTEST $k (a)-->(b) RETURN p;",
+            "MATCH p = SHORTEST $k (a)-->(b) RETURN p;",
+        ),
+        (
+            "MATCH p = SHORTEST 2 WALK GROUPS (a)-->(b) RETURN p;",
+            "MATCH p = SHORTEST 2 WALK GROUPS (a)-->(b) RETURN p;",
+        ),
+        (
+            "MATCH (n) WHERE EXISTS { MATCH REPEATABLE ELEMENTS (n)-->(m) } RETURN n;",
+            "MATCH (n) WHERE EXISTS { MATCH REPEATABLE ELEMENTS (n)-->(m) } RETURN n;",
+        ),
+        (
+            "MATCH trail = (a)-->(b) RETURN trail;",
+            "MATCH trail = (a)-->(b) RETURN trail;",
+        ),
+        (
+            "MATCH (repeatable) RETURN repeatable;",
+            "MATCH (repeatable) RETURN repeatable;",
+        ),
+    ] {
+        let emitted = decypher::parse(query).unwrap().to_cypher();
+        check!(emitted == printed, "query: {query}");
+        roundtrip(printed);
+    }
+}

@@ -10,6 +10,15 @@ are marked **Breaking** below.
 
 ### Added
 
+- **Breaking:** match modes, path modes and more path selector forms:
+  `MATCH REPEATABLE ELEMENTS …` / `DIFFERENT RELATIONSHIPS` (also the
+  singular `… BINDINGS` forms), Cypher 25's path modes `WALK`, `TRAIL` and
+  `ACYCLIC` (alone or after a selector), `SHORTEST k PATH GROUP`, and a
+  parameter as the count (`SHORTEST $k`, `ANY $k`). In the AST, `Match`
+  gains `mode`, `PathSelector` gains `mode`, `PathSelectorKind` gains
+  `Unspecified` and its counts are `SelectorCount`; in the HIR, `MatchOp`
+  gains `mode`, `PathPattern` gains `mode`, and the counts of
+  `PathSelector` are `PathCount` (fixed or a parameter) (#175).
 - **Breaking:** extended `WHEN` in a simple `CASE` (Neo4j's
   `extendedCaseAlternative`): `CASE x WHEN > 0 THEN …`, `WHEN 1, 2`,
   `WHEN IS [NOT] NULL`, `WHEN STARTS WITH 'a'`, `WHEN :: INTEGER`,

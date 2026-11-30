@@ -14,6 +14,8 @@ use crate::error::Span;
 pub struct Match {
     /// `true` when the clause is `OPTIONAL MATCH`.
     pub optional: bool,
+    /// The match mode, if written (`MATCH REPEATABLE ELEMENTS …`).
+    pub mode: Option<crate::ast::pattern::MatchMode>,
     /// The graph pattern to match.
     pub pattern: Pattern,
     /// Optional `WHERE` filter predicate.
