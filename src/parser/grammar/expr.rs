@@ -4028,8 +4028,6 @@ fn is_keyword_as_name(p: &Parser) -> bool {
     keyword_can_be_name(p.current_kind())
 }
 
-/// Whether the non-reserved keyword `kind` may be used as a name (variable,
-/// alias, label, property key, …).
 /// Whether the current token is any keyword, the literals `TRUE`, `FALSE`
 /// and `NULL` included. Neo4j's `symbolicNameString` admits all of them as
 /// a label, relationship type or property key, where the position leaves no
@@ -4042,6 +4040,8 @@ fn at_any_keyword(p: &Parser) -> bool {
         )
 }
 
+/// Whether the non-reserved keyword `kind` may be used as a name (variable,
+/// alias, label, property key, …).
 fn keyword_can_be_name(kind: SyntaxKind) -> bool {
     matches!(
         kind,
