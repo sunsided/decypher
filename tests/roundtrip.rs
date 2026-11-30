@@ -2026,6 +2026,10 @@ fn rt_search_clause() {
             "MATCH (m) WHERE m.x = 1 SEARCH m IN (VECTOR INDEX $idx FOR [1.0, 2.0] SKIP 2 LIMIT 3) RETURN m;",
         ),
         (
+            "MATCH (m) SEARCH m IN (VECTOR INDEX $0 FOR $v LIMIT 1) RETURN m;",
+            "MATCH (m) SEARCH m IN (VECTOR INDEX $0 FOR $v LIMIT 1) RETURN m;",
+        ),
+        (
             "MATCH (search) RETURN search;",
             "MATCH (search) RETURN search;",
         ),
