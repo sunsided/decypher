@@ -732,6 +732,169 @@ fn analyze_in_transactions_options() {
     check!(it.report_status.is_some());
 }
 
+/// `OPTIONAL CALL` marks the procedure call or subquery as optional in the
+/// HIR; a plain `CALL` does not (#170).
+///
+/// Unit: `analyze()`
+/// Precondition: An optional and a plain procedure call and subquery.
+/// Expectation: `optional` is set exactly for the `OPTIONAL` ones.
+#[test]
+fn analyze_optional_call() {
+    let optional = |query: &str| {
+        let hir = analyze(query).unwrap();
+        hir.parts[0]
+            .operations
+            .iter()
+            .find_map(|op| match op {
+                Operation::CallProcedure(c) => Some(c.optional),
+                Operation::CallSubquery(c) => Some(c.optional),
+                _ => None,
+            })
+            .expect("a call")
+    };
+    check!(optional(
+        "MATCH (n) OPTIONAL CALL db.labels() YIELD label RETURN label"
+    ));
+    check!(!optional(
+        "MATCH (n) CALL db.labels() YIELD label RETURN label"
+    ));
+    check!(optional(
+        "MATCH (n) OPTIONAL CALL { WITH n RETURN n.x AS x } RETURN x"
+    ));
+    check!(!optional(
+        "MATCH (n) CALL { WITH n RETURN n.x AS x } RETURN x"
+    ));
+}
+
+/// The `WHERE` of a quantified group holds per repetition, in the group's
+/// inner pattern; the `WHERE` of a plain parenthesized path joins the
+/// match's predicates (#171).
+///
+/// Unit: `analyze()`
+/// Precondition: A `WHERE` inside `((a)-[:R]->(b) …)+`, and inside
+///               `((a)-->(b) …)` without a quantifier.
+/// Expectation: One predicate in the group's inner pattern and none on the
+///              match; then one on the match.
+#[test]
+fn analyze_parenthesized_path_where() {
+    let matched = |query: &str| {
+        let hir = analyze(query).unwrap();
+        hir.parts[0]
+            .operations
+            .iter()
+            .find_map(|op| match op {
+                Operation::Match(m) => Some(m.clone()),
+                _ => None,
+            })
+            .expect("a MATCH")
+    };
+    let m = matched("MATCH (x) ((a)-[:R]->(b) WHERE a.v < b.v)+ (y) RETURN x");
+    check!(m.predicates.is_empty());
+    check!(m.pattern.quantified[0].inner.predicates.len() == 1);
+    let m = matched("MATCH ((a)-->(b) WHERE a.x > 1) RETURN a");
+    check!(m.predicates.len() == 1);
+    check!(m.pattern.predicates.is_empty());
+}
+
+/// A planner hint does not change the lowered query, but the variables it
+/// names must exist (#172).
+///
+/// Unit: `analyze()`
+/// Precondition: A hinted and an unhinted `MATCH`; a hint on an unknown
+///               variable.
+/// Expectation: The same operations; an error for the unknown variable.
+#[test]
+fn analyze_query_hints() {
+    let ops = |query: &str| analyze(query).unwrap().parts[0].operations.len();
+    check!(
+        ops("MATCH (n:A) USING INDEX n:A(x) WHERE n.x = 1 RETURN n")
+            == ops("MATCH (n:A) WHERE n.x = 1 RETURN n")
+    );
+    check!(analyze("MATCH (n:A) USING SCAN q:A RETURN n").is_err());
+}
+
+/// The HIR keeps the match mode, the path mode and a parameter path count
+/// (#175).
+///
+/// Unit: `analyze()`
+/// Precondition: `MATCH REPEATABLE ELEMENTS p = SHORTEST $k TRAIL …`, and a
+///               plain `MATCH`.
+/// Expectation: `RepeatableElements`, `Trail`, `Shortest(Parameter(_))`;
+///              the plain one has the default mode and no path mode.
+#[test]
+fn analyze_match_and_path_modes() {
+    use decypher::hir::PathSelector;
+    use decypher::hir::ops::MatchMode;
+    use decypher::hir::pattern::{PathCount, PathMode};
+    let matched = |query: &str| {
+        let hir = analyze(query).unwrap();
+        hir.parts[0]
+            .operations
+            .iter()
+            .find_map(|op| match op {
+                Operation::Match(m) => Some(m.clone()),
+                _ => None,
+            })
+            .expect("a MATCH")
+    };
+    let m = matched("MATCH REPEATABLE ELEMENTS p = SHORTEST $k TRAIL (a)-->(b) RETURN p");
+    check!(m.mode == MatchMode::RepeatableElements);
+    let path = &m.pattern.paths[0];
+    check!(path.mode == Some(PathMode::Trail));
+    check!(matches!(
+        path.selector,
+        PathSelector::Shortest(PathCount::Parameter(_))
+    ));
+    let m = matched("MATCH p = (a)-->(b) RETURN p");
+    check!(m.mode == MatchMode::DifferentRelationships);
+    check!(m.pattern.paths[0].mode.is_none());
+}
+
+/// `$any(…)` lowers to `LabelExpr::DynamicAny`; `$all(…)` and `$(…)` to
+/// `LabelExpr::Dynamic` (#176).
+///
+/// Unit: `analyze()`
+/// Precondition: A node pattern with each form.
+/// Expectation: The node's label expression is the matching variant.
+#[test]
+fn analyze_dynamic_any_all() {
+    use decypher::hir::LabelExpr;
+    let label = |query: &str| {
+        let hir = analyze(query).unwrap();
+        let m = find_match_operation(&hir.parts[0].operations);
+        m.pattern.nodes[0]
+            .label_expression
+            .clone()
+            .expect("a label expression")
+    };
+    check!(matches!(
+        label("MATCH (a:$any(['A'])) RETURN a"),
+        LabelExpr::DynamicAny(_)
+    ));
+    check!(matches!(
+        label("MATCH (a:$all(['A'])) RETURN a"),
+        LabelExpr::Dynamic(_)
+    ));
+    check!(matches!(
+        label("MATCH (a:$(['A'])) RETURN a"),
+        LabelExpr::Dynamic(_)
+    ));
+    // Relationship types lower the same way.
+    let hir = analyze("MATCH ()-[r:$any(['R', 'S'])]->() RETURN r").unwrap();
+    let m = find_match_operation(&hir.parts[0].operations);
+    check!(matches!(
+        m.pattern.relationships[0].type_expression,
+        Some(LabelExpr::DynamicAny(_))
+    ));
+    // `SET` and `REMOVE` keep only `$(…)`, as in Neo4j's grammar.
+    for query in [
+        "MATCH (n) SET n:$any(['A'])",
+        "MATCH (n) REMOVE n:$all(['A'])",
+    ] {
+        check!(decypher::parse(query).is_err(), "query: {query}");
+    }
+}
+
 /// `INSERT` lowers to a `Create` operation and `NODETACH DELETE` to a
 /// non-detaching `Delete` (#181).
 ///
@@ -2281,9 +2444,10 @@ fn analyze_checks_inline_pattern_predicates() {
 #[test]
 fn analyze_lowers_path_selectors() {
     use decypher::hir::PathSelector;
+    use decypher::hir::pattern::PathCount;
     use std::num::NonZeroU32;
 
-    let k = |n: u32| NonZeroU32::new(n).expect("test counts are positive");
+    let k = |n: u32| PathCount::Fixed(NonZeroU32::new(n).expect("test counts are positive"));
     for (query, expected) in [
         ("MATCH p = (a)-[*]-(c) RETURN p", PathSelector::All),
         ("MATCH p = ALL (a)-[*]-(c) RETURN p", PathSelector::All),

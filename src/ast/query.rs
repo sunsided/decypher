@@ -144,6 +144,9 @@ pub enum ReadingClause {
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize))]
 pub struct CallSubquery {
+    /// `true` for `OPTIONAL CALL { … }`, which keeps a row with `null`s when
+    /// the subquery returns nothing.
+    pub optional: bool,
     /// The variables the subquery imports (`CALL (a, b) { … }`), or `None`
     /// for `CALL { … }`, which sees every variable in scope.
     pub scope: Option<SubqueryScope>,

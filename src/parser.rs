@@ -329,27 +329,33 @@ impl<'a> Parser<'a> {
         {
             return true;
         }
-        matches!(
-            self.current_kind,
-            SyntaxKind::KW_MATCH
-                | SyntaxKind::KW_RETURN
-                | SyntaxKind::KW_WITH
-                | SyntaxKind::KW_UNWIND
-                | SyntaxKind::KW_CREATE
-                | SyntaxKind::KW_MERGE
-                | SyntaxKind::KW_DELETE
-                | SyntaxKind::KW_SET
-                | SyntaxKind::KW_REMOVE
-                | SyntaxKind::KW_CALL
-                | SyntaxKind::KW_FOREACH
-                | SyntaxKind::KW_OPTIONAL
-                | SyntaxKind::KW_DETACH
-                | SyntaxKind::KW_SHOW
-                | SyntaxKind::KW_USE
-                | SyntaxKind::KW_DROP
-                | SyntaxKind::KW_LOAD
-                | SyntaxKind::KW_FINISH
-        )
+        // `ORDER BY`, `SKIP`/`OFFSET` and `LIMIT` also make a clause of their
+        // own (Neo4j's `orderBySkipLimitClause`).
+        self.at_bare_word("OFFSET")
+            || matches!(
+                self.current_kind,
+                SyntaxKind::KW_MATCH
+                    | SyntaxKind::KW_RETURN
+                    | SyntaxKind::KW_WITH
+                    | SyntaxKind::KW_UNWIND
+                    | SyntaxKind::KW_CREATE
+                    | SyntaxKind::KW_MERGE
+                    | SyntaxKind::KW_DELETE
+                    | SyntaxKind::KW_SET
+                    | SyntaxKind::KW_REMOVE
+                    | SyntaxKind::KW_CALL
+                    | SyntaxKind::KW_FOREACH
+                    | SyntaxKind::KW_OPTIONAL
+                    | SyntaxKind::KW_DETACH
+                    | SyntaxKind::KW_SHOW
+                    | SyntaxKind::KW_USE
+                    | SyntaxKind::KW_DROP
+                    | SyntaxKind::KW_LOAD
+                    | SyntaxKind::KW_FINISH
+                    | SyntaxKind::KW_ORDER
+                    | SyntaxKind::KW_SKIP
+                    | SyntaxKind::KW_LIMIT
+            )
     }
 
     /// Returns the current token kind.
