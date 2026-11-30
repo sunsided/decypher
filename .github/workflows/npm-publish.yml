@@ -90,4 +90,5 @@ jobs:
             *-*) tag=$(echo "${VERSION#*-}" | cut -d. -f1) ;;
             *) tag=latest ;;
           esac
-          npm publish dist/*.tgz --tag "$tag"
+          # `./` makes npm read a file, not a GitHub `user/repo` shorthand.
+          npm publish ./dist/*.tgz --tag "$tag"

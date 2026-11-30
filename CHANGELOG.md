@@ -35,6 +35,7 @@ are marked **Breaking** below.
   `RETURN 9223372036854775807`. Such integers are now decimal strings in the
   AST; others stay numbers. A result that still cannot be converted comes
   back as `{ ok: false, errors }` instead of an exception.
+
 - **Breaking:** a local function or procedure name may be defined only once
   per query, as in Neo4j: a second `DEFINE FUNCTION` or `DEFINE PROCEDURE`
   of the same name is a `DuplicateLocalDefinition` error, also in a nested
@@ -130,6 +131,7 @@ are marked **Breaking** below.
 
 - `js-safe-integers` feature: with `serde`, AST integers beyond
   ±(2^53 − 1) serialise as decimal strings. The wasm bindings enable it.
+
 - **Breaking:** Cypher 25's interpolated strings, `s'Hello {name}!'` and
   `S"sum: {1 + 2}"`, with nesting and `\{` / `\}` escapes; `s` right before
   a quote starts one, so `s + 'x'` stays a variable. The lexer gains modes

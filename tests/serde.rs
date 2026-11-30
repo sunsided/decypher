@@ -26,6 +26,17 @@ fn every_suite_query_serialises() {
     }
 }
 
+/// Unit: serde serialisation of AST integers without `js-safe-integers`.
+/// Precondition: an integer literal beyond ±(2^53 − 1).
+/// Expectation: it stays a JSON number.
+#[cfg(not(feature = "js-safe-integers"))]
+#[test]
+fn large_integers_serialise_as_numbers() {
+    let query = decypher::parse("RETURN 9223372036854775807 AS a").unwrap();
+    let json = serde_json::to_string(&query).unwrap();
+    assert2::check!(json.contains(r#"{"Integer":9223372036854775807}"#));
+}
+
 /// Unit: `js-safe-integers` serialisation of AST integers.
 /// Precondition: integer literals, a selector count, a range and a quantifier
 /// bound beyond ±(2^53 − 1), next to small ones.
