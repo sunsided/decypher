@@ -13,7 +13,7 @@ use std::num::NonZeroU32;
 
 use crate::ast::ToCypher;
 use crate::ast::clause::{
-    Create, Delete, Foreach, ForeachUpdate, LoadCsv, Match, Merge, Order, Remove, RemoveItem,
+    Create, Delete, Foreach, ForeachUpdate, Hint, LoadCsv, Match, Merge, Order, Remove, RemoveItem,
     Return, Set, SetItem, SetOperator, Unwind, With,
 };
 use crate::ast::expr::{
@@ -28,8 +28,9 @@ use crate::ast::pattern::{
 };
 use crate::ast::procedure::{InQueryCall, ProcedureInvocation, YieldSpec};
 use crate::ast::query::{
-    CallSubquery, MultiPartQuery, OnErrorBehavior, Query, QueryBody, ReadingClause, RegularQuery,
-    SinglePartBody, SinglePartQuery, SingleQuery, SingleQueryKind, SubqueryScope, UpdatingClause,
+    CallSubquery, DisjointBy, MultiPartQuery, OnErrorBehavior, Query, QueryBody, ReadingClause,
+    RegularQuery, SinglePartBody, SinglePartQuery, SingleQuery, SingleQueryKind, SubqueryScope,
+    UpdatingClause,
 };
 use crate::ast::visit::Visit;
 use crate::error::{Diagnostics, Span};
@@ -45,11 +46,11 @@ use super::expr::{
     PatternComprehension as HirPatternComprehension, UnaryOp,
 };
 use super::ops::{
-    AggregateItem, AggregateOp, CallProcedureOp, CallSubqueryOp, CreateOp, DeleteOp, FilterOp,
-    ForeachOp, InTransactions as HirInTransactions, LimitOp, LoadCsvOp, MatchMode, MatchOp,
-    MergeOp, OnErrorBehavior as HirOnErrorBehavior, Operation, ProcedureYield, ProjectOp,
-    ProjectionItem, RemoveItem as HirRemoveItem, RemoveOp, ReturnOp, SetItem as HirSetItem, SetOp,
-    SkipOp, SortDirection, SortItem, SortOp, UnionOp, UnwindOp,
+    AggregateItem, AggregateOp, CallProcedureOp, CallSubqueryOp, CreateOp, DeleteOp,
+    DisjointBy as HirDisjointBy, FilterOp, ForeachOp, InTransactions as HirInTransactions, LimitOp,
+    LoadCsvOp, MatchMode, MatchOp, MergeOp, OnErrorBehavior as HirOnErrorBehavior, Operation,
+    ProcedureYield, ProjectOp, ProjectionItem, RemoveItem as HirRemoveItem, RemoveOp, ReturnOp,
+    SetItem as HirSetItem, SetOp, SkipOp, SortDirection, SortItem, SortOp, UnionOp, UnwindOp,
 };
 use super::pattern::{
     GraphPattern, GroupVariable, LabelExpr as HirLabelExpr, NodeIndex,
@@ -536,8 +537,30 @@ impl<'cfg> LoweringContext<'cfg> {
                 MatchMode::DifferentRelationships
             }
         };
-        let pattern = self.lower_pattern(&m.pattern);
-        let mut predicates = Vec::new();
+        let mut pattern = self.lower_pattern(&m.pattern);
+        // A planner hint does not change the result, so it is not lowered,
+        // but the variables it names must exist.
+        for hint in &m.hints {
+            let variables: Vec<&Variable> = match hint {
+                Hint::Index { variable, .. } | Hint::Scan { variable, .. } => vec![variable],
+                Hint::Join { variables } => variables.iter().collect(),
+                Hint::Expand { steps } => steps
+                    .iter()
+                    .flat_map(|s| [&s.from, &s.to, &s.via])
+                    .flatten()
+                    .collect(),
+            };
+            for v in variables {
+                if self.scope_stack.resolve(&v.name.name).is_none() {
+                    self.diagnostics.push(HirDiagnostic::UnknownVariable {
+                        name: v.name.name.clone(),
+                        span: v.name.span,
+                    });
+                }
+            }
+        }
+        // The `WHERE`s of parenthesized groups apply to the whole match.
+        let mut predicates = std::mem::take(&mut pattern.predicates);
         if let Some(where_expr) = &m.where_clause {
             predicates.push(self.lower_expr(where_expr));
         }
@@ -571,7 +594,7 @@ impl<'cfg> LoweringContext<'cfg> {
     }
 
     fn lower_in_query_call(&mut self, i: &InQueryCall) {
-        let mut proc_op = self.lower_procedure_invocation(&i.call);
+        let mut proc_op = self.lower_procedure_invocation(&i.call, i.optional);
         let mut predicate = None;
         if let Some(yield_items) = &i.yield_items {
             for item in &yield_items.items {
@@ -670,6 +693,10 @@ impl<'cfg> LoweringContext<'cfg> {
             .map(|(name, span)| self.bind_new(&name, BindingKind::Value, span))
             .collect();
         let in_transactions = c.in_transactions.as_ref().map(|it| HirInTransactions {
+            concurrency: it
+                .concurrency
+                .as_ref()
+                .map(|n| n.as_ref().map(|e| self.lower_expr(e))),
             of_rows: it.of_rows.as_ref().map(|e| self.lower_expr(e)),
             on_error: match it.on_error {
                 Some(OnErrorBehavior::Continue) => HirOnErrorBehavior::Continue,
@@ -677,9 +704,27 @@ impl<'cfg> LoweringContext<'cfg> {
                 Some(OnErrorBehavior::Fail) => HirOnErrorBehavior::Fail,
                 None => HirOnErrorBehavior::Fail,
             },
+            retry: it
+                .retry
+                .as_ref()
+                .map(|d| d.as_ref().map(|e| self.lower_expr(e))),
+            disjoint_by: it.disjoint_by.as_ref().map(|d| match d {
+                DisjointBy::Auto => HirDisjointBy::Auto,
+                DisjointBy::None => HirDisjointBy::None,
+                DisjointBy::Expressions(exprs) => {
+                    HirDisjointBy::Expressions(exprs.iter().map(|e| self.lower_expr(e)).collect())
+                }
+            }),
+            // `REPORT STATUS AS s` binds `s` in the outer query, beside the
+            // returned columns.
+            report_status: it
+                .report_status
+                .as_ref()
+                .map(|s| self.bind_new(&s.name.name, BindingKind::Value, s.name.span)),
         });
         self.current_part_ops
             .push(Operation::CallSubquery(CallSubqueryOp {
+                optional: c.optional,
                 imported_bindings: imported,
                 exported_bindings: exported,
                 query: Box::new(query),
@@ -1037,7 +1082,7 @@ impl<'cfg> LoweringContext<'cfg> {
     }
 
     fn lower_standalone_call(&mut self, call: &crate::ast::procedure::StandaloneCall) -> Operation {
-        let proc_op = self.lower_procedure_invocation(&call.call);
+        let proc_op = self.lower_procedure_invocation(&call.call, call.optional);
         if let Some(yield_spec) = &call.yield_items {
             match yield_spec {
                 YieldSpec::Star { .. } => {}
@@ -1049,7 +1094,11 @@ impl<'cfg> LoweringContext<'cfg> {
         Operation::CallProcedure(proc_op)
     }
 
-    fn lower_procedure_invocation(&mut self, proc: &ProcedureInvocation) -> CallProcedureOp {
+    fn lower_procedure_invocation(
+        &mut self,
+        proc: &ProcedureInvocation,
+        optional: bool,
+    ) -> CallProcedureOp {
         let key = proc
             .name
             .name
@@ -1075,6 +1124,7 @@ impl<'cfg> LoweringContext<'cfg> {
             .map(|a| self.lower_expr(a))
             .collect();
         CallProcedureOp {
+            optional,
             procedure,
             args,
             yields: Vec::new(),
@@ -1815,7 +1865,16 @@ impl<'cfg> LoweringContext<'cfg> {
     ) -> (NodeIndex, NodeIndex) {
         match element {
             PatternElement::Path { start, chains } => self.lower_path_into(start, chains, builder),
-            PatternElement::Parenthesized(inner) => self.lower_element_into(inner, builder),
+            PatternElement::Parenthesized {
+                element,
+                where_clause,
+            } => {
+                let ends = self.lower_element_into(element, builder);
+                // Lowered with the inline predicates, once every variable of
+                // the pattern is bound.
+                builder.group_predicates.extend(where_clause.as_deref());
+                ends
+            }
             PatternElement::Quantified { .. } => {
                 self.lower_sequence_into(std::slice::from_ref(element), builder)
             }
@@ -2006,7 +2065,12 @@ impl<'cfg> LoweringContext<'cfg> {
         let PatternBuilder {
             mut pattern,
             pending,
+            group_predicates,
         } = builder;
+        for predicate in group_predicates {
+            let lowered = self.lower_expr(predicate);
+            pattern.predicates.push(lowered);
+        }
         for predicate in pending {
             let lowered = Some(self.lower_expr(predicate.expression));
             match predicate.target {
@@ -2646,6 +2710,9 @@ struct PatternBuilder<'ast> {
     pattern: GraphPattern,
     /// The inline `WHERE` predicates still to lower, in source order.
     pending: Vec<PendingPredicate<'ast>>,
+    /// The `WHERE` predicates of parenthesized groups, still to lower into
+    /// [`GraphPattern::predicates`].
+    group_predicates: Vec<&'ast Expression>,
 }
 
 /// The sizes of the lists of a [`PatternBuilder`] at one point, so that a
@@ -2761,7 +2828,13 @@ fn as_quantified(element: &PatternElement) -> Option<(&PatternElement, &Quantifi
             quantifier,
             ..
         } => Some((element, quantifier)),
-        PatternElement::Parenthesized(inner) => as_quantified(inner),
+        // A `WHERE` around a quantified group tests the group's lists, so
+        // that group is lowered as an element of its own.
+        PatternElement::Parenthesized {
+            element,
+            where_clause: None,
+        } => as_quantified(element),
+        PatternElement::Parenthesized { .. } => None,
         PatternElement::Path { .. } | PatternElement::Sequence(_) => None,
     }
 }

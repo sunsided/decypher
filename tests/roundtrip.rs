@@ -1633,6 +1633,288 @@ fn rt_extended_case() {
     }
 }
 
+/// Round-trip `rt unit subquery at end`: a query may end with a `CALL { … }`
+/// that returns nothing, and a subquery body may end with `FINISH` (#168).
+///
+/// Unit: `ToCypher::to_cypher` / `parse`
+/// Precondition: Single-part and multi-part queries ending in a unit
+///               subquery, with and without `IN TRANSACTIONS`.
+/// Expectation: Each prints as written and round-trips; a subquery that
+///              returns rows still needs a `RETURN` after it.
+#[test]
+fn rt_unit_subquery_at_end() {
+    for query in [
+        "UNWIND [1] AS x CALL { WITH x CREATE (:A {x: x}) };",
+        "LOAD CSV FROM 'f' AS row CALL { WITH row CREATE (:A) } IN TRANSACTIONS OF 10 ROWS;",
+        "MATCH (n) WITH n CALL { WITH n SET n.x = 1 };",
+        "MATCH (n) CALL { WITH n SET n.x = 1 FINISH };",
+        "MATCH (n) CALL { WITH n FINISH } RETURN n;",
+    ] {
+        roundtrip(query);
+        let emitted = decypher::parse(query).unwrap().to_cypher();
+        check!(emitted == query, "query: {query}");
+    }
+    for query in [
+        "MATCH (n) CALL { WITH n RETURN n.x AS x }",
+        "MATCH (n) CALL { WITH n RETURN * }",
+        "MATCH (n) CALL { WITH n RETURN n.name }",
+    ] {
+        check!(decypher::parse(query).is_err(), "query: {query}");
+    }
+}
+
+/// Round-trip `rt in transactions options`: every parameter of Neo4j's
+/// `subqueryInTransactionsParameters` (#169).
+///
+/// Unit: `ToCypher::to_cypher` / `parse`
+/// Precondition: `OF` with an expression, `ROW`, `CONCURRENT`, `ON ERROR
+///               RETRY`, `REPORT STATUS AS`, `DISJOINT BY`.
+/// Expectation: Each prints in its canonical form and round-trips.
+#[test]
+fn rt_in_transactions_options() {
+    let call = "UNWIND [1] AS x CALL { WITH x CREATE (:A {x: x}) }";
+    for (tail, printed) in [
+        (
+            "IN TRANSACTIONS OF $b ROWS RETURN x;",
+            "IN TRANSACTIONS OF $b ROWS RETURN x;",
+        ),
+        (
+            "IN TRANSACTIONS OF 2 * 5 ROWS RETURN x;",
+            "IN TRANSACTIONS OF 2 * 5 ROWS RETURN x;",
+        ),
+        (
+            "IN TRANSACTIONS OF 1 ROW RETURN x;",
+            "IN TRANSACTIONS OF 1 ROWS RETURN x;",
+        ),
+        (
+            "IN TRANSACTIONS REPORT STATUS AS s RETURN s;",
+            "IN TRANSACTIONS REPORT STATUS AS s RETURN s;",
+        ),
+        (
+            "IN 3 CONCURRENT TRANSACTIONS RETURN x;",
+            "IN 3 CONCURRENT TRANSACTIONS RETURN x;",
+        ),
+        (
+            "IN CONCURRENT TRANSACTIONS OF 10 ROWS ON ERROR CONTINUE RETURN x;",
+            "IN CONCURRENT TRANSACTIONS OF 10 ROWS ON ERROR CONTINUE RETURN x;",
+        ),
+        (
+            "IN TRANSACTIONS ON ERROR RETRY FOR 3 SECONDS THEN CONTINUE REPORT STATUS AS s RETURN s;",
+            "IN TRANSACTIONS ON ERROR RETRY FOR 3 SECONDS THEN CONTINUE REPORT STATUS AS s RETURN s;",
+        ),
+        (
+            "IN TRANSACTIONS ON ERROR RETRY 2 SEC RETURN x;",
+            "IN TRANSACTIONS ON ERROR RETRY FOR 2 SECONDS RETURN x;",
+        ),
+        (
+            "IN TRANSACTIONS ON ERROR RETRY RETURN x;",
+            "IN TRANSACTIONS ON ERROR RETRY RETURN x;",
+        ),
+        (
+            "IN TRANSACTIONS ON ERROR RETRY THEN CONTINUE RETURN x;",
+            "IN TRANSACTIONS ON ERROR RETRY THEN CONTINUE RETURN x;",
+        ),
+        (
+            "IN CONCURRENT TRANSACTIONS DISJOINT BY (x, x + 1) RETURN x;",
+            "IN CONCURRENT TRANSACTIONS DISJOINT BY (x, x + 1) RETURN x;",
+        ),
+        (
+            "IN CONCURRENT TRANSACTIONS DISJOINT BY AUTO RETURN x;",
+            "IN CONCURRENT TRANSACTIONS DISJOINT BY AUTO RETURN x;",
+        ),
+    ] {
+        let query = format!("{call} {tail}");
+        let printed = format!("{call} {printed}");
+        let emitted = decypher::parse(query.as_str()).unwrap().to_cypher();
+        check!(emitted == printed, "query: {query}");
+        roundtrip(&printed);
+    }
+    // Neo4j's grammar has only `CONCURRENT`; `CONCURRENTLY` belongs to no
+    // `IN TRANSACTIONS` form.
+    check!(
+        decypher::parse(format!("{call} IN CONCURRENTLY TRANSACTIONS RETURN x").as_str()).is_err()
+    );
+}
+
+/// Round-trip `rt optional call`: `OPTIONAL CALL` for procedures and
+/// subqueries (#170).
+///
+/// Unit: `ToCypher::to_cypher` / `parse`
+/// Precondition: A standalone, an in-query and a subquery `OPTIONAL CALL`,
+///               and `OPTIONAL MATCH` next to them.
+/// Expectation: Each prints as written and round-trips.
+#[test]
+fn rt_optional_call() {
+    for query in [
+        "OPTIONAL CALL db.labels() YIELD label RETURN label;",
+        "MATCH (n) OPTIONAL CALL db.labels() YIELD label RETURN n, label;",
+        "MATCH (n) OPTIONAL CALL { WITH n MATCH (n)-->(m) RETURN m } RETURN n, m;",
+        "OPTIONAL CALL db.labels();",
+        // `OPTIONAL CALL (` is a subquery scope; a procedure has a name.
+        "MATCH (n) OPTIONAL CALL (n) { MATCH (n)-->(m) RETURN m } RETURN m;",
+        "OPTIONAL CALL db.labels() YIELD label WHERE label <> 'A' RETURN label;",
+        "MATCH (n) OPTIONAL MATCH (n)-->(m) RETURN m;",
+    ] {
+        roundtrip(query);
+        let emitted = decypher::parse(query).unwrap().to_cypher();
+        check!(emitted == query, "query: {query}");
+    }
+}
+
+/// Round-trip `rt parenthesized path where`: a parenthesized path takes a
+/// `WHERE`, with and without a quantifier (#171).
+///
+/// Unit: `ToCypher::to_cypher` / `parse`
+/// Precondition: Neo4j's `parenthesizedPath` with `WHERE`, quantified and
+///               not, and a `WHERE` around a quantified group.
+/// Expectation: Each prints as written (quantifiers in `{m,n}` form) and
+///              round-trips.
+#[test]
+fn rt_parenthesized_path_where() {
+    for (query, printed) in [
+        (
+            "MATCH (x) ((a)-[:R]->(b) WHERE a.v < b.v)+ (y) RETURN x;",
+            "MATCH (x) ((a)-[:R]->(b) WHERE a.v < b.v){1,} (y) RETURN x;",
+        ),
+        (
+            "MATCH p = ((a)-[r]->(b) WHERE r.w > 0){1,3} RETURN p;",
+            "MATCH p = ((a)-[r]->(b) WHERE r.w > 0){1,3} RETURN p;",
+        ),
+        (
+            "MATCH ((a)-->(b) WHERE a.x > 1) RETURN a;",
+            "MATCH ((a)-->(b) WHERE a.x > 1) RETURN a;",
+        ),
+        (
+            "MATCH (((a)-->(b))+ WHERE size(a) > 1) RETURN 1 AS z;",
+            "MATCH (((a)-->(b)){1,} WHERE size(a) > 1) RETURN 1 AS z;",
+        ),
+    ] {
+        let emitted = decypher::parse(query).unwrap().to_cypher();
+        check!(emitted == printed, "query: {query}");
+        roundtrip(printed);
+    }
+}
+
+/// Round-trip `rt query hints`: `USING INDEX`, `SCAN`, `JOIN` and `EXPAND`
+/// after a `MATCH` pattern (#172).
+///
+/// Unit: `ToCypher::to_cypher` / `parse`
+/// Precondition: Each hint of Neo4j's `hint` rule, and two hints in a row.
+/// Expectation: Each prints as written and round-trips.
+#[test]
+fn rt_query_hints() {
+    for query in [
+        "MATCH (n:A) USING INDEX n:A(x) WHERE n.x = 1 RETURN n;",
+        "MATCH (n:A) USING TEXT INDEX SEEK n:A(name, age) RETURN n;",
+        "MATCH (n:A)-->(m:B) USING JOIN ON n, m RETURN n;",
+        "MATCH (n:A) USING SCAN n:A RETURN n;",
+        "MATCH (a)-[r]->(b) USING EXPAND ALL FROM a TO b VIA r, INTO VIA r RETURN a;",
+        "MATCH (n:A) USING INDEX n:A(x) USING SCAN n:A RETURN n;",
+        "MATCH (a)-[r]->(b) USING EXPAND INTO VIA r RETURN a;",
+    ] {
+        roundtrip(query);
+        let emitted = decypher::parse(query).unwrap().to_cypher();
+        check!(emitted == query, "query: {query}");
+    }
+    // Keywords in any case; one mode per step.
+    let emitted = decypher::parse("MATCH (n:A) using index SeEk n:A(x) RETURN n")
+        .unwrap()
+        .to_cypher();
+    check!(emitted == "MATCH (n:A) USING INDEX SEEK n:A(x) RETURN n;");
+    let emitted = decypher::parse(
+        "MATCH (a:A)-[r]->(b) using join on a using scan a:A using expand all from a to b via r RETURN a",
+    )
+    .unwrap()
+    .to_cypher();
+    check!(
+        emitted
+            == "MATCH (a:A)-[r]->(b) USING JOIN ON a USING SCAN a:A USING EXPAND ALL FROM a TO b VIA r RETURN a;"
+    );
+    check!(
+        decypher::parse("MATCH (a)-[r]->(b) USING EXPAND INTO ALL FROM a TO b RETURN a").is_err()
+    );
+}
+
+/// Round-trip `rt offset and order by clause`: `OFFSET` is `SKIP`, and
+/// `ORDER BY` / `SKIP` / `LIMIT` make a clause of their own (#173).
+///
+/// Unit: `ToCypher::to_cypher` / `parse`
+/// Precondition: `OFFSET` in a `RETURN` and as a clause; `ORDER BY`,
+///               `SKIP` and `LIMIT` as clauses; a variable named `offset`.
+/// Expectation: `OFFSET` prints as `SKIP`, a clause of its own as
+///              `WITH * …`; each round-trips.
+#[test]
+fn rt_offset_and_order_by_clause() {
+    for (query, printed) in [
+        ("MATCH (n) RETURN n OFFSET 1;", "MATCH (n) RETURN n SKIP 1;"),
+        (
+            "MATCH (n) RETURN n ORDER BY n.x OFFSET 1 LIMIT 2;",
+            "MATCH (n) RETURN n ORDER BY n.x SKIP 1 LIMIT 2;",
+        ),
+        (
+            "MATCH (n) ORDER BY n.x LIMIT 5 RETURN n;",
+            "MATCH (n) WITH * ORDER BY n.x LIMIT 5 RETURN n;",
+        ),
+        (
+            "MATCH (n) LIMIT 3 RETURN n;",
+            "MATCH (n) WITH * LIMIT 3 RETURN n;",
+        ),
+        (
+            "MATCH (n) OFFSET 1 LIMIT 2 RETURN n;",
+            "MATCH (n) WITH * SKIP 1 LIMIT 2 RETURN n;",
+        ),
+        (
+            "WITH 1 AS offset RETURN offset;",
+            "WITH 1 AS offset RETURN offset;",
+        ),
+    ] {
+        let emitted = decypher::parse(query).unwrap().to_cypher();
+        check!(emitted == printed, "query: {query}");
+        roundtrip(printed);
+    }
+    // The clause is `WITH *` with no items: `OFFSET` there is the keyword.
+    use decypher::ast::{QueryBody, query::SingleQueryKind};
+    let parsed = decypher::parse("MATCH (n) OFFSET 1 LIMIT 2 RETURN n").unwrap();
+    let QueryBody::SingleQuery(single) = &parsed.statements[0] else {
+        panic!("expected a single query");
+    };
+    let SingleQueryKind::MultiPart(mp) = &single.kind else {
+        panic!("expected a multi-part query");
+    };
+    let with = &mp.parts[0].with;
+    check!(with.star && with.items.is_empty());
+    check!(with.skip.is_some() && with.limit.is_some());
+}
+
+/// Round-trip `rt type syntax`: Cypher 25's `TIMESTAMP` types, `TIMEZONE`,
+/// `UUID` and `VECTOR` (#174).
+///
+/// Unit: `ToCypher::to_cypher` / `parse`
+/// Precondition: Each form of Neo4j's `typeName` that was rejected.
+/// Expectation: Each prints as written, round-trips and analyzes.
+#[test]
+fn rt_type_syntax() {
+    for ty in [
+        "TIMESTAMP WITH TIMEZONE",
+        "TIMESTAMP WITHOUT TIMEZONE",
+        "TIMESTAMP WITH TIME ZONE",
+        "TIME WITH TIMEZONE",
+        "UUID",
+        "VECTOR",
+        "VECTOR(3)",
+        "VECTOR<INT8>(3)",
+        "VECTOR(3, INT8)",
+        "VECTOR<FLOAT32 NOT NULL>(1024)",
+    ] {
+        let query = format!("RETURN 1 IS :: {ty} AS x;");
+        let emitted = decypher::parse(query.as_str()).unwrap().to_cypher();
+        check!(emitted == query, "type: {ty}");
+        roundtrip(&query);
+        #[cfg(feature = "hir")]
+        check!(decypher::analyze(query.as_str()).is_ok(), "type: {ty}");
+    }
+}
+
 /// Round-trip `rt match and path modes`: match modes, path modes, `PATH
 /// GROUP` and parameter counts in path selectors (#175).
 ///
