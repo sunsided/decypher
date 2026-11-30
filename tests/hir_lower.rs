@@ -766,6 +766,200 @@ fn analyze_optional_call() {
     ));
 }
 
+/// The `WHERE` of a quantified group holds per repetition, in the group's
+/// inner pattern; the `WHERE` of a plain parenthesized path joins the
+/// match's predicates (#171).
+///
+/// Unit: `analyze()`
+/// Precondition: A `WHERE` inside `((a)-[:R]->(b) …)+`, and inside
+///               `((a)-->(b) …)` without a quantifier.
+/// Expectation: One predicate in the group's inner pattern and none on the
+///              match; then one on the match.
+#[test]
+fn analyze_parenthesized_path_where() {
+    let matched = |query: &str| {
+        let hir = analyze(query).unwrap();
+        hir.parts[0]
+            .operations
+            .iter()
+            .find_map(|op| match op {
+                Operation::Match(m) => Some(m.clone()),
+                _ => None,
+            })
+            .expect("a MATCH")
+    };
+    let m = matched("MATCH (x) ((a)-[:R]->(b) WHERE a.v < b.v)+ (y) RETURN x");
+    check!(m.predicates.is_empty());
+    check!(m.pattern.quantified[0].inner.predicates.len() == 1);
+    let m = matched("MATCH ((a)-->(b) WHERE a.x > 1) RETURN a");
+    check!(m.predicates.len() == 1);
+    check!(m.pattern.predicates.is_empty());
+}
+
+/// A planner hint does not change the lowered query, but the variables it
+/// names must exist (#172).
+///
+/// Unit: `analyze()`
+/// Precondition: A hinted and an unhinted `MATCH`; a hint on an unknown
+///               variable.
+/// Expectation: The same operations; an error for the unknown variable.
+#[test]
+fn analyze_query_hints() {
+    let ops = |query: &str| analyze(query).unwrap().parts[0].operations.len();
+    check!(
+        ops("MATCH (n:A) USING INDEX n:A(x) WHERE n.x = 1 RETURN n")
+            == ops("MATCH (n:A) WHERE n.x = 1 RETURN n")
+    );
+    check!(analyze("MATCH (n:A) USING SCAN q:A RETURN n").is_err());
+}
+
+/// The HIR keeps the match mode, the path mode and a parameter path count
+/// (#175).
+///
+/// Unit: `analyze()`
+/// Precondition: `MATCH REPEATABLE ELEMENTS p = SHORTEST $k TRAIL …`, and a
+///               plain `MATCH`.
+/// Expectation: `RepeatableElements`, `Trail`, `Shortest(Parameter(_))`;
+///              the plain one has the default mode and no path mode.
+#[test]
+fn analyze_match_and_path_modes() {
+    use decypher::hir::PathSelector;
+    use decypher::hir::ops::MatchMode;
+    use decypher::hir::pattern::{PathCount, PathMode};
+    let matched = |query: &str| {
+        let hir = analyze(query).unwrap();
+        hir.parts[0]
+            .operations
+            .iter()
+            .find_map(|op| match op {
+                Operation::Match(m) => Some(m.clone()),
+                _ => None,
+            })
+            .expect("a MATCH")
+    };
+    let m = matched("MATCH REPEATABLE ELEMENTS p = SHORTEST $k TRAIL (a)-->(b) RETURN p");
+    check!(m.mode == MatchMode::RepeatableElements);
+    let path = &m.pattern.paths[0];
+    check!(path.mode == Some(PathMode::Trail));
+    check!(matches!(
+        path.selector,
+        PathSelector::Shortest(PathCount::Parameter(_))
+    ));
+    let m = matched("MATCH p = (a)-->(b) RETURN p");
+    check!(m.mode == MatchMode::DifferentRelationships);
+    check!(m.pattern.paths[0].mode.is_none());
+}
+
+/// `$any(…)` lowers to `LabelExpr::DynamicAny`; `$all(…)` and `$(…)` to
+/// `LabelExpr::Dynamic` (#176).
+///
+/// Unit: `analyze()`
+/// Precondition: A node pattern with each form.
+/// Expectation: The node's label expression is the matching variant.
+#[test]
+fn analyze_dynamic_any_all() {
+    use decypher::hir::LabelExpr;
+    let label = |query: &str| {
+        let hir = analyze(query).unwrap();
+        let m = find_match_operation(&hir.parts[0].operations);
+        m.pattern.nodes[0]
+            .label_expression
+            .clone()
+            .expect("a label expression")
+    };
+    check!(matches!(
+        label("MATCH (a:$any(['A'])) RETURN a"),
+        LabelExpr::DynamicAny(_)
+    ));
+    check!(matches!(
+        label("MATCH (a:$all(['A'])) RETURN a"),
+        LabelExpr::Dynamic(_)
+    ));
+    check!(matches!(
+        label("MATCH (a:$(['A'])) RETURN a"),
+        LabelExpr::Dynamic(_)
+    ));
+    // Relationship types lower the same way.
+    let hir = analyze("MATCH ()-[r:$any(['R', 'S'])]->() RETURN r").unwrap();
+    let m = find_match_operation(&hir.parts[0].operations);
+    check!(matches!(
+        m.pattern.relationships[0].type_expression,
+        Some(LabelExpr::DynamicAny(_))
+    ));
+    // `SET` and `REMOVE` keep only `$(…)`, as in Neo4j's grammar.
+    for query in [
+        "MATCH (n) SET n:$any(['A'])",
+        "MATCH (n) REMOVE n:$all(['A'])",
+    ] {
+        check!(decypher::parse(query).is_err(), "query: {query}");
+    }
+}
+
+/// `INSERT` lowers to a `Create` operation and `NODETACH DELETE` to a
+/// non-detaching `Delete` (#181).
+///
+/// Unit: `analyze()`
+/// Precondition: `INSERT (a:A)` and `MATCH (n) NODETACH DELETE n`.
+/// Expectation: A `Create`; a `Delete` with `detach == false`.
+#[test]
+fn analyze_insert_and_nodetach() {
+    let hir = analyze("INSERT (a:A)").unwrap();
+    check!(
+        hir.parts[0]
+            .operations
+            .iter()
+            .any(|op| matches!(op, Operation::Create(_)))
+    );
+    let hir = analyze("MATCH (n) NODETACH DELETE n").unwrap();
+    check!(
+        hir.parts[0]
+            .operations
+            .iter()
+            .any(|op| matches!(op, Operation::Delete(d) if !d.detach))
+    );
+}
+
+/// The catalog follows the Neo4j 5 and Cypher 25 function lists (#182).
+///
+/// Unit: `analyze_with_config()` with a strict catalog
+/// Precondition: Cypher 25's aggregate aliases and new functions; the
+///               removed `distance`, `var`, `length(string)`; a one-argument
+///               `date.truncate`; the keyword arguments of the vector
+///               functions and `property_exists`.
+/// Expectation: Known functions analyze, aliases nest like their originals,
+///              removed ones are reported.
+#[test]
+fn analyze_function_catalog() {
+    use decypher::sema::Catalog;
+    let mut catalog = Catalog::default();
+    catalog.set_strict(true);
+    let config = decypher::hir::LowerConfig { catalog };
+    let ok = |q: &str| decypher::analyze_with_config(q, &config).is_ok();
+    for query in [
+        "MATCH (n) RETURN percentile_cont(n.x, 0.5) AS x, n.y AS y",
+        "MATCH (n) RETURN collect_list(n.x) AS l, stdev_samp(n.x) AS s",
+        "RETURN date.truncate('day') AS d",
+        "RETURN coll.sort([3, 1]) AS s, ln(1) AS l, ceiling(1.2) AS c",
+        "RETURN string.join(['a'], ',') AS j, uuid() AS u, format(date()) AS f",
+        "RETURN zoned_datetime() AS z, duration_between(date(), date()) AS d",
+        "MATCH p = ()-->() RETURN path_length(p) AS pl, cardinality([1]) AS c",
+        "RETURN vector([1, 2, 3], 3, INT8) AS v, vector_norm([1], MANHATTAN) AS n",
+        "RETURN vector_distance([1], [2], EUCLIDEAN) AS d",
+        "MATCH (n) RETURN property_exists(n, name) AS e",
+        "MATCH (n) RETURN property_exists(n, `my key`) AS e, property_exists(n, row) AS r",
+    ] {
+        check!(ok(query), "query: {query}");
+    }
+    for query in [
+        "MATCH (n) RETURN collect_list(collect_list(n.x)) AS x",
+        "RETURN length('abc') AS x",
+        "RETURN distance(point({x: 1, y: 1}), point({x: 2, y: 2})) AS d",
+        "MATCH (n) RETURN var(n.x) AS x",
+    ] {
+        check!(!ok(query), "query: {query}");
+    }
+}
+
 /// `MATCH (n) SET n[$key] = $value RETURN n` lowers to a SetDynamicProperty item.
 ///
 /// Unit: `analyze()`
@@ -2291,9 +2485,10 @@ fn analyze_checks_inline_pattern_predicates() {
 #[test]
 fn analyze_lowers_path_selectors() {
     use decypher::hir::PathSelector;
+    use decypher::hir::pattern::PathCount;
     use std::num::NonZeroU32;
 
-    let k = |n: u32| NonZeroU32::new(n).expect("test counts are positive");
+    let k = |n: u32| PathCount::Fixed(NonZeroU32::new(n).expect("test counts are positive"));
     for (query, expected) in [
         ("MATCH p = (a)-[*]-(c) RETURN p", PathSelector::All),
         ("MATCH p = ALL (a)-[*]-(c) RETURN p", PathSelector::All),

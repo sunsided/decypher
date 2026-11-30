@@ -658,3 +658,46 @@ fn test_clause_after_finish() {
         check!(&query[err.span.start..err.span.end] == clause);
     }
 }
+
+/// The removed `{param}` syntax is a syntax error with a hint to `$param`,
+/// not an internal error (#184).
+///
+/// Unit: `parse()`
+/// Precondition: `{name}` as an expression and as a property value; a map
+///               entry without `:`.
+/// Expectation: `UnexpectedToken` expecting `:`; the `{name}` forms carry a
+///              help note naming `$name`.
+#[test]
+fn test_legacy_parameter_syntax() {
+    for query in ["RETURN {param}", "MATCH (n {name: {name}}) RETURN n"] {
+        let err = parse(query).unwrap_err();
+        check!(
+            matches!(err.kind, ErrorKind::UnexpectedToken { .. }),
+            "query: {query}, error: {err}"
+        );
+        check!(
+            err.notes.iter().any(|n| n.message.contains("$name")),
+            "query: {query}"
+        );
+    }
+    let err = parse("RETURN {a 1}").unwrap_err();
+    check!(matches!(err.kind, ErrorKind::UnexpectedToken { .. }));
+}
+
+/// `CREATE` and `MERGE` reject the `WHERE` of a parenthesized path, as they
+/// reject inline `WHERE` on nodes and relationships (#171).
+///
+/// Unit: `analyze()`
+/// Precondition: `CREATE ((a)-[:R]->(b) WHERE …)` and the same with `MERGE`.
+/// Expectation: An error; the same pattern in `MATCH` analyzes.
+#[cfg(feature = "hir")]
+#[test]
+fn test_parenthesized_where_in_create() {
+    for query in [
+        "CREATE ((a)-[:R]->(b) WHERE a.x > 1)",
+        "MERGE ((a)-[:R]->(b) WHERE a.x > 1)",
+    ] {
+        check!(decypher::analyze(query).is_err(), "query: {query}");
+    }
+    check!(decypher::analyze("MATCH ((a)-->(b) WHERE a.x > 1) RETURN a").is_ok());
+}

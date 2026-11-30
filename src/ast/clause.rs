@@ -4,7 +4,7 @@
 //! Clauses are assembled into queries by the types in [`crate::ast::query`].
 
 use crate::ast::expr::Expression;
-use crate::ast::names::Variable;
+use crate::ast::names::{SymbolicName, Variable};
 use crate::ast::pattern::{Pattern, PatternPart};
 use crate::error::Span;
 
@@ -14,18 +14,76 @@ use crate::error::Span;
 pub struct Match {
     /// `true` when the clause is `OPTIONAL MATCH`.
     pub optional: bool,
+    /// The match mode, if written (`MATCH REPEATABLE ELEMENTS …`).
+    pub mode: Option<crate::ast::pattern::MatchMode>,
     /// The graph pattern to match.
     pub pattern: Pattern,
+    /// Planner hints (`USING INDEX …`), which do not change the result.
+    pub hints: Vec<Hint>,
     /// Optional `WHERE` filter predicate.
     pub where_clause: Option<Expression>,
     /// Byte-offset span of the clause.
     pub span: Span,
 }
 
+/// A planner hint after a `MATCH` pattern. It guides the query planner and
+/// does not change the result.
+#[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize))]
+pub enum Hint {
+    /// `USING [TEXT | RANGE | POINT | BTREE] INDEX [SEEK] n:A(x, …)`
+    Index {
+        /// The index kind, if written.
+        kind: Option<crate::ast::schema::IndexKind>,
+        /// `true` for `INDEX SEEK`.
+        seek: bool,
+        /// The node or relationship variable.
+        variable: Variable,
+        /// The label or relationship type.
+        label: SymbolicName,
+        /// The indexed property keys.
+        properties: Vec<SymbolicName>,
+    },
+    /// `USING JOIN ON a, b, …`
+    Join {
+        /// The variables to join on.
+        variables: Vec<Variable>,
+    },
+    /// `USING SCAN n:A`
+    Scan {
+        /// The node or relationship variable.
+        variable: Variable,
+        /// The label or relationship type.
+        label: SymbolicName,
+    },
+    /// `USING EXPAND step, …`
+    Expand {
+        /// The expansion steps.
+        steps: Vec<ExpandHintStep>,
+    },
+}
+
+/// One step of `USING EXPAND`: `[ALL | INTO] FROM a TO b [VIA r]` or
+/// `[ALL | INTO] VIA r`.
+#[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize))]
+pub struct ExpandHintStep {
+    /// `ALL` or `INTO`, upper-case, if written.
+    pub mode: Option<String>,
+    /// The variable after `FROM`.
+    pub from: Option<Variable>,
+    /// The variable after `TO`.
+    pub to: Option<Variable>,
+    /// The variable after `VIA`.
+    pub via: Option<Variable>,
+}
+
 /// `CREATE pattern`
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize))]
 pub struct Create {
+    /// `true` when written as GQL's `INSERT`, which creates the same way.
+    pub insert: bool,
     /// The graph pattern describing the nodes and relationships to create.
     pub pattern: Pattern,
     /// Byte-offset span of the clause.

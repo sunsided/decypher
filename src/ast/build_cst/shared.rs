@@ -79,27 +79,43 @@ pub fn decode_string_content(content: &str, span: Span) -> (String, Option<Cyphe
 }
 
 /// Parse the magnitude of an integer literal: decimal, `0x` hexadecimal,
-/// `0o` octal, or legacy leading-zero octal (`017`).
+/// `0o` octal, or legacy leading-zero octal (`017`). Underscores between
+/// digits (`1_000`, `0xFF_FF`) are separators and are skipped.
 ///
 /// The magnitude may exceed `i64::MAX` by one so that `-9223372036854775808`
 /// can be represented once the sign is applied.
 pub fn parse_integer_magnitude(s: &str) -> Result<u64, NumberReason> {
-    use std::num::IntErrorKind;
     let s = s.trim();
     let (digits, radix) = if let Some(hex) = s.strip_prefix("0x").or(s.strip_prefix("0X")) {
         (hex, 16)
     } else if let Some(oct) = s.strip_prefix("0o").or(s.strip_prefix("0O")) {
         (oct, 8)
-    } else if s.starts_with('0') && s.len() > 1 && s.chars().all(|c| c.is_ascii_digit()) {
+    } else if s.starts_with('0') && s.len() > 1 && s.chars().all(|c| c.is_ascii_digit() || c == '_')
+    {
         (&s[1..], 8)
     } else {
         (s, 10)
     };
-    u64::from_str_radix(digits, radix).map_err(|e| match e.kind() {
-        IntErrorKind::Empty => NumberReason::Empty,
-        IntErrorKind::PosOverflow => NumberReason::Overflow,
-        _ => NumberReason::InvalidDigit,
-    })
+    // `from_str_radix` takes no separators, so the digits are summed here;
+    // without an allocation, which keeps the Kani proofs below cheap.
+    let mut value: u64 = 0;
+    let mut any_digit = false;
+    for c in digits.chars() {
+        if c == '_' {
+            continue;
+        }
+        let digit = c.to_digit(radix).ok_or(NumberReason::InvalidDigit)?;
+        value = value
+            .checked_mul(u64::from(radix))
+            .and_then(|v| v.checked_add(u64::from(digit)))
+            .ok_or(NumberReason::Overflow)?;
+        any_digit = true;
+    }
+    if any_digit {
+        Ok(value)
+    } else {
+        Err(NumberReason::Empty)
+    }
 }
 
 /// Parse an integer literal that fits an `i64`.
@@ -109,9 +125,18 @@ pub fn parse_integer(s: &str) -> Option<i64> {
         .and_then(|m| i64::try_from(m).ok())
 }
 
+/// The text of a number literal without its `_` digit separators.
+pub fn without_separators(s: &str) -> std::borrow::Cow<'_, str> {
+    if s.contains('_') {
+        std::borrow::Cow::Owned(s.replace('_', ""))
+    } else {
+        std::borrow::Cow::Borrowed(s)
+    }
+}
+
 /// Parse a floating-point number from a string.
 pub fn parse_double(s: &str) -> Option<f64> {
-    let val = s.trim().parse::<f64>().ok()?;
+    let val = without_separators(s.trim()).parse::<f64>().ok()?;
     if val.is_nan() || val.is_infinite() {
         None
     } else {
