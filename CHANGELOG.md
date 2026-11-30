@@ -8,6 +8,96 @@ are marked **Breaking** below.
 
 ## [Unreleased]
 
+### Changed
+
+- **Breaking:** the built-in function catalog follows the Neo4j 5 and
+  Cypher 25 function lists (checked against the Cypher 25 manual):
+  - Cypher 25's aggregate names `collect_list`, `percentile_cont`,
+    `percentile_disc`, `stdev_samp` and `stdev_pop` are aggregates, so they
+    group and nest like `collect` & co.
+  - New: `coll.*`, `string.indexOf`/`join`/`regexReplace`, `ln`,
+    `ceiling`, `cardinality`, `path_length`, `uuid`, `uuid.*Bits`,
+    `duration_between`, `format`, `zoned_datetime`, `local_datetime`,
+    `local_time`, `zoned_time`, `vector`, `vector_distance`, `vector_norm`,
+    `vector_dimension_count`, `property_exists`.
+  - `<temporal>.truncate` takes 1 to 3 arguments (`date.truncate('day')`).
+  - Removed, as neither manual has them: `distance` (use `point.distance`),
+    `var`, `varP`, and `length` of a string or list (use `size`).
+  - The keyword argument of `vector(v, n, INT8)`, `vector_distance(…,
+    EUCLIDEAN)` and `vector_norm(…, EUCLIDEAN)`, and the key of
+    `property_exists(n, key)`, are strings that print as written; they were
+    read as variables (#182).
+### Fixed
+
+- **Breaking:** an index, constraint or database name in a command may be a
+  keyword or a parameter, as Neo4j's `commandNameExpression` allows:
+  `DROP INDEX node`, `DROP CONSTRAINT $c IF EXISTS`, `CREATE INDEX $n FOR …`,
+  `CREATE CONSTRAINT $c …`. `SHOW DATABASE` takes an optional name
+  (`SHOW DATABASE`, `SHOW DATABASE neo4j`, `SHOW DATABASE $db`); without
+  one it failed with an internal error. The new `CommandName` enum
+  (`Name(SymbolicName)` or `Parameter(Parameter)`) is the type of
+  `DropIndex::name` and `DropConstraint::name`, and of `CreateIndex::name`
+  and `CreateConstraint::name` inside their `Option`. `ShowKind::Database`
+  holds an `Option<CommandName>`, which the visitors walk
+  (`walk_show_kind`). `FOREACH (node IN …)` accepts a keyword as its
+  variable.
+- Incomplete input is a syntax error, not an internal error: a `SET` item
+  without a target or operator (`SET = 1`, `SET n.x`, `SET :A`), `UNWIND …
+  AS`, `LOAD CSV … AS` and `FOREACH (IN …)` without a variable, `FOREACH`
+  without `(`, a `$` without a name, `.key` or `.*` in a map literal
+  (`{.name}`; they belong to map projections), a map projection element
+  that is not `key: expr`, `.key`, `variable` or `.*` (`p {id(p)}`), and
+  `DROP INDEX` or `DROP CONSTRAINT` without a name. The removed
+  `DROP INDEX ON :A(x)` form gets a help note.
+- **Breaking:** `FINISH` keeps the updating clauses before it. Before,
+  `MATCH (n) SET n.x = 1 FINISH` printed as `MATCH (n) FINISH`, and the HIR
+  had no `Set`; the same for `CREATE`, `MERGE`, `DELETE`, `REMOVE` and
+  `FOREACH`. `SinglePartBody::Finish` is now a struct variant with
+  `updating` and `finish`, and the HIR lowers the updates before its
+  `Finish` operation. A clause after `FINISH` (`MATCH (n) FINISH RETURN n`)
+  is an `InvalidClauseComposition` error; it used to be dropped (#163).
+- **Breaking:** `Inf`, `Infinity` and `NaN` (in any case) are float
+  literals, as in Neo4j's grammar, where they come before a variable. Before,
+  `RETURN Inf` read a variable and failed with `unresolved variable`, and the
+  printer's `Infinity` and `NaN` did not parse back as numbers. A variable
+  of that name now needs backticks; `nan(…)` and `inf.x` read as before
+  (#165).
+- **Breaking:** the normal form of `normalize(source, NFKD)` is a keyword:
+  the new `Expression::Normalize { source, form, span }` prints it without
+  backticks and lowers to `normalize(source, 'NFKD')` in the HIR. Before, it
+  was read as a variable and printed as `` `NFKD` ``. The one-argument
+  `normalize(source)` stays a function call, and `` `NFKD` `` a variable
+  (#165).
+- **Breaking:** `CREATE INDEX` and `CREATE CONSTRAINT` keep what they say.
+  Before, `CREATE INDEX idx FOR (n:A) ON (n.x)` printed as
+  `CREATE INDEX idx FOR n`, constraints lost their label and property and
+  printed invalid Cypher (`NODE KEY IS UNIQUE (…)`, `PROPERTY TYPE IS (…)`),
+  and `IS NOT NULL` became `IS UNIQUE` after one round trip. Both now hold a
+  `SchemaPattern` (node or relationship, variable, labels or types), the
+  properties as expressions, `IF NOT EXISTS` and `OPTIONS` (a map or a
+  parameter); `ConstraintKind` is `Unique`, `Key` (each with an optional
+  `NODE`/`RELATIONSHIP`), `NotNull` and `PropertyType { type_name }`.
+  `IndexKind` gains `Vector` and `Btree`. The parser follows Neo4j's rules:
+  composite `ON (n.a, n.b)`, `ON EACH [...]` for full-text and
+  `ON EACH labels(n)` / `type(r)` for lookup indexes, arrows in
+  relationship patterns, the name before `IF NOT EXISTS` (after it is still
+  read and prints first), `::`, `IS ::` and
+  `IS TYPED` type constraints, and `ON` as the older spelling of `FOR`
+  (#164).
+- `SHOW TRANSACTIONS`, `SETTINGS`, `USERS`, `ROLES`, `SERVERS` and other
+  `SHOW` commands without an AST are `Unsupported`; they used to parse as
+  `SHOW INDEXES` (#164).
+- A list slice without bounds (`l[..]`) is the whole list; it was an
+  internal error, "missing rhs". An empty index (`l[]`) is a syntax error
+  (#213).
+- **Breaking:** `RETURN *` after `SHOW … YIELD` keeps its star; it was
+  dropped, so `RETURN *, name AS n` printed as `RETURN name AS n`.
+  `schema::ReturnBody` gains `star: bool` (#204).
+
+- The removed parameter syntax `{name}` is a syntax error (expected `:`)
+  with a hint to write `$name`; it was an internal error, "missing value".
+  A map entry without `:` is the same syntax error (#184).
+
 ### Added
 
 - **Breaking:** Cypher 25's `SEARCH x IN ((VECTOR | FULLTEXT) INDEX name
@@ -15,6 +105,24 @@ are marked **Breaking** below.
   a `MATCH`, before or after its `WHERE`. `Match` gains
   `search: Option<Box<Search>>`. The HIR has no operation for it and reports it
   as unsupported (#183).
+- **Breaking:** Cypher 25's `allReduce(acc = init, x IN list | step,
+  predicate)`: a `ReduceExpression` with the new `predicate` field, and an
+  HIR `ExprKind::Reduce` with `predicate: Option<ExprId>`. `allReduce` with
+  other arguments stays an ordinary call (#183).
+- Cypher 25's `n IS [NOT] [LABELED] A` (printed as `n:A` or `NOT n:A`), and
+  node and relationship patterns that start with `WHERE`: `(WHERE n.x > 1)`
+  and `-[WHERE r.w > 0]->`. A variable named `where` still works where
+  nothing but the rest of a pattern follows it (#183).
+- **Breaking:** Cypher 25's `FILTER [WHERE] e`, `LET x = e, …`,
+  `FOR x IN list`, `RETURN ALL`/`WITH ALL` and `GROUP BY ()`/`ALL`/`e, …`.
+  `FILTER` and `LET` become a `With` with `star` set (they keep every
+  variable), `FOR` an `Unwind`; `With` and `Return` gain
+  `group_by: Option<GroupBy>`. The HIR accepts `GROUP BY` keys that are
+  the non-aggregating items (without an aggregate, the projection is
+  `DISTINCT`), reports a non-aggregating item that is no key, and reports
+  keys that are not projected, or items computed from the keys, as
+  unsupported (#183).
+
 - **Breaking:** planner hints after a `MATCH` pattern (Neo4j's `hint`):
   `USING [TEXT | RANGE | POINT | BTREE] INDEX [SEEK] n:A(x, …)`,
   `USING JOIN ON n, …`, `USING SCAN n:A` and `USING EXPAND …`. `Match`
@@ -44,6 +152,34 @@ are marked **Breaking** below.
   predicates. `LabelExpression::Dynamic` gains `quantifier`; in the HIR,
   `$any(…)` is the new `LabelExpr::DynamicAny`, and `$all(…)` is
   `LabelExpr::Dynamic`, like `$(…)` (#176).
+- `SET n IS A` and `REMOVE n IS A` (Neo4j's `SetLabelsIs` /
+  `RemoveLabelsIs`), the same as `SET n:A` / `REMOVE n:A`, and printed that
+  way (#177).
+- `USE GRAPH name` (Neo4j's `useClause`), the same as `USE name` and
+  printed that way (#178).
+- Underscore digit separators in number literals: `1_000`, `1_000.5`,
+  `0xFF_FF`, `0o7_7`; a `_` counts only between two digits. Values print
+  without them (#179).
+- Every keyword, `TRUE`, `FALSE`, `NULL` and `WHERE` included, as a
+  property key, label or relationship type (Neo4j's `symbolicNameString`):
+  `n.null`, `(n:Where)`, `[r:NULL]`, `WHERE n:Null`, `SET n:Null`. Such
+  names print escaped (`` n.`null` ``) (#180).
+- **Breaking:** GQL's `INSERT pattern` (Neo4j's `insertClause`), parsed and
+  lowered as `CREATE` and printed as written (`Create` gains `insert`), and
+  `NODETACH DELETE`, a plain `DELETE` (#181).
+- **Breaking:** administration commands that decypher has no AST for are
+  kept as written in the new `SchemaCommand::Administration { text, span }`:
+  users, roles, privileges (`GRANT`/`DENY`/`REVOKE`), databases (`CREATE`,
+  `DROP`, `ALTER`, `START`, `STOP`), aliases, servers, `TERMINATE
+  TRANSACTIONS`, and `SHOW` kinds other than the plain `INDEXES`,
+  `CONSTRAINTS`, `FUNCTIONS`, `PROCEDURES` and `DATABASES` (`SHOW
+  TRANSACTIONS`, `SHOW RANGE INDEXES`, …). They print back unchanged. Before,
+  most were syntax errors, `SHOW TRANSACTIONS` & co. were `Unsupported`, and
+  `CREATE DATABASE foo` failed with "empty input" (#188).
+- The statement loop no longer skips the rest of a schema command up to the
+  next `;`: an unparsed tail (`DROP INDEX idx garbage`) is a syntax error
+  (#188).
+
 - **Breaking:** extended `WHEN` in a simple `CASE` (Neo4j's
   `extendedCaseAlternative`): `CASE x WHEN > 0 THEN …`, `WHEN 1, 2`,
   `WHEN IS [NOT] NULL`, `WHEN STARTS WITH 'a'`, `WHEN :: INTEGER`,
@@ -83,47 +219,6 @@ are marked **Breaking** below.
   HIR's `GraphPattern` gains `predicates`, which hold per repetition in the
   inner pattern of a quantified group, and which a `MATCH` moves into its
   own `predicates` otherwise (#171).
-
-### Fixed
-
-- **Breaking:** `FINISH` keeps the updating clauses before it. Before,
-  `MATCH (n) SET n.x = 1 FINISH` printed as `MATCH (n) FINISH`, and the HIR
-  had no `Set`; the same for `CREATE`, `MERGE`, `DELETE`, `REMOVE` and
-  `FOREACH`. `SinglePartBody::Finish` is now a struct variant with
-  `updating` and `finish`, and the HIR lowers the updates before its
-  `Finish` operation. A clause after `FINISH` (`MATCH (n) FINISH RETURN n`)
-  is an `InvalidClauseComposition` error; it used to be dropped (#163).
-- **Breaking:** `Inf`, `Infinity` and `NaN` (in any case) are float
-  literals, as in Neo4j's grammar, where they come before a variable. Before,
-  `RETURN Inf` read a variable and failed with `unresolved variable`, and the
-  printer's `Infinity` and `NaN` did not parse back as numbers. A variable
-  of that name now needs backticks; `nan(…)` and `inf.x` read as before
-  (#165).
-- **Breaking:** the normal form of `normalize(source, NFKD)` is a keyword:
-  the new `Expression::Normalize { source, form, span }` prints it without
-  backticks and lowers to `normalize(source, 'NFKD')` in the HIR. Before, it
-  was read as a variable and printed as `` `NFKD` ``. The one-argument
-  `normalize(source)` stays a function call, and `` `NFKD` `` a variable
-  (#165).
-- **Breaking:** `CREATE INDEX` and `CREATE CONSTRAINT` keep what they say.
-  Before, `CREATE INDEX idx FOR (n:A) ON (n.x)` printed as
-  `CREATE INDEX idx FOR n`, constraints lost their label and property and
-  printed invalid Cypher (`NODE KEY IS UNIQUE (…)`, `PROPERTY TYPE IS (…)`),
-  and `IS NOT NULL` became `IS UNIQUE` after one round trip. Both now hold a
-  `SchemaPattern` (node or relationship, variable, labels or types), the
-  properties as expressions, `IF NOT EXISTS` and `OPTIONS` (a map or a
-  parameter); `ConstraintKind` is `Unique`, `Key` (each with an optional
-  `NODE`/`RELATIONSHIP`), `NotNull` and `PropertyType { type_name }`.
-  `IndexKind` gains `Vector` and `Btree`. The parser follows Neo4j's rules:
-  composite `ON (n.a, n.b)`, `ON EACH [...]` for full-text and
-  `ON EACH labels(n)` / `type(r)` for lookup indexes, arrows in
-  relationship patterns, the name before `IF NOT EXISTS` (after it is still
-  read and prints first), `::`, `IS ::` and
-  `IS TYPED` type constraints, and `ON` as the older spelling of `FOR`
-  (#164).
-- `SHOW TRANSACTIONS`, `SETTINGS`, `USERS`, `ROLES`, `SERVERS` and other
-  `SHOW` commands without an AST are `Unsupported`; they used to parse as
-  `SHOW INDEXES` (#164).
 
 ## [0.4.2] - 2026-11-30
 

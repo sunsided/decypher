@@ -7,6 +7,7 @@
 use assert2::check;
 use decypher::CypherError;
 use decypher::ErrorKind;
+use decypher::ast::ToCypher;
 use decypher::parse;
 
 /// An empty string produces an `EmptyInput` error.
@@ -621,12 +622,11 @@ fn test_incomplete_clauses_are_rejected() {
 ///              error, instead of a different command.
 #[test]
 fn test_schema_commands_that_would_lose_meaning() {
+    // `SHOW TRANSACTIONS` & co. are administration commands, kept as
+    // written (#188), not `SHOW INDEXES`.
     for query in ["SHOW TRANSACTIONS", "SHOW SETTINGS", "SHOW USERS"] {
-        let err = parse(query).unwrap_err();
-        check!(
-            matches!(err.kind, ErrorKind::Unsupported { .. }),
-            "query: {query}, error: {err}"
-        );
+        let printed = parse(query).unwrap().to_cypher();
+        check!(printed == format!("{query};"), "query: {query}");
     }
     let err = parse("CREATE INDEX i FOR (n:A) ON EACH [n.x]").unwrap_err();
     check!(matches!(
@@ -659,6 +659,31 @@ fn test_clause_after_finish() {
     }
 }
 
+/// The removed `{param}` syntax is a syntax error with a hint to `$param`,
+/// not an internal error (#184).
+///
+/// Unit: `parse()`
+/// Precondition: `{name}` as an expression and as a property value; a map
+///               entry without `:`.
+/// Expectation: `UnexpectedToken` expecting `:`; the `{name}` forms carry a
+///              help note naming `$name`.
+#[test]
+fn test_legacy_parameter_syntax() {
+    for query in ["RETURN {param}", "MATCH (n {name: {name}}) RETURN n"] {
+        let err = parse(query).unwrap_err();
+        check!(
+            matches!(err.kind, ErrorKind::UnexpectedToken { .. }),
+            "query: {query}, error: {err}"
+        );
+        check!(
+            err.notes.iter().any(|n| n.message.contains("$name")),
+            "query: {query}"
+        );
+    }
+    let err = parse("RETURN {a 1}").unwrap_err();
+    check!(matches!(err.kind, ErrorKind::UnexpectedToken { .. }));
+}
+
 /// `CREATE` and `MERGE` reject the `WHERE` of a parenthesized path, as they
 /// reject inline `WHERE` on nodes and relationships (#171).
 ///
@@ -675,4 +700,86 @@ fn test_parenthesized_where_in_create() {
         check!(decypher::analyze(query).is_err(), "query: {query}");
     }
     check!(decypher::analyze("MATCH ((a)-->(b) WHERE a.x > 1) RETURN a").is_ok());
+}
+
+/// Incomplete input gives a syntax error, never an internal one: a parser
+/// rule that skipped a required part left the AST builder without it.
+///
+/// Unit: `parse()`
+/// Precondition: `SET` items without target or operator, `UNWIND`,
+///               `LOAD CSV` and `FOREACH` without a variable, `$` without a
+///               name, `.key` in a map literal, bad map projection elements,
+///               and `DROP INDEX` / `DROP CONSTRAINT` without a name.
+/// Expectation: Each query fails with an error that is not
+///              `ErrorKind::Internal`.
+#[test]
+fn test_no_internal_errors() {
+    for query in [
+        // `SET` without a target.
+        "MATCH (n) SET",
+        "SET = 1",
+        "SET += {}",
+        "MERGE () ON CREATE SET",
+        "MATCH (n) SET n.x = 1, = 2",
+        "MATCH (n) SET n.x = 1 SET",
+        // `SET` target without an operator.
+        "MATCH (n) SET n",
+        "MATCH (n) SET n.x",
+        "MATCH (n) SET n.x.y",
+        "MATCH (n) SET n[0]",
+        "MATCH (n) SET n.x RETURN n",
+        // `SET` labels without a target.
+        "SET :A",
+        "MATCH (n) SET n:A, :B",
+        "MERGE (a) ON MATCH SET :L",
+        // A variable is missing.
+        "UNWIND [1] AS",
+        "UNWIND [1] AS 1",
+        "LOAD CSV FROM 'x' AS",
+        "FOREACH",
+        "FOREACH (IN [1] | CREATE ())",
+        // `$` without a name.
+        "RETURN $",
+        "RETURN $ + 1",
+        "MATCH (n $)",
+        "MATCH (n:A {x: $})",
+        "RETURN [1][$]",
+        "CALL db.labels($)",
+        "USE graph.byName($)",
+        "MATCH ANY $ ()",
+        "MATCH SHORTEST $ ()",
+        "CREATE INDEX i FOR (n:A) ON (n.x) OPTIONS $",
+        // `.key` and `.*` outside a map projection.
+        "RETURN {.name}",
+        "RETURN {.}",
+        "RETURN {a: 1, .name}",
+        "MATCH (n {.name})",
+        "CREATE ({.x})",
+        "RETURN {.*}",
+        "MATCH (n {.*})",
+        // Map projection elements that are none of the four forms.
+        "MATCH (p) RETURN p {id(p)}",
+        "MATCH (p) RETURN p {1}",
+        "MATCH (p) RETURN p {a.b}",
+        "MATCH (p) RETURN p {.a, 1}",
+        "MATCH (p) RETURN p {.}",
+        // `DROP` without a name.
+        "DROP INDEX",
+        "DROP INDEX IF EXISTS",
+        "DROP CONSTRAINT",
+        "DROP CONSTRAINT IF EXISTS x",
+        "DROP INDEX 'x'",
+        "DROP INDEX ON :A()",
+        "DROP INDEX ON :A(x)",
+        "DROP CONSTRAINT ON (n:A) ASSERT n.x IS UNIQUE",
+    ] {
+        let result = parse(query);
+        check!(result.is_err(), "query: {query}");
+        if let Err(err) = result {
+            check!(
+                !matches!(err.kind, ErrorKind::Internal { .. }),
+                "query: {query}\nerror: {err}"
+            );
+        }
+    }
 }
