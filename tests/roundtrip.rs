@@ -1611,3 +1611,25 @@ fn rt_extended_case() {
         roundtrip(printed);
     }
 }
+
+/// Round-trip `rt query hints`: `USING INDEX`, `SCAN`, `JOIN` and `EXPAND`
+/// after a `MATCH` pattern (#172).
+///
+/// Unit: `ToCypher::to_cypher` / `parse`
+/// Precondition: Each hint of Neo4j's `hint` rule, and two hints in a row.
+/// Expectation: Each prints as written and round-trips.
+#[test]
+fn rt_query_hints() {
+    for query in [
+        "MATCH (n:A) USING INDEX n:A(x) WHERE n.x = 1 RETURN n;",
+        "MATCH (n:A) USING TEXT INDEX SEEK n:A(name, age) RETURN n;",
+        "MATCH (n:A)-->(m:B) USING JOIN ON n, m RETURN n;",
+        "MATCH (n:A) USING SCAN n:A RETURN n;",
+        "MATCH (a)-[r]->(b) USING EXPAND ALL FROM a TO b VIA r, INTO VIA r RETURN a;",
+        "MATCH (n:A) USING INDEX n:A(x) USING SCAN n:A RETURN n;",
+    ] {
+        roundtrip(query);
+        let emitted = decypher::parse(query).unwrap().to_cypher();
+        check!(emitted == query, "query: {query}");
+    }
+}

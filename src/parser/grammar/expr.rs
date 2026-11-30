@@ -2099,6 +2099,10 @@ fn parse_match_clause(p: &mut Parser) {
     p.skip_trivia();
     parse_pattern(p);
     p.skip_trivia();
+    while p.at_bare_word("USING") {
+        parse_hint(p);
+        p.skip_trivia();
+    }
     if p.at(SyntaxKind::KW_WHERE) {
         p.start_node(SyntaxKind::WHERE_CLAUSE);
         p.bump();
@@ -2106,6 +2110,106 @@ fn parse_match_clause(p: &mut Parser) {
         expr_bp(p, Prec::MIN);
         p.builder.finish_node();
         p.skip_trivia();
+    }
+    p.builder.finish_node();
+}
+
+/// A planner hint (Neo4j's `hint`): `USING [TEXT | RANGE | POINT | BTREE]
+/// INDEX [SEEK] n:A(x, …)`, `USING JOIN ON n, …`, `USING SCAN n:A`, or
+/// `USING EXPAND [ALL | INTO] FROM a TO b [VIA r] | [ALL | INTO] VIA r, …`.
+fn parse_hint(p: &mut Parser) {
+    p.start_node(SyntaxKind::HINT);
+    p.bump(); // USING
+    p.skip_trivia();
+    let name = |p: &mut Parser| {
+        if p.at(SyntaxKind::IDENT) || p.at(SyntaxKind::ESCAPED_IDENT) || is_keyword_as_name(p) {
+            p.start_node(SyntaxKind::SYMBOLIC_NAME);
+            p.bump();
+            p.builder.finish_node();
+        } else {
+            p.error_here(&[Expected::Category(Cow::Borrowed("a name"))]);
+        }
+        p.skip_trivia();
+    };
+    if p.at_bare_word("JOIN") {
+        p.bump();
+        p.skip_trivia();
+        p.expect(SyntaxKind::KW_ON);
+        p.skip_trivia();
+        loop {
+            parse_schema_variable(p);
+            if !p.eat(SyntaxKind::COMMA) {
+                break;
+            }
+            p.skip_trivia();
+        }
+    } else if p.at_bare_word("SCAN") {
+        p.bump();
+        p.skip_trivia();
+        parse_schema_variable(p);
+        p.expect(SyntaxKind::COLON);
+        p.skip_trivia();
+        name(p);
+    } else if p.at_bare_word("EXPAND") {
+        p.bump();
+        p.skip_trivia();
+        loop {
+            if p.at(SyntaxKind::KW_ALL) || p.at_bare_word("INTO") {
+                p.bump();
+                p.skip_trivia();
+            }
+            if p.eat(SyntaxKind::KW_FROM) {
+                p.skip_trivia();
+                parse_schema_variable(p);
+                if p.at_bare_word("TO") {
+                    p.bump();
+                    p.skip_trivia();
+                } else {
+                    p.error_here(&[Expected::Keyword(Cow::Borrowed("TO"))]);
+                }
+                parse_schema_variable(p);
+            }
+            if p.at_bare_word("VIA") {
+                p.bump();
+                p.skip_trivia();
+                parse_schema_variable(p);
+            }
+            if !p.eat(SyntaxKind::COMMA) {
+                break;
+            }
+            p.skip_trivia();
+        }
+    } else {
+        if p.at_keyword(SyntaxKind::KW_TEXT)
+            || p.at_keyword(SyntaxKind::KW_RANGE)
+            || p.at_keyword(SyntaxKind::KW_POINT)
+            || p.at_bare_word("BTREE")
+        {
+            p.start_node(SyntaxKind::INDEX_KIND);
+            p.bump();
+            p.builder.finish_node();
+            p.skip_trivia();
+        }
+        p.expect(SyntaxKind::KW_INDEX);
+        p.skip_trivia();
+        if p.at_bare_word("SEEK") {
+            p.bump();
+            p.skip_trivia();
+        }
+        parse_schema_variable(p);
+        p.expect(SyntaxKind::COLON);
+        p.skip_trivia();
+        name(p);
+        p.expect(SyntaxKind::L_PAREN);
+        p.skip_trivia();
+        loop {
+            name(p);
+            if !p.eat(SyntaxKind::COMMA) {
+                break;
+            }
+            p.skip_trivia();
+        }
+        p.expect(SyntaxKind::R_PAREN);
     }
     p.builder.finish_node();
 }

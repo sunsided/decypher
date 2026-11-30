@@ -309,6 +309,9 @@ pub enum SyntaxKind {
     PROCEDURE_NAME,
     CASE_EXPR,
     CASE_ALTERNATIVE,
+    // `USING INDEX n:A(x)`, `USING SCAN n:A`, `USING JOIN ON n`, `USING
+    // EXPAND …` after a `MATCH` pattern.
+    HINT,
     // The empty operand of an extended `WHEN` (`CASE x WHEN > 0 …`): the
     // `CASE` operand the predicate after it tests.
     CASE_OPERAND,

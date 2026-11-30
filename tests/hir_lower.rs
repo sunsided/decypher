@@ -657,6 +657,23 @@ fn lower_stray_case_operand_is_an_error() {
     check!(decypher::hir::lower::lower(&query, &LowerConfig::default()).is_err());
 }
 
+/// A planner hint does not change the lowered query, but the variables it
+/// names must exist (#172).
+///
+/// Unit: `analyze()`
+/// Precondition: A hinted and an unhinted `MATCH`; a hint on an unknown
+///               variable.
+/// Expectation: The same operations; an error for the unknown variable.
+#[test]
+fn analyze_query_hints() {
+    let ops = |query: &str| analyze(query).unwrap().parts[0].operations.len();
+    check!(
+        ops("MATCH (n:A) USING INDEX n:A(x) WHERE n.x = 1 RETURN n")
+            == ops("MATCH (n:A) WHERE n.x = 1 RETURN n")
+    );
+    check!(analyze("MATCH (n:A) USING SCAN q:A RETURN n").is_err());
+}
+
 /// `MATCH (n) SET n[$key] = $value RETURN n` lowers to a SetDynamicProperty item.
 ///
 /// Unit: `analyze()`
