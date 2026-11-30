@@ -267,6 +267,17 @@ are marked **Breaking** below.
   AST; others stay numbers. A result that still cannot be converted comes
   back as `{ ok: false, errors }` instead of an exception.
 
+- Every "does a clause start here" check now uses the one top-level list,
+  bare-word clauses included. `CALL { LOAD CSV … }` parses; after
+  `USE graph`, `FILTER`, `LET`, `FOR`, `OFFSET` and `WHEN` are no longer read
+  as the graph name, and `USE graph INSERT (n)` and `USE graph NEXT …` are
+  no longer misread as a graph function call or a graph named `NEXT`;
+  `RETURN all NEXT RETURN …` reads `all` as a name, as before `UNION`.
+- A keyword usable as a name is now a variable in `REMOVE from:L`, in a
+  named path (`MATCH from = (a)-->(b)`), in a pattern comprehension
+  (`[from = (a)-->() | from]`) and after `USE`, as everywhere else.
+- `reduce(= 0, …)` without an accumulator name reports "expected variable"
+  instead of parsing an empty name.
 - **Breaking:** a local function or procedure name may be defined only once
   per query, as in Neo4j: a second `DEFINE FUNCTION` or `DEFINE PROCEDURE`
   of the same name is a `DuplicateLocalDefinition` error, also in a nested
