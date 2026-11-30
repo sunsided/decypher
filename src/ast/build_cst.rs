@@ -1885,6 +1885,16 @@ fn finish_binary_expr(
                 span: sp,
             })
         }
+        // A slice (`[start..end]`, `[..end]`, `[start..]`, `[..]`) may have
+        // no bound at all, so it is built before the right-hand side is
+        // required.
+        Some(BinOp::Index)
+            if b.syntax()
+                .children_with_tokens()
+                .any(|c| c.kind() == SyntaxKind::DOT_DOT) =>
+        {
+            build_list_slice(&b, lhs, sp)
+        }
         _ => {
             let rhs = b
                 .rhs()
@@ -2014,57 +2024,11 @@ fn finish_binary_expr(
                     rhs: Box::new(rhs),
                     span: sp,
                 }),
-                Some(BinOp::Index) => {
-                    // Detect slice form `[start..end]` / `[start..]` / `[..end]`
-                    // by presence of a DOT_DOT token inside the LIST_OP_EXPR.
-                    let has_dot_dot = b.syntax().children_with_tokens().any(|c| {
-                        c.as_token()
-                            .is_some_and(|t| t.kind() == SyntaxKind::DOT_DOT)
-                    });
-                    if !has_dot_dot {
-                        Ok(ast_c::Expression::ListIndex {
-                            list: Box::new(lhs),
-                            index: Box::new(rhs),
-                            span: sp,
-                        })
-                    } else {
-                        // Walk children_with_tokens, partitioning expressions
-                        // before and after DOT_DOT into start/end.
-                        let mut seen_dot_dot = false;
-                        let mut start_expr: Option<ast_c::Expression> = None;
-                        let mut end_expr: Option<ast_c::Expression> = None;
-                        // Skip the opening L_BRACKET; LIST_OP_EXPR starts with `[`.
-                        for child in b.syntax().children_with_tokens() {
-                            if let Some(tok) = child.as_token() {
-                                if tok.kind() == SyntaxKind::DOT_DOT {
-                                    seen_dot_dot = true;
-                                }
-                                continue;
-                            }
-                            if let Some(node) = child.as_node()
-                                && let Some(e) = Expression::cast(node.clone())
-                            {
-                                // The flat CST exposes a binary bound such as
-                                // `a + 1` as sibling nodes (`a`, `+ 1`); the
-                                // last node on each side is the composed
-                                // expression, so later nodes replace earlier
-                                // ones on purpose.
-                                let built = build_expression(e)?;
-                                if !seen_dot_dot {
-                                    start_expr = Some(built);
-                                } else {
-                                    end_expr = Some(built);
-                                }
-                            }
-                        }
-                        Ok(ast_c::Expression::ListSlice {
-                            list: Box::new(lhs),
-                            start: start_expr.map(Box::new),
-                            end: end_expr.map(Box::new),
-                            span: sp,
-                        })
-                    }
-                }
+                Some(BinOp::Index) => Ok(ast_c::Expression::ListIndex {
+                    list: Box::new(lhs),
+                    index: Box::new(rhs),
+                    span: sp,
+                }),
                 Some(BinOp::PropertyLookup) => Ok(ast_c::Expression::PropertyLookup {
                     base: Box::new(lhs),
                     property: extract_property_key(&rhs)?,
@@ -2075,6 +2039,45 @@ fn finish_binary_expr(
             }
         }
     }
+}
+
+/// Builds `list[start..end]` from a `LIST_OP_EXPR` with `..`; either bound
+/// may be missing.
+fn build_list_slice(
+    b: &BinaryExpr,
+    list: ast_c::Expression,
+    sp: Span,
+) -> Result<ast_c::Expression> {
+    let mut seen_dot_dot = false;
+    let mut start = None;
+    let mut end = None;
+    for child in b.syntax().children_with_tokens() {
+        if let Some(tok) = child.as_token() {
+            if tok.kind() == SyntaxKind::DOT_DOT {
+                seen_dot_dot = true;
+            }
+            continue;
+        }
+        if let Some(node) = child.as_node()
+            && let Some(e) = Expression::cast(node.clone())
+        {
+            // The flat CST exposes a binary bound such as `a + 1` as sibling
+            // nodes (`a`, `+ 1`); the last node on each side is the composed
+            // expression, so later nodes replace earlier ones on purpose.
+            let built = build_expression(e)?;
+            if seen_dot_dot {
+                end = Some(built);
+            } else {
+                start = Some(built);
+            }
+        }
+    }
+    Ok(ast_c::Expression::ListSlice {
+        list: Box::new(list),
+        start: start.map(Box::new),
+        end: end.map(Box::new),
+        span: sp,
+    })
 }
 
 fn extract_property_key(e: &ast_c::Expression) -> Result<ast_c::PropertyKeyName> {
@@ -3388,6 +3391,12 @@ fn build_schema_command(cmd: cst_c::schema_cst::SchemaCommand) -> Result<ast_c::
         ),
         cst_c::schema_cst::SchemaCommand::DropConstraint(d) => Ok(
             ast_c::SchemaCommand::DropConstraint(build_drop_constraint(d)?),
+        ),
+        cst_c::schema_cst::SchemaCommand::Administration(node) => Ok(
+            ast_c::SchemaCommand::Administration(ast_c::Administration {
+                text: node.text().to_string().trim().to_owned(),
+                span: span_of(&node),
+            }),
         ),
     }
 }

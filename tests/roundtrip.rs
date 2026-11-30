@@ -2200,6 +2200,80 @@ fn rt_insert_and_nodetach() {
     }
 }
 
+/// Round-trip `rt administration commands`: commands without an AST are kept
+/// as written instead of being misread or refused (#188).
+///
+/// Unit: `ToCypher::to_cypher` / `parse`
+/// Precondition: `SHOW` kinds and filters, `TERMINATE`, database, user,
+///               role, privilege and alias commands, next to a query.
+/// Expectation: Each prints as written; the modelled commands keep their
+///              AST; an unparsed tail after a schema command is an error.
+#[test]
+fn rt_administration_commands() {
+    use decypher::ast::QueryBody;
+    use decypher::ast::schema::SchemaCommand;
+    for query in [
+        "SHOW TRANSACTIONS;",
+        "SHOW SETTINGS YIELD name;",
+        "SHOW RANGE INDEXES;",
+        "SHOW UNIQUE CONSTRAINTS;",
+        "TERMINATE TRANSACTIONS 'neo4j-transaction-1';",
+        "CREATE DATABASE foo IF NOT EXISTS;",
+        "DROP DATABASE foo IF EXISTS;",
+        "CREATE USER bob SET PASSWORD 'x';",
+        "GRANT ROLE admin TO bob;",
+        "ALTER DATABASE foo SET ACCESS READ ONLY;",
+        "START DATABASE foo;",
+        "STOP DATABASE foo;",
+        "DRYRUN REALLOCATE DATABASES;",
+        "CREATE ALIAS a FOR DATABASE foo;",
+    ] {
+        let parsed = decypher::parse(query).unwrap();
+        check!(
+            matches!(
+                parsed.statements.as_slice(),
+                [QueryBody::SchemaCommand(SchemaCommand::Administration(_))]
+            ),
+            "query: {query}"
+        );
+        check!(parsed.to_cypher() == query, "query: {query}");
+    }
+    roundtrip("SHOW INDEXES;");
+    roundtrip("DROP INDEX idx IF EXISTS;");
+    check!(decypher::parse("DROP INDEX idx garbage").is_err());
+    // `START`/`STOP` start a command only before `DATABASE`.
+    check!(decypher::parse("START foo").is_err());
+}
+
+/// A list slice may omit both bounds (`l[..]`, the whole list), as
+/// openCypher's `'[' Expression? '..' Expression? ']'` allows (#213).
+///
+/// Unit: `ToCypher::to_cypher` / `parse`
+/// Precondition: `[..]`, `[1..]`, `[..2]`, `[0..1 + 1]` and an index; and an
+///               empty index `l[]`.
+/// Expectation: Each slice prints as written and round-trips; `l[]` is a
+///              syntax error, not an internal one.
+#[test]
+fn rt_open_list_slice() {
+    for query in [
+        "RETURN [1, 2, 3][..] AS x;",
+        "WITH [1, 2] AS l RETURN l[..] AS x;",
+        "RETURN [1, 2, 3][1..] AS x;",
+        "RETURN [1, 2, 3][..2] AS x;",
+        "RETURN [1, 2, 3][0..1 + 1] AS x;",
+        "RETURN [1, 2, 3][1] AS x;",
+    ] {
+        let emitted = decypher::parse(query).unwrap().to_cypher();
+        check!(emitted == query, "query: {query}");
+        roundtrip(query);
+    }
+    let err = decypher::parse("WITH [1] AS l RETURN l[] AS x").unwrap_err();
+    check!(matches!(
+        err.kind,
+        decypher::ErrorKind::UnexpectedToken { .. }
+    ));
+}
+
 /// `RETURN *` after `SHOW … YIELD` keeps its star, alone and before items
 /// (#204).
 ///

@@ -20,6 +20,22 @@ pub enum SchemaCommand {
     CreateConstraint(CreateConstraint),
     /// `DROP CONSTRAINT …`
     DropConstraint(DropConstraint),
+    /// An administration command decypher has no AST for (users, roles,
+    /// privileges, databases, aliases, servers, transactions, settings,
+    /// other `SHOW` kinds), kept as written.
+    Administration(Administration),
+}
+
+/// An administration command kept as its source text, from its first token
+/// up to the `;` or the end: `SHOW TRANSACTIONS`, `CREATE DATABASE db`,
+/// `GRANT …`. It prints back as written.
+#[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize))]
+pub struct Administration {
+    /// The command's text, trimmed.
+    pub text: String,
+    /// Byte-offset span of the command.
+    pub span: Span,
 }
 
 /// `CREATE [kind] INDEX [name] [IF NOT EXISTS] FOR pattern ON properties
