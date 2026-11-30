@@ -323,11 +323,87 @@ impl ToCypher for Match {
             write!(w, "MATCH ")?;
         }
         self.pattern.write_cypher(w)?;
+        for hint in &self.hints {
+            write!(w, " ")?;
+            hint.write_cypher(w)?;
+        }
         if let Some(wc) = &self.where_clause {
             write!(w, " WHERE ")?;
             wc.write_cypher(w)?;
         }
         Ok(())
+    }
+}
+
+impl ToCypher for Hint {
+    fn write_cypher(&self, w: &mut dyn fmt::Write) -> fmt::Result {
+        write!(w, "USING ")?;
+        match self {
+            Hint::Index {
+                kind,
+                seek,
+                variable,
+                label,
+                properties,
+            } => {
+                if let Some(kind) = kind {
+                    kind.write_cypher(w)?;
+                    write!(w, " ")?;
+                }
+                write!(w, "INDEX ")?;
+                if *seek {
+                    write!(w, "SEEK ")?;
+                }
+                variable.write_cypher(w)?;
+                write!(w, ":")?;
+                label.write_cypher(w)?;
+                write!(w, "(")?;
+                for (i, p) in properties.iter().enumerate() {
+                    if i > 0 {
+                        write!(w, ", ")?;
+                    }
+                    p.write_cypher(w)?;
+                }
+                write!(w, ")")
+            }
+            Hint::Join { variables } => {
+                write!(w, "JOIN ON ")?;
+                for (i, v) in variables.iter().enumerate() {
+                    if i > 0 {
+                        write!(w, ", ")?;
+                    }
+                    v.write_cypher(w)?;
+                }
+                Ok(())
+            }
+            Hint::Scan { variable, label } => {
+                write!(w, "SCAN ")?;
+                variable.write_cypher(w)?;
+                write!(w, ":")?;
+                label.write_cypher(w)
+            }
+            Hint::Expand { steps } => {
+                write!(w, "EXPAND ")?;
+                for (i, step) in steps.iter().enumerate() {
+                    if i > 0 {
+                        write!(w, ", ")?;
+                    }
+                    let mut parts = Vec::new();
+                    parts.extend(step.mode.clone());
+                    if let Some(from) = &step.from {
+                        parts.push(format!("FROM {}", from.to_cypher()));
+                    }
+                    if let Some(to) = &step.to {
+                        parts.push(format!("TO {}", to.to_cypher()));
+                    }
+                    if let Some(via) = &step.via {
+                        parts.push(format!("VIA {}", via.to_cypher()));
+                    }
+                    write!(w, "{}", parts.join(" "))?;
+                }
+                Ok(())
+            }
+        }
     }
 }
 
@@ -689,9 +765,16 @@ impl ToCypher for PatternElement {
                 }
                 Ok(())
             }
-            PatternElement::Parenthesized(inner) => {
+            PatternElement::Parenthesized {
+                element,
+                where_clause,
+            } => {
                 write!(w, "(")?;
-                inner.write_cypher(w)?;
+                element.write_cypher(w)?;
+                if let Some(predicate) = where_clause {
+                    write!(w, " WHERE ")?;
+                    predicate.write_cypher(w)?;
+                }
                 write!(w, ")")
             }
             PatternElement::Quantified {
@@ -699,7 +782,7 @@ impl ToCypher for PatternElement {
                 quantifier,
                 ..
             } => {
-                if matches!(element.as_ref(), PatternElement::Parenthesized(_)) {
+                if matches!(element.as_ref(), PatternElement::Parenthesized { .. }) {
                     element.write_cypher(w)?;
                 } else {
                     write!(w, "(")?;
@@ -1327,6 +1410,9 @@ impl ToCypher for ExistsInner {
 
 impl ToCypher for StandaloneCall {
     fn write_cypher(&self, w: &mut dyn fmt::Write) -> fmt::Result {
+        if self.optional {
+            write!(w, "OPTIONAL ")?;
+        }
         write!(w, "CALL ")?;
         self.call.write_cypher(w)?;
         if let Some(yield_spec) = &self.yield_items {
@@ -1339,6 +1425,9 @@ impl ToCypher for StandaloneCall {
 
 impl ToCypher for InQueryCall {
     fn write_cypher(&self, w: &mut dyn fmt::Write) -> fmt::Result {
+        if self.optional {
+            write!(w, "OPTIONAL ")?;
+        }
         write!(w, "CALL ")?;
         self.call.write_cypher(w)?;
         if let Some(yield_items) = &self.yield_items {
@@ -1589,6 +1678,9 @@ impl ToCypher for ForeachUpdate {
 
 impl ToCypher for CallSubquery {
     fn write_cypher(&self, w: &mut dyn fmt::Write) -> fmt::Result {
+        if self.optional {
+            write!(w, "OPTIONAL ")?;
+        }
         write!(w, "CALL ")?;
         match &self.scope {
             None => {}
@@ -1608,15 +1700,57 @@ impl ToCypher for CallSubquery {
         self.query.write_cypher(w)?;
         write!(w, " }}")?;
         if let Some(it) = &self.in_transactions {
-            write!(w, " IN TRANSACTIONS")?;
+            write!(w, " IN")?;
+            if let Some(concurrency) = &it.concurrency {
+                if let Some(n) = concurrency {
+                    write!(w, " ")?;
+                    n.write_cypher(w)?;
+                }
+                write!(w, " CONCURRENT")?;
+            }
+            write!(w, " TRANSACTIONS")?;
             if let Some(rows) = &it.of_rows {
                 write!(w, " OF ")?;
                 rows.write_cypher(w)?;
                 write!(w, " ROWS")?;
             }
-            if let Some(on_err) = &it.on_error {
-                write!(w, " ON ERROR ")?;
-                on_err.write_cypher(w)?;
+            match &it.disjoint_by {
+                None => {}
+                Some(DisjointBy::Auto) => write!(w, " DISJOINT BY AUTO")?,
+                Some(DisjointBy::None) => write!(w, " DISJOINT BY NONE")?,
+                Some(DisjointBy::Expressions(exprs)) => {
+                    write!(w, " DISJOINT BY (")?;
+                    for (i, e) in exprs.iter().enumerate() {
+                        if i > 0 {
+                            write!(w, ", ")?;
+                        }
+                        e.write_cypher(w)?;
+                    }
+                    write!(w, ")")?;
+                }
+            }
+            match (&it.retry, &it.on_error) {
+                (Some(retry), mode) => {
+                    write!(w, " ON ERROR RETRY")?;
+                    if let Some(duration) = retry {
+                        write!(w, " FOR ")?;
+                        duration.write_cypher(w)?;
+                        write!(w, " SECONDS")?;
+                    }
+                    if let Some(mode) = mode {
+                        write!(w, " THEN ")?;
+                        mode.write_cypher(w)?;
+                    }
+                }
+                (None, Some(mode)) => {
+                    write!(w, " ON ERROR ")?;
+                    mode.write_cypher(w)?;
+                }
+                (None, None) => {}
+            }
+            if let Some(status) = &it.report_status {
+                write!(w, " REPORT STATUS AS ")?;
+                status.write_cypher(w)?;
             }
         }
         Ok(())

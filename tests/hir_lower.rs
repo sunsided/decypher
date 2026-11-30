@@ -685,6 +685,134 @@ fn lower_stray_case_operand_is_an_error() {
     check!(decypher::hir::lower::lower(&query, &LowerConfig::default()).is_err());
 }
 
+/// A query that ends in a unit subquery lowers like one that ends in
+/// updates: the call, then `Finish` (#168).
+///
+/// Unit: `analyze()`
+/// Precondition: `UNWIND [1] AS x CALL { WITH x CREATE (:A {x: x}) }`.
+/// Expectation: The part holds a `CallSubquery` and ends with `Finish`.
+#[test]
+fn analyze_unit_subquery_at_end() {
+    let hir = analyze("UNWIND [1] AS x CALL { WITH x CREATE (:A {x: x}) }").unwrap();
+    let ops = &hir.parts.last().unwrap().operations;
+    check!(
+        ops.iter()
+            .any(|op| matches!(op, Operation::CallSubquery(_)))
+    );
+    check!(matches!(ops.last(), Some(Operation::Finish)));
+}
+
+/// `IN TRANSACTIONS` keeps its batch expression, concurrency, retry and the
+/// `REPORT STATUS` variable, which the outer query can return (#169).
+///
+/// Unit: `analyze()`
+/// Precondition: `… IN 3 CONCURRENT TRANSACTIONS OF $b ROWS ON ERROR RETRY FOR
+///               2 SECONDS THEN BREAK REPORT STATUS AS s RETURN s`.
+/// Expectation: Each parameter is set; returning `s` resolves.
+#[test]
+fn analyze_in_transactions_options() {
+    use decypher::hir::ops::OnErrorBehavior;
+    let hir = analyze(
+        "UNWIND [1] AS x CALL { WITH x CREATE (:A {x: x}) } IN 3 CONCURRENT TRANSACTIONS \
+         OF $b ROWS ON ERROR RETRY FOR 2 SECONDS THEN BREAK REPORT STATUS AS s RETURN s",
+    )
+    .unwrap();
+    let it = hir.parts[0]
+        .operations
+        .iter()
+        .find_map(|op| match op {
+            Operation::CallSubquery(c) => c.in_transactions.as_ref(),
+            _ => None,
+        })
+        .expect("IN TRANSACTIONS");
+    check!(matches!(it.concurrency, Some(Some(_))));
+    check!(it.of_rows.is_some());
+    check!(matches!(it.retry, Some(Some(_))));
+    check!(it.on_error == OnErrorBehavior::Break);
+    check!(it.report_status.is_some());
+}
+
+/// `OPTIONAL CALL` marks the procedure call or subquery as optional in the
+/// HIR; a plain `CALL` does not (#170).
+///
+/// Unit: `analyze()`
+/// Precondition: An optional and a plain procedure call and subquery.
+/// Expectation: `optional` is set exactly for the `OPTIONAL` ones.
+#[test]
+fn analyze_optional_call() {
+    let optional = |query: &str| {
+        let hir = analyze(query).unwrap();
+        hir.parts[0]
+            .operations
+            .iter()
+            .find_map(|op| match op {
+                Operation::CallProcedure(c) => Some(c.optional),
+                Operation::CallSubquery(c) => Some(c.optional),
+                _ => None,
+            })
+            .expect("a call")
+    };
+    check!(optional(
+        "MATCH (n) OPTIONAL CALL db.labels() YIELD label RETURN label"
+    ));
+    check!(!optional(
+        "MATCH (n) CALL db.labels() YIELD label RETURN label"
+    ));
+    check!(optional(
+        "MATCH (n) OPTIONAL CALL { WITH n RETURN n.x AS x } RETURN x"
+    ));
+    check!(!optional(
+        "MATCH (n) CALL { WITH n RETURN n.x AS x } RETURN x"
+    ));
+}
+
+/// The `WHERE` of a quantified group holds per repetition, in the group's
+/// inner pattern; the `WHERE` of a plain parenthesized path joins the
+/// match's predicates (#171).
+///
+/// Unit: `analyze()`
+/// Precondition: A `WHERE` inside `((a)-[:R]->(b) …)+`, and inside
+///               `((a)-->(b) …)` without a quantifier.
+/// Expectation: One predicate in the group's inner pattern and none on the
+///              match; then one on the match.
+#[test]
+fn analyze_parenthesized_path_where() {
+    let matched = |query: &str| {
+        let hir = analyze(query).unwrap();
+        hir.parts[0]
+            .operations
+            .iter()
+            .find_map(|op| match op {
+                Operation::Match(m) => Some(m.clone()),
+                _ => None,
+            })
+            .expect("a MATCH")
+    };
+    let m = matched("MATCH (x) ((a)-[:R]->(b) WHERE a.v < b.v)+ (y) RETURN x");
+    check!(m.predicates.is_empty());
+    check!(m.pattern.quantified[0].inner.predicates.len() == 1);
+    let m = matched("MATCH ((a)-->(b) WHERE a.x > 1) RETURN a");
+    check!(m.predicates.len() == 1);
+    check!(m.pattern.predicates.is_empty());
+}
+
+/// A planner hint does not change the lowered query, but the variables it
+/// names must exist (#172).
+///
+/// Unit: `analyze()`
+/// Precondition: A hinted and an unhinted `MATCH`; a hint on an unknown
+///               variable.
+/// Expectation: The same operations; an error for the unknown variable.
+#[test]
+fn analyze_query_hints() {
+    let ops = |query: &str| analyze(query).unwrap().parts[0].operations.len();
+    check!(
+        ops("MATCH (n:A) USING INDEX n:A(x) WHERE n.x = 1 RETURN n")
+            == ops("MATCH (n:A) WHERE n.x = 1 RETURN n")
+    );
+    check!(analyze("MATCH (n:A) USING SCAN q:A RETURN n").is_err());
+}
+
 /// `MATCH (n) SET n[$key] = $value RETURN n` lowers to a SetDynamicProperty item.
 ///
 /// Unit: `analyze()`

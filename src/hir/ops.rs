@@ -297,6 +297,9 @@ pub struct DeleteOp {
 /// `CALL { subquery } [IN TRANSACTIONS …]` operation.
 #[derive(Debug, Clone)]
 pub struct CallSubqueryOp {
+    /// `true` for `OPTIONAL CALL { … }`: a row whose subquery returns nothing
+    /// is kept, with the exported bindings `null`.
+    pub optional: bool,
     /// Bindings from the outer scope imported into the subquery.
     pub imported_bindings: Vec<BindingId>,
     /// Outer-query bindings for the columns the subquery returns.
@@ -310,10 +313,29 @@ pub struct CallSubqueryOp {
 /// `IN TRANSACTIONS [OF n ROWS] [ON ERROR …]` modifier.
 #[derive(Debug, Clone)]
 pub struct InTransactions {
+    /// `IN [n] CONCURRENT TRANSACTIONS`: `Some(None)` without a number.
+    pub concurrency: Option<Option<ExprId>>,
     /// Optional batch size (`OF n ROWS`).
     pub of_rows: Option<ExprId>,
-    /// Error-handling behaviour.
+    /// Error-handling behaviour (after the retries, with `ON ERROR RETRY`).
     pub on_error: OnErrorBehavior,
+    /// `ON ERROR RETRY [FOR d SECONDS]`: `Some(None)` without a duration.
+    pub retry: Option<Option<ExprId>>,
+    /// The outer variable `REPORT STATUS AS s` binds.
+    pub report_status: Option<BindingId>,
+    /// `DISJOINT BY …` (Cypher 25).
+    pub disjoint_by: Option<DisjointBy>,
+}
+
+/// `DISJOINT BY AUTO | NONE | (exprs)` of `IN CONCURRENT TRANSACTIONS`.
+#[derive(Debug, Clone, PartialEq)]
+pub enum DisjointBy {
+    /// `DISJOINT BY AUTO`
+    Auto,
+    /// `DISJOINT BY NONE`
+    None,
+    /// `DISJOINT BY (e, …)`
+    Expressions(Vec<ExprId>),
 }
 
 /// Error-handling mode for `IN TRANSACTIONS`.
@@ -330,6 +352,9 @@ pub enum OnErrorBehavior {
 /// `CALL procedure() YIELD …` operation.
 #[derive(Debug, Clone)]
 pub struct CallProcedureOp {
+    /// `true` for `OPTIONAL CALL`: a row whose call yields nothing is kept,
+    /// with the yielded bindings `null`.
+    pub optional: bool,
     /// The interned procedure name.
     pub procedure: FunctionId,
     /// The positional argument expressions.
