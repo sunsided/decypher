@@ -830,3 +830,60 @@ fn test_malformed_local_definitions() {
         }
     }
 }
+
+/// `count(DISTINCT *)` is not Cypher.
+///
+/// Unit: `parse()`
+/// Precondition: `MATCH (n) RETURN count(DISTINCT *)`.
+/// Expectation: An `UnexpectedToken` error; `count( * )` still parses.
+#[test]
+fn test_count_distinct_star_rejected() {
+    let err = parse("MATCH (n) RETURN count(DISTINCT *)").unwrap_err();
+    check!(
+        matches!(err.kind, ErrorKind::UnexpectedToken { .. }),
+        "error: {err}"
+    );
+    check!(parse("MATCH (n) RETURN count( * )").is_ok());
+}
+
+/// `+=` merges a map into a variable's entity; a property cannot take it.
+///
+/// Unit: `parse()`
+/// Precondition: `SET n.x += …`, `SET n[$k] += …` and `SET (n).x += …`.
+/// Expectation: Each is an `UnexpectedToken` error; `SET n += {…}` parses.
+#[test]
+fn test_property_merge_rejected() {
+    for query in [
+        "MATCH (n) SET n.x += {a: 1}",
+        "MATCH (n) SET n[$k] += {a: 1}",
+        "MATCH (n) SET (n).x += {a: 1}",
+    ] {
+        let result = parse(query);
+        check!(
+            matches!(&result, Err(e) if matches!(e.kind, ErrorKind::UnexpectedToken { .. })),
+            "query: {query}"
+        );
+    }
+    check!(parse("MATCH (n) SET n += {a: 1}").is_ok());
+}
+
+/// `SKIP` and `LIMIT` reject literals that are no integer.
+///
+/// Unit: `sema::analyze()`
+/// Precondition: `LIMIT 'a'`, `SKIP 'a'`, `LIMIT true`, `SKIP null`.
+/// Expectation: Each is a "must be an integer" error.
+#[test]
+fn test_skip_limit_non_integer_literal() {
+    for query in [
+        "MATCH (n) RETURN n LIMIT 'a'",
+        "MATCH (n) RETURN n SKIP 'a'",
+        "MATCH (n) RETURN n LIMIT true",
+        "MATCH (n) RETURN n SKIP null",
+    ] {
+        let result = decypher::sema::analyze(&parse(query).unwrap());
+        check!(
+            matches!(&result, Err(e) if e.to_string().contains("must be an integer")),
+            "query: {query}"
+        );
+    }
+}

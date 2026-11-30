@@ -39,8 +39,8 @@ use crate::ast::visit::{
     Visit, walk_call_subquery, walk_create, walk_delete, walk_exists_inner, walk_expression,
     walk_filter_expression, walk_foreach, walk_in_query_call, walk_list_comprehension,
     walk_map_comprehension, walk_match, walk_merge, walk_node_pattern, walk_pattern_comprehension,
-    walk_reduce_expression, walk_relationship_detail, walk_relationship_pattern, walk_single_query,
-    walk_standalone_call, walk_unwind,
+    walk_pattern_element, walk_reduce_expression, walk_relationship_detail,
+    walk_relationship_pattern, walk_single_query, walk_standalone_call, walk_unwind,
 };
 use crate::error::{Span, ValueTypes, VariableKind};
 
@@ -334,8 +334,17 @@ impl<'a> TypeChecker<'a> {
                 }
             }
             PatternElement::Parenthesized { element: inner, .. } => self.bind_element(inner),
-            // Variables of a quantified path pattern are lists; not tracked.
-            PatternElement::Quantified { .. } => {}
+            // Outside the group, its variables are lists of what they bind
+            // inside (see `visit_pattern_element`). A group cannot reuse an
+            // outer variable, so its own are bound apart from those.
+            PatternElement::Quantified { element: inner, .. } => {
+                let outer = std::mem::take(&mut self.vars);
+                self.bind_element(inner);
+                let group = std::mem::replace(&mut self.vars, outer);
+                for (name, ty) in group {
+                    self.vars.insert(name, Ty::list_of(ty.top));
+                }
+            }
             PatternElement::Sequence(elements) => {
                 for element in elements {
                     self.bind_element(element);
@@ -919,6 +928,22 @@ impl<'ast> Visit<'ast> for TypeChecker<'_> {
             None => {
                 self.vars.remove(&var.name.name);
             }
+        }
+    }
+
+    fn visit_pattern_element(&mut self, node: &'ast PatternElement) {
+        // Inside a quantified group, its variables are single nodes and
+        // relationships; outside, the lists that `bind_element` binds.
+        if let PatternElement::Quantified { element, .. } = node {
+            self.nested(|this| {
+                for var in super::resolve::element_variables(element) {
+                    this.vars.remove(&var.name.name);
+                }
+                this.bind_element(element);
+                walk_pattern_element(this, node);
+            });
+        } else {
+            walk_pattern_element(self, node);
         }
     }
 

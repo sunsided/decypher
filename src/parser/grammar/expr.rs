@@ -1316,13 +1316,14 @@ fn parse_query_block(p: &mut Parser) {
     p.leave_weighted(SUBQUERY_WEIGHT);
 }
 
-/// Check if this looks like `count(*)` or `count(DISTINCT *)` —
-/// only then do we use the specialized count-star parsing.
+/// Check if this looks like `count(*)`; only then do we use the
+/// specialized count-star parsing. `count(DISTINCT *)` is not Cypher: it
+/// takes the general call path, which rejects the `*`.
 fn is_count_star(p: &Parser) -> bool {
     if p.peek_next_non_trivia() != Some(SyntaxKind::L_PAREN) {
         return false;
     }
-    // Need to look past `count(` to see if next is STAR or DISTINCT
+    // Need to look past `count(` to see if next is STAR
     let mut lx = p.lexer.clone();
     let mut count = 0;
     loop {
@@ -1341,21 +1342,8 @@ fn is_count_star(p: &Parser) -> bool {
                 }
                 count = 1;
             }
-            1 => {
-                // After `(`, should be STAR or DISTINCT
-                if tok.kind == SyntaxKind::STAR {
-                    return true;
-                }
-                if tok.kind == SyntaxKind::KW_DISTINCT {
-                    continue;
-                }
-                return false;
-            }
-            2 => {
-                // After DISTINCT, should be STAR
-                return tok.kind == SyntaxKind::STAR;
-            }
-            _ => return false,
+            // After `(`, should be STAR
+            _ => return tok.kind == SyntaxKind::STAR,
         }
     }
 }
@@ -1451,8 +1439,6 @@ fn parse_atom(p: &mut Parser) {
             p.builder.finish_node();
             p.skip_trivia();
             p.bump(); // L_PAREN
-            p.skip_trivia();
-            p.eat(SyntaxKind::KW_DISTINCT);
             p.skip_trivia();
             if p.at(SyntaxKind::STAR) {
                 p.bump(); // STAR token as direct child of FUNCTION_INVOCATION
@@ -3202,6 +3188,8 @@ fn parse_set_item(p: &mut Parser) {
     }
 
     p.skip_trivia();
+    // `+=` merges a map into a variable's entity, never into a property.
+    let property_target = p.at(SyntaxKind::DOT) || p.at(SyntaxKind::L_BRACKET);
     while p.at(SyntaxKind::DOT) {
         p.start_node(SyntaxKind::PROPERTY_LOOKUP);
         p.bump();
@@ -3223,6 +3211,9 @@ fn parse_set_item(p: &mut Parser) {
         p.skip_trivia();
     }
 
+    if property_target && p.at(SyntaxKind::PLUSEQ) {
+        p.error_here(&[Expected::Symbol(Cow::Borrowed("="))]);
+    }
     if p.at(SyntaxKind::PLUSEQ) || p.at(SyntaxKind::EQ) {
         p.bump();
         p.skip_trivia();
