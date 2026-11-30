@@ -1181,6 +1181,14 @@ fn rt_trim_from() {
             "trim(both.x FROM s)",
         ),
         (
+            "WITH 1 AS both RETURN trim(both * 2 FROM s);",
+            "trim(both * 2 FROM s)",
+        ),
+        (
+            "WITH 'a' AS both RETURN trim(both || 'x' FROM s);",
+            "trim(both || 'x' FROM s)",
+        ),
+        (
             "WITH 'a' AS leading RETURN trim(leading + 'x');",
             "trim(leading + 'x')",
         ),
