@@ -819,6 +819,8 @@ fn analyze_group_by() {
     }
     let missing = analyze("MATCH (n) RETURN n.a AS a, count(*) AS c GROUP BY ()").unwrap_err();
     check!(missing.to_string().contains("non-grouping"));
+    let derived = analyze("MATCH (n) RETURN n.a + 1 AS s, count(*) AS c GROUP BY n.a").unwrap_err();
+    check!(derived.to_string().contains("computed from the keys"));
     let unprojected = analyze("MATCH (n) RETURN count(*) AS c GROUP BY n.b").unwrap_err();
     check!(unprojected.to_string().contains("GROUP BY"));
     let hir = analyze("MATCH (n) RETURN n.a AS a, n.b AS b GROUP BY a, b").unwrap();

@@ -2570,14 +2570,52 @@ impl<'cfg> LoweringContext<'cfg> {
             .iter()
             .filter(|item| !self.has_aggregate(&item.expression))
             .collect();
-        let non_grouping: Vec<String> = grouping
+        // An item built from keys (`n.a + 1` with `GROUP BY n.a`) is valid in
+        // Neo4j, but the HIR would group by the whole item, which can group
+        // differently, so it is unsupported rather than invalid.
+        let built_from_key = |item: &&&crate::ast::clause::ProjectionItem| {
+            /// Finds a sub-expression that prints as one of `keys`.
+            struct Finder<'k> {
+                keys: &'k [String],
+                found: bool,
+            }
+            impl<'ast> Visit<'ast> for Finder<'_> {
+                fn visit_expression(&mut self, node: &'ast Expression) {
+                    if self.keys.contains(&node.to_cypher()) {
+                        self.found = true;
+                    } else {
+                        crate::ast::visit::walk_expression(self, node);
+                    }
+                }
+            }
+            let mut finder = Finder {
+                keys: &keys,
+                found: false,
+            };
+            finder.visit_expression(&item.expression);
+            finder.found
+        };
+        let (derived, non_grouping): (
+            Vec<&&crate::ast::clause::ProjectionItem>,
+            Vec<&&crate::ast::clause::ProjectionItem>,
+        ) = grouping
             .iter()
             .filter(|item| !is_key(item))
-            .map(|item| item.expression.to_cypher())
-            .collect();
+            .partition(built_from_key);
         if !non_grouping.is_empty() {
-            self.diagnostics
-                .push(HirDiagnostic::InvalidAggregation { non_grouping, span });
+            self.diagnostics.push(HirDiagnostic::InvalidAggregation {
+                non_grouping: non_grouping
+                    .iter()
+                    .map(|item| item.expression.to_cypher())
+                    .collect(),
+                span,
+            });
+        }
+        if !derived.is_empty() {
+            self.diagnostics.push(HirDiagnostic::UnsupportedFeature {
+                feature: "GROUP BY with items computed from the keys".to_owned(),
+                span,
+            });
         }
         let unprojected = star
             || keys.iter().any(|key| {
