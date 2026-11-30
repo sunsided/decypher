@@ -33,6 +33,9 @@ default = ["hir"]
 hir = []
 serde = ["dep:serde"]
 miette = ["dep:miette"]
+# Serialise AST integers outside ±(2^53 − 1) as decimal strings, so a
+# JavaScript consumer (the wasm bindings) never loses precision.
+js-safe-integers = ["serde"]
 
 [package.metadata.docs.rs]
 all-features = true
