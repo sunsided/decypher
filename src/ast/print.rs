@@ -1634,20 +1634,87 @@ impl ToCypher for CreateIndex {
             write!(w, " ")?;
         }
         write!(w, "INDEX ")?;
-        if self.if_not_exists {
-            write!(w, "IF NOT EXISTS ")?;
-        }
-        if let Some(name) = &self.name {
-            name.write_cypher(w)?;
-            write!(w, " ")?;
-        }
+        write_schema_name(w, self.name.as_ref(), self.if_not_exists)?;
         write!(w, "FOR ")?;
-        self.target.write_cypher(w)?;
-        if let Some(opts) = &self.options {
-            write!(w, " OPTIONS ")?;
-            opts.write_cypher(w)?;
+        self.pattern.write_cypher(w)?;
+        match self.kind {
+            Some(IndexKind::Fulltext) => {
+                write!(w, " ON EACH [")?;
+                write_comma_separated(w, &self.properties)?;
+                write!(w, "]")?;
+            }
+            Some(IndexKind::Lookup) => {
+                write!(w, " ON EACH ")?;
+                write_comma_separated(w, &self.properties)?;
+            }
+            _ => {
+                write!(w, " ON (")?;
+                write_comma_separated(w, &self.properties)?;
+                write!(w, ")")?;
+            }
         }
-        Ok(())
+        write_schema_options(w, self.options.as_ref())
+    }
+}
+
+/// `name IF NOT EXISTS ` before `FOR`, each part only if present.
+fn write_schema_name(
+    w: &mut dyn fmt::Write,
+    name: Option<&SymbolicName>,
+    if_not_exists: bool,
+) -> fmt::Result {
+    if let Some(name) = name {
+        name.write_cypher(w)?;
+        write!(w, " ")?;
+    }
+    if if_not_exists {
+        write!(w, "IF NOT EXISTS ")?;
+    }
+    Ok(())
+}
+
+/// ` OPTIONS …`, if present.
+fn write_schema_options(w: &mut dyn fmt::Write, options: Option<&Expression>) -> fmt::Result {
+    if let Some(options) = options {
+        write!(w, " OPTIONS ")?;
+        options.write_cypher(w)?;
+    }
+    Ok(())
+}
+
+fn write_comma_separated(w: &mut dyn fmt::Write, items: &[Expression]) -> fmt::Result {
+    for (i, item) in items.iter().enumerate() {
+        if i > 0 {
+            write!(w, ", ")?;
+        }
+        item.write_cypher(w)?;
+    }
+    Ok(())
+}
+
+impl ToCypher for SchemaPattern {
+    fn write_cypher(&self, w: &mut dyn fmt::Write) -> fmt::Result {
+        let write_labels = |w: &mut dyn fmt::Write| -> fmt::Result {
+            for (i, label) in self.labels.iter().enumerate() {
+                write!(w, "{}", if i == 0 { ":" } else { "|" })?;
+                label.write_cypher(w)?;
+            }
+            Ok(())
+        };
+        match self.entity {
+            SchemaEntity::Node => {
+                write!(w, "(")?;
+                self.variable.write_cypher(w)?;
+                write_labels(w)?;
+                write!(w, ")")
+            }
+            SchemaEntity::Relationship => {
+                write!(w, "()-[")?;
+                self.variable.write_cypher(w)?;
+                write_labels(w)?;
+                write!(w, "]-()")
+            }
+        }
     }
 }
 
@@ -1657,8 +1724,10 @@ impl ToCypher for IndexKind {
             IndexKind::Range => write!(w, "RANGE"),
             IndexKind::Text => write!(w, "TEXT"),
             IndexKind::Point => write!(w, "POINT"),
+            IndexKind::Vector => write!(w, "VECTOR"),
             IndexKind::Lookup => write!(w, "LOOKUP"),
             IndexKind::Fulltext => write!(w, "FULLTEXT"),
+            IndexKind::Btree => write!(w, "BTREE"),
         }
     }
 }
@@ -1678,46 +1747,35 @@ impl ToCypher for DropIndex {
 impl ToCypher for CreateConstraint {
     fn write_cypher(&self, w: &mut dyn fmt::Write) -> fmt::Result {
         write!(w, "CREATE CONSTRAINT ")?;
-        if let Some(name) = &self.name {
-            name.write_cypher(w)?;
-            write!(w, " ")?;
+        write_schema_name(w, self.name.as_ref(), self.if_not_exists)?;
+        write!(w, "FOR ")?;
+        self.pattern.write_cypher(w)?;
+        write!(w, " REQUIRE ")?;
+        if let [property] = self.properties.as_slice() {
+            property.write_cypher(w)?;
+        } else {
+            write!(w, "(")?;
+            write_comma_separated(w, &self.properties)?;
+            write!(w, ")")?;
         }
-        write!(w, "FOR (")?;
-        self.variable.write_cypher(w)?;
-        write!(w, ") ")?;
-        self.kind.write_cypher(w)
+        write!(w, " ")?;
+        self.kind.write_cypher(w)?;
+        write_schema_options(w, self.options.as_ref())
     }
 }
 
 impl ToCypher for ConstraintKind {
     fn write_cypher(&self, w: &mut dyn fmt::Write) -> fmt::Result {
+        let entity = |entity: &Option<SchemaEntity>| match entity {
+            Some(SchemaEntity::Node) => "NODE ",
+            Some(SchemaEntity::Relationship) => "RELATIONSHIP ",
+            None => "",
+        };
         match self {
-            ConstraintKind::Unique => write!(w, "IS UNIQUE"),
-            ConstraintKind::NodeKey { properties } => {
-                write!(w, "NODE KEY IS UNIQUE")?;
-                if !properties.is_empty() {
-                    write!(w, " (")?;
-                    for (i, p) in properties.iter().enumerate() {
-                        if i > 0 {
-                            write!(w, ", ")?;
-                        }
-                        p.write_cypher(w)?;
-                    }
-                    write!(w, ")")?;
-                }
-                Ok(())
-            }
+            ConstraintKind::Unique { entity: e } => write!(w, "IS {}UNIQUE", entity(e)),
+            ConstraintKind::Key { entity: e } => write!(w, "IS {}KEY", entity(e)),
             ConstraintKind::NotNull => write!(w, "IS NOT NULL"),
-            ConstraintKind::PropertyType { types } => {
-                write!(w, "PROPERTY TYPE IS (")?;
-                for (i, t) in types.iter().enumerate() {
-                    if i > 0 {
-                        write!(w, " | ")?;
-                    }
-                    t.write_cypher(w)?;
-                }
-                write!(w, ")")
-            }
+            ConstraintKind::PropertyType { type_name } => write!(w, "IS :: {type_name}"),
         }
     }
 }

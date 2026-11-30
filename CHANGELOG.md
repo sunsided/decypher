@@ -29,6 +29,25 @@ are marked **Breaking** below.
   was read as a variable and printed as `` `NFKD` ``. The one-argument
   `normalize(source)` stays a function call, and `` `NFKD` `` a variable
   (#165).
+- **Breaking:** `CREATE INDEX` and `CREATE CONSTRAINT` keep what they say.
+  Before, `CREATE INDEX idx FOR (n:A) ON (n.x)` printed as
+  `CREATE INDEX idx FOR n`, constraints lost their label and property and
+  printed invalid Cypher (`NODE KEY IS UNIQUE (…)`, `PROPERTY TYPE IS (…)`),
+  and `IS NOT NULL` became `IS UNIQUE` after one round trip. Both now hold a
+  `SchemaPattern` (node or relationship, variable, labels or types), the
+  properties as expressions, `IF NOT EXISTS` and `OPTIONS` (a map or a
+  parameter); `ConstraintKind` is `Unique`, `Key` (each with an optional
+  `NODE`/`RELATIONSHIP`), `NotNull` and `PropertyType { type_name }`.
+  `IndexKind` gains `Vector` and `Btree`. The parser follows Neo4j's rules:
+  composite `ON (n.a, n.b)`, `ON EACH [...]` for full-text and
+  `ON EACH labels(n)` / `type(r)` for lookup indexes, arrows in
+  relationship patterns, the name before `IF NOT EXISTS` (after it is still
+  read and prints first), `::`, `IS ::` and
+  `IS TYPED` type constraints, and `ON` as the older spelling of `FOR`
+  (#164).
+- `SHOW TRANSACTIONS`, `SETTINGS`, `USERS`, `ROLES`, `SERVERS` and other
+  `SHOW` commands without an AST are `Unsupported`; they used to parse as
+  `SHOW INDEXES` (#164).
 
 ## [0.4.2] - 2026-11-30
 

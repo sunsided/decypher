@@ -167,6 +167,10 @@ impl AstNode for CreateConstraint {
 }
 
 impl CreateConstraint {
+    pub fn if_not_exists(&self) -> bool {
+        child_token(&self.0, SyntaxKind::KW_IF).is_some()
+    }
+
     pub fn name(&self) -> Option<SchemaName> {
         child(&self.0)
     }

@@ -209,12 +209,7 @@ impl<'a> Parser<'a> {
                 after_schema_command = true;
             } else if self.at(SyntaxKind::KW_CREATE) {
                 let next = self.peek_next_non_trivia();
-                if next == Some(SyntaxKind::KW_INDEX)
-                    || next == Some(SyntaxKind::KW_TEXT)
-                    || next == Some(SyntaxKind::KW_LOOKUP)
-                    || next == Some(SyntaxKind::KW_RANGE)
-                    || next == Some(SyntaxKind::KW_POINT)
-                    || next == Some(SyntaxKind::KW_FULLTEXT)
+                if grammar::expr::at_create_index(self)
                     || next == Some(SyntaxKind::KW_CONSTRAINT)
                     || next == Some(SyntaxKind::KW_DATABASE)
                     || next == Some(SyntaxKind::KW_DATABASES)

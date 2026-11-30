@@ -2372,9 +2372,21 @@ pub fn walk_create_index<'ast, V: Visit<'ast>>(v: &mut V, node: &'ast CreateInde
     if let Some(name) = &node.name {
         v.visit_symbolic_name(name);
     }
-    v.visit_symbolic_name(&node.target);
+    walk_schema_pattern(v, &node.pattern);
+    for property in &node.properties {
+        v.visit_expression(property);
+    }
     if let Some(opts) = &node.options {
-        v.visit_map_literal(opts);
+        v.visit_expression(opts);
+    }
+}
+
+/// Visits the variable and the labels or types of an index or constraint
+/// pattern.
+fn walk_schema_pattern<'ast, V: Visit<'ast>>(v: &mut V, pattern: &'ast SchemaPattern) {
+    v.visit_variable(&pattern.variable);
+    for label in &pattern.labels {
+        v.visit_symbolic_name(label);
     }
 }
 
@@ -2386,8 +2398,14 @@ pub fn walk_create_constraint<'ast, V: Visit<'ast>>(v: &mut V, node: &'ast Creat
     if let Some(name) = &node.name {
         v.visit_symbolic_name(name);
     }
-    v.visit_variable(&node.variable);
+    walk_schema_pattern(v, &node.pattern);
+    for property in &node.properties {
+        v.visit_expression(property);
+    }
     v.visit_constraint_kind(&node.kind);
+    if let Some(opts) = &node.options {
+        v.visit_expression(opts);
+    }
 }
 
 pub fn walk_drop_constraint<'ast, V: Visit<'ast>>(v: &mut V, node: &'ast DropConstraint) {
@@ -2529,9 +2547,21 @@ pub fn walk_create_index_mut<V: VisitMut>(v: &mut V, node: &mut CreateIndex) {
     if let Some(name) = &mut node.name {
         v.visit_symbolic_name(name);
     }
-    v.visit_symbolic_name(&mut node.target);
+    walk_schema_pattern_mut(v, &mut node.pattern);
+    for property in &mut node.properties {
+        v.visit_expression(property);
+    }
     if let Some(opts) = &mut node.options {
-        v.visit_map_literal(opts);
+        v.visit_expression(opts);
+    }
+}
+
+/// Visits the variable and the labels or types of an index or constraint
+/// pattern (mutable).
+fn walk_schema_pattern_mut<V: VisitMut>(v: &mut V, pattern: &mut SchemaPattern) {
+    v.visit_variable(&mut pattern.variable);
+    for label in &mut pattern.labels {
+        v.visit_symbolic_name(label);
     }
 }
 
@@ -2543,7 +2573,13 @@ pub fn walk_create_constraint_mut<V: VisitMut>(v: &mut V, node: &mut CreateConst
     if let Some(name) = &mut node.name {
         v.visit_symbolic_name(name);
     }
-    v.visit_variable(&mut node.variable);
+    walk_schema_pattern_mut(v, &mut node.pattern);
+    for property in &mut node.properties {
+        v.visit_expression(property);
+    }
+    if let Some(opts) = &mut node.options {
+        v.visit_expression(opts);
+    }
 }
 
 pub fn walk_drop_constraint_mut<V: VisitMut>(v: &mut V, node: &mut DropConstraint) {
