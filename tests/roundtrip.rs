@@ -1627,9 +1627,18 @@ fn rt_query_hints() {
         "MATCH (n:A) USING SCAN n:A RETURN n;",
         "MATCH (a)-[r]->(b) USING EXPAND ALL FROM a TO b VIA r, INTO VIA r RETURN a;",
         "MATCH (n:A) USING INDEX n:A(x) USING SCAN n:A RETURN n;",
+        "MATCH (a)-[r]->(b) USING EXPAND INTO VIA r RETURN a;",
     ] {
         roundtrip(query);
         let emitted = decypher::parse(query).unwrap().to_cypher();
         check!(emitted == query, "query: {query}");
     }
+    // Keywords in any case; one mode per step.
+    let emitted = decypher::parse("MATCH (n:A) using index SeEk n:A(x) RETURN n")
+        .unwrap()
+        .to_cypher();
+    check!(emitted == "MATCH (n:A) USING INDEX SEEK n:A(x) RETURN n;");
+    check!(
+        decypher::parse("MATCH (a)-[r]->(b) USING EXPAND INTO ALL FROM a TO b RETURN a").is_err()
+    );
 }
