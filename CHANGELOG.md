@@ -10,6 +10,35 @@ are marked **Breaking** below.
 
 ### Added
 
+- **Breaking:** planner hints after a `MATCH` pattern (Neo4j's `hint`):
+  `USING [TEXT | RANGE | POINT | BTREE] INDEX [SEEK] n:A(x, …)`,
+  `USING JOIN ON n, …`, `USING SCAN n:A` and `USING EXPAND …`. `Match`
+  gains `hints: Vec<Hint>`; the HIR leaves them out, as they do not change
+  the result, but reports a hint on an unknown variable (#172).
+- `OFFSET` as Cypher 25's spelling of `SKIP` (printed as `SKIP`), and
+  `ORDER BY` / `SKIP` / `LIMIT` as a clause of their own (Neo4j's
+  `orderBySkipLimitClause`): `MATCH (n) ORDER BY n.x LIMIT 5 RETURN n`. Such
+  a clause is a `With` with `star` set, printed as `WITH * ORDER BY …`
+  (#173).
+- Cypher 25's types in type predicates and constraints:
+  `TIMESTAMP WITH[OUT] TIMEZONE`, `TIME WITH TIMEZONE` (also
+  `… TIME ZONE`), `UUID`, and `VECTOR`, `VECTOR(n)`, `VECTOR<T>(n)` and
+  `VECTOR(n, T)`. `IS :: TIMESTAMP WITH TIMEZONE` used to fail with
+  "expected RETURN after `WITH`" (#174; the bare `x :: T` came with #166).
+- **Breaking:** match modes, path modes and more path selector forms:
+  `MATCH REPEATABLE ELEMENTS …` / `DIFFERENT RELATIONSHIPS` (also the
+  singular `… BINDINGS` forms), Cypher 25's path modes `WALK`, `TRAIL` and
+  `ACYCLIC` (alone or after a selector), `SHORTEST k PATH GROUP`, and a
+  parameter as the count (`SHORTEST $k`, `ANY $k`). In the AST, `Match`
+  gains `mode`, `PathSelector` gains `mode`, `PathSelectorKind` gains
+  `Unspecified` and its counts are `SelectorCount`; in the HIR, `MatchOp`
+  gains `mode`, `PathPattern` gains `mode`, and the counts of
+  `PathSelector` are `PathCount` (fixed or a parameter) (#175).
+- **Breaking:** the dynamic labels and types `$any(…)` and `$all(…)`
+  (Neo4j's `dynamicAnyAllExpression`), on nodes, relationships and in label
+  predicates. `LabelExpression::Dynamic` gains `quantifier`; in the HIR,
+  `$any(…)` is the new `LabelExpr::DynamicAny`, and `$all(…)` is
+  `LabelExpr::Dynamic`, like `$(…)` (#176).
 - `SET n IS A` and `REMOVE n IS A` (Neo4j's `SetLabelsIs` /
   `RemoveLabelsIs`), the same as `SET n:A` / `REMOVE n:A`, and printed that
   way (#177).
@@ -33,6 +62,25 @@ are marked **Breaking** below.
   nothing (`… CALL { WITH row CREATE … } IN TRANSACTIONS`); its body is an
   empty `SinglePartBody::Updating`, lowered with a `Finish` operation as a
   query that ends in updates is. `FINISH` may end a subquery body (#168).
+- **Breaking:** all `IN TRANSACTIONS` parameters of Neo4j's
+  `subqueryInTransactionsParameters`, in any order: `OF expr ROW[S]` (any
+  expression, not only an integer), `IN [n] CONCURRENT TRANSACTIONS`,
+  `ON ERROR RETRY [FOR d SECONDS] [THEN CONTINUE | BREAK | FAIL]`,
+  `REPORT STATUS AS s` (binding `s` in the outer query) and Cypher 25's
+  `DISJOINT BY AUTO | NONE | (exprs)`. `InTransactions` (AST and HIR) gains
+  `concurrency`, `retry`, `report_status` and `disjoint_by` (#169).
+- **Breaking:** `OPTIONAL CALL` for procedures and subqueries (Neo4j's
+  `callClause` and `subqueryClause`). `StandaloneCall`, `InQueryCall` and
+  `CallSubquery` gain `optional`, and so do the HIR's `CallProcedureOp` and
+  `CallSubqueryOp`: a row whose call yields nothing is kept, with `null`s
+  (#170).
+- **Breaking:** `WHERE` inside a parenthesized path (Neo4j's
+  `parenthesizedPath`): `((a)-[:R]->(b) WHERE a.v < b.v)+` and
+  `((a)-->(b) WHERE …)`. `PatternElement::Parenthesized` is now
+  `{ element, where_clause }` and is kept only when it has a `WHERE`; the
+  HIR's `GraphPattern` gains `predicates`, which hold per repetition in the
+  inner pattern of a quantified group, and which a `MATCH` moves into its
+  own `predicates` otherwise (#171).
 
 ### Fixed
 
