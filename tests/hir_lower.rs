@@ -895,6 +895,197 @@ fn analyze_dynamic_any_all() {
     }
 }
 
+/// `INSERT` lowers to a `Create` operation and `NODETACH DELETE` to a
+/// non-detaching `Delete` (#181).
+///
+/// Unit: `analyze()`
+/// Precondition: `INSERT (a:A)` and `MATCH (n) NODETACH DELETE n`.
+/// Expectation: A `Create`; a `Delete` with `detach == false`.
+#[test]
+fn analyze_insert_and_nodetach() {
+    let hir = analyze("INSERT (a:A)").unwrap();
+    check!(
+        hir.parts[0]
+            .operations
+            .iter()
+            .any(|op| matches!(op, Operation::Create(_)))
+    );
+    let hir = analyze("MATCH (n) NODETACH DELETE n").unwrap();
+    check!(
+        hir.parts[0]
+            .operations
+            .iter()
+            .any(|op| matches!(op, Operation::Delete(d) if !d.detach))
+    );
+}
+
+/// The catalog follows the Neo4j 5 and Cypher 25 function lists (#182).
+///
+/// Unit: `analyze_with_config()` with a strict catalog
+/// Precondition: Cypher 25's aggregate aliases and new functions; the
+///               removed `distance`, `var`, `length(string)`; a one-argument
+///               `date.truncate`; the keyword arguments of the vector
+///               functions and `property_exists`.
+/// Expectation: Known functions analyze, aliases nest like their originals,
+///              removed ones are reported.
+#[test]
+fn analyze_function_catalog() {
+    use decypher::sema::Catalog;
+    let mut catalog = Catalog::default();
+    catalog.set_strict(true);
+    let config = decypher::hir::LowerConfig { catalog };
+    let ok = |q: &str| decypher::analyze_with_config(q, &config).is_ok();
+    for query in [
+        "MATCH (n) RETURN percentile_cont(n.x, 0.5) AS x, n.y AS y",
+        "MATCH (n) RETURN collect_list(n.x) AS l, stdev_samp(n.x) AS s",
+        "RETURN date.truncate('day') AS d",
+        "RETURN coll.sort([3, 1]) AS s, ln(1) AS l, ceiling(1.2) AS c",
+        "RETURN string.join(['a'], ',') AS j, uuid() AS u, format(date()) AS f",
+        "RETURN zoned_datetime() AS z, duration_between(date(), date()) AS d",
+        "MATCH p = ()-->() RETURN path_length(p) AS pl, cardinality([1]) AS c",
+        "RETURN vector([1, 2, 3], 3, INT8) AS v, vector_norm([1], MANHATTAN) AS n",
+        "RETURN vector_distance([1], [2], EUCLIDEAN) AS d",
+        "MATCH (n) RETURN property_exists(n, name) AS e",
+        "MATCH (n) RETURN property_exists(n, `my key`) AS e, property_exists(n, row) AS r",
+    ] {
+        check!(ok(query), "query: {query}");
+    }
+    for query in [
+        "MATCH (n) RETURN collect_list(collect_list(n.x)) AS x",
+        "RETURN length('abc') AS x",
+        "RETURN distance(point({x: 1, y: 1}), point({x: 2, y: 2})) AS d",
+        "MATCH (n) RETURN var(n.x) AS x",
+    ] {
+        check!(!ok(query), "query: {query}");
+    }
+}
+
+/// `GROUP BY` (Cypher 25) whose keys are the non-aggregating items means
+/// the same as implicit grouping; without an aggregate it is `DISTINCT`
+/// (#183).
+///
+/// Unit: `analyze()`
+/// Precondition: Keys by alias and by expression, `GROUP BY ALL` and `()`,
+///               a non-aggregating item missing from the keys, and a key
+///               that is not projected.
+/// Expectation: Matching keys analyze; a missing item is an invalid
+///              aggregation; an unprojected key is unsupported; a `GROUP BY`
+///              without aggregate returns distinct rows.
+#[test]
+fn analyze_group_by() {
+    for query in [
+        "MATCH (n) RETURN n.a AS a, count(*) AS c GROUP BY a",
+        "MATCH (n) RETURN n.a AS a, count(*) AS c GROUP BY n.a",
+        "MATCH (n) RETURN count(*) AS c GROUP BY ()",
+        "MATCH (n) WITH n.a AS a, count(*) AS c GROUP BY ALL RETURN a",
+    ] {
+        check!(analyze(query).is_ok(), "query: {query}");
+    }
+    let missing = analyze("MATCH (n) RETURN n.a AS a, count(*) AS c GROUP BY ()").unwrap_err();
+    check!(missing.to_string().contains("non-grouping"));
+    let derived = analyze("MATCH (n) RETURN n.a + 1 AS s, count(*) AS c GROUP BY n.a").unwrap_err();
+    check!(derived.to_string().contains("computed from the keys"));
+    let unprojected = analyze("MATCH (n) RETURN count(*) AS c GROUP BY n.b").unwrap_err();
+    check!(unprojected.to_string().contains("GROUP BY"));
+    let hir = analyze("MATCH (n) RETURN n.a AS a, n.b AS b GROUP BY a, b").unwrap();
+    check!(hir.parts[0].operations.iter().any(|op| matches!(
+        op,
+        Operation::Return(decypher::hir::ops::ReturnOp { distinct: true, .. })
+    )));
+}
+
+/// `allReduce` (Cypher 25) lowers to a `Reduce` with a predicate that
+/// sees the accumulator and the element (#183).
+///
+/// Unit: `analyze()`
+/// Precondition: `allReduce(acc = 0, x IN [1, 2] | acc + x, acc < x + 10)`
+///               and one whose predicate names an unknown variable.
+/// Expectation: The first lowers with `predicate: Some(_)`; the second is
+///              an unresolved variable.
+#[test]
+fn analyze_all_reduce() {
+    let hir =
+        analyze("RETURN allReduce(acc = 0, x IN [1, 2] | acc + x, acc < x + 10) AS a").unwrap();
+    check!(hir.arenas.expressions.iter().any(|(_, e)| matches!(
+        e.kind,
+        ExprKind::Reduce {
+            predicate: Some(_),
+            ..
+        }
+    )));
+    let err = analyze("RETURN allReduce(acc = 0, x IN [1] | acc + x, nope) AS a").unwrap_err();
+    check!(err.to_string().contains("unresolved variable `nope`"));
+}
+
+/// `SEARCH` (Cypher 25) has no HIR operation, so analysis reports it
+/// instead of dropping the restriction it puts on the variable (#183).
+///
+/// Unit: `analyze()`
+/// Precondition: `MATCH (m) SEARCH m IN (VECTOR INDEX i FOR $v LIMIT 5)
+///               RETURN m`.
+/// Expectation: An unsupported-feature error naming `SEARCH`.
+#[test]
+fn analyze_search_is_unsupported() {
+    let err =
+        analyze("MATCH (m) SEARCH m IN (VECTOR INDEX i FOR $v LIMIT 5) RETURN m").unwrap_err();
+    check!(err.to_string().contains("SEARCH"));
+}
+
+/// Map comprehensions lower to `ExprKind::MapComprehension`, bind their
+/// variables only inside, and reject aggregates (#183).
+///
+/// Unit: `analyze()`
+/// Precondition: Both forms with a `WHERE` filter; a projection next to a
+///               comprehension that names its variable; an aggregate in the
+///               comprehension body.
+/// Expectation: The map form binds a key variable and the list form does
+///              not; the outer `x` is unresolved; the aggregate is rejected.
+#[test]
+fn analyze_map_comprehension() {
+    use decypher::ErrorKind;
+
+    let hir = analyze("RETURN {k: v IN {a: 1} WHERE v > 0 | k: v + 1} AS m").unwrap();
+    let expr = find_first_project_expression(&hir);
+    let ExprKind::MapComprehension {
+        key_variable: Some(key_variable),
+        variable,
+        filter: Some(_),
+        ..
+    } = expr
+    else {
+        panic!("expected map-form MapComprehension, got {expr:?}");
+    };
+    check!(key_variable != variable);
+
+    let hir = analyze("WITH [1, 2] AS l RETURN {x IN l | toString(x): x * 2} AS m").unwrap();
+    let project = find_project_operation(&hir.parts.last().unwrap().operations);
+    let expr = &hir.arenas.expressions.get(project.items[0].expression).kind;
+    let ExprKind::MapComprehension {
+        key_variable: None,
+        variable,
+        source,
+        ..
+    } = expr
+    else {
+        panic!("expected list-form MapComprehension, got {expr:?}");
+    };
+    let source = &hir.arenas.expressions.get(*source).kind;
+    check!(!matches!(source, ExprKind::Binding(b) if b == variable));
+
+    let err = analyze("RETURN {x IN [1] | x: x} AS m, x").unwrap_err();
+    check!(err.to_string().contains("unresolved variable `x`"));
+    let err = analyze("RETURN {k: v IN {a: 1} | k: v} AS m, k").unwrap_err();
+    check!(err.to_string().contains("unresolved variable `k`"));
+
+    let err = analyze("MATCH (n) RETURN {x IN [1] | toString(x): count(*)} AS m").unwrap_err();
+    check!(
+        err.kind
+            == ErrorKind::AggregateNotAllowed {
+                function: "count".into()
+            }
+    );
+}
+
 /// An interpolated string lowers to its decoded text and expressions.
 ///
 /// Unit: `analyze()`

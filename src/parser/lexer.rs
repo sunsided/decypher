@@ -470,7 +470,10 @@ impl<'a> Lexer<'a> {
             self.bump();
             self.bump();
             while let Some(c) = self.peek() {
-                if c.is_ascii_hexdigit() {
+                // `0xFF_FF`: an underscore separates digits.
+                if c.is_ascii_hexdigit()
+                    || (c == '_' && matches!(self.peek2(), Some(d) if d.is_ascii_hexdigit()))
+                {
                     self.bump();
                 } else {
                     break;
@@ -484,7 +487,7 @@ impl<'a> Lexer<'a> {
             self.bump();
             self.bump();
             while let Some(c) = self.peek() {
-                if matches!(c, '0'..='7') {
+                if matches!(c, '0'..='7') || (c == '_' && matches!(self.peek2(), Some('0'..='7'))) {
                     self.bump();
                 } else {
                     break;
@@ -499,6 +502,10 @@ impl<'a> Lexer<'a> {
         loop {
             match self.peek() {
                 Some(c) if c.is_ascii_digit() => {
+                    self.bump();
+                }
+                // `1_000`: an underscore between digits separates them.
+                Some('_') if matches!(self.peek2(), Some(c) if c.is_ascii_digit()) => {
                     self.bump();
                 }
                 Some('.') if !has_dot && !has_exp => {

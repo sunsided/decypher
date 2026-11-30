@@ -115,7 +115,10 @@ fn parse_expr_postfix(p: &mut Parser, min_bp: Prec) {
             p.skip_trivia();
             parse_type_expr(p);
             p.builder.finish_node();
-        } else if p.at(SyntaxKind::COLON) && is_label_check_follow(p) {
+        } else if p.at(SyntaxKind::COLON)
+            && p.key_colon != Some(p.byte_pos)
+            && is_label_check_follow(p)
+        {
             if Prec::POSTFIX < min_bp {
                 break;
             }
@@ -280,7 +283,7 @@ fn parse_property_lookup(p: &mut Parser) {
 /// keywords included (`n.count`); a missing one is reported here rather than
 /// leaving an empty lookup behind.
 fn parse_property_lookup_key(p: &mut Parser) {
-    if p.at(SyntaxKind::IDENT) || p.at(SyntaxKind::ESCAPED_IDENT) || is_keyword_as_name(p) {
+    if p.at(SyntaxKind::IDENT) || p.at(SyntaxKind::ESCAPED_IDENT) || at_any_keyword(p) {
         p.start_node(SyntaxKind::PROPERTY_KEY_NAME);
         p.start_node(SyntaxKind::SYMBOLIC_NAME);
         p.bump();
@@ -295,7 +298,8 @@ fn parse_list_index(p: &mut Parser) {
     p.start_node(SyntaxKind::LIST_OP_EXPR);
     p.bump(); // L_BRACKET
     p.skip_trivia();
-    if !p.at(SyntaxKind::DOT_DOT) && !p.at(SyntaxKind::R_BRACKET) {
+    let has_start = !p.at(SyntaxKind::DOT_DOT) && !p.at(SyntaxKind::R_BRACKET);
+    if has_start {
         expr_bp(p, Prec::MIN);
         p.skip_trivia();
     }
@@ -306,6 +310,13 @@ fn parse_list_index(p: &mut Parser) {
             expr_bp(p, Prec::MIN);
             p.skip_trivia();
         }
+    } else if !has_start {
+        // `l[]`: an index needs an expression; only a slice may omit both
+        // bounds (`l[..]`).
+        p.error_here(&[
+            Expected::Category(Cow::Borrowed("expression")),
+            Expected::Symbol(Cow::Borrowed("..")),
+        ]);
     }
     p.expect(SyntaxKind::R_BRACKET);
     p.builder.finish_node();
@@ -630,8 +641,15 @@ fn is_label_check_follow(p: &Parser) -> bool {
             | SyntaxKind::BANG
             | SyntaxKind::PERCENT,
         ) => true,
-        // A keyword label such as `m:TYPE`.
-        Some(kind) => keyword_can_be_name(kind) && kind != SyntaxKind::KW_WHERE,
+        // A keyword label such as `m:TYPE`, `m:Null`.
+        Some(kind) => {
+            (keyword_can_be_name(kind)
+                || matches!(
+                    kind,
+                    SyntaxKind::TRUE_KW | SyntaxKind::FALSE_KW | SyntaxKind::NULL_KW
+                ))
+                && kind != SyntaxKind::KW_WHERE
+        }
         None => false,
     }
 }
@@ -641,16 +659,22 @@ fn is_label_check_follow(p: &Parser) -> bool {
 /// or the type predicate `IS :: <type>` / `IS TYPED <type>`.
 fn is_label_predicate_after_is(p: &Parser) -> bool {
     let mut lx = p.lexer.clone();
-    let next = loop {
+    let mut next = || loop {
         match lx.advance() {
             Some(tok) if matches!(tok.kind, SyntaxKind::WHITESPACE | SyntaxKind::COMMENT) => {}
-            other => break other,
+            other => break other.map(|tok| (tok, lx.position())),
         }
     };
-    let Some(tok) = next else {
+    let Some((mut tok, mut end)) = next() else {
         return false;
     };
-    let end = lx.position();
+    // `IS NOT A` (Cypher 25) negates the label predicate.
+    if tok.kind == SyntaxKind::KW_NOT {
+        let Some(after_not) = next() else {
+            return false;
+        };
+        (tok, end) = after_not;
+    }
     let text = p.input.get(end - tok.text_len..end).unwrap_or_default();
     match tok.kind {
         SyntaxKind::NULL_KW | SyntaxKind::KW_NOT | SyntaxKind::COLON => false,
@@ -670,12 +694,35 @@ fn is_label_predicate_after_is(p: &Parser) -> bool {
     }
 }
 
-/// `n IS Person` (GQL): a label predicate, equivalent to `n:Person`.
+/// `n IS [NOT] [LABELED] Person` (GQL): a label predicate, equivalent to
+/// `n:Person`, or to `NOT n:Person` with `NOT`. `IS` and `NOT` stay in the
+/// `PROPERTY_OR_LABELS_EXPR`, before its `NODE_LABELS`.
 fn parse_is_label(p: &mut Parser) {
     p.start_node(SyntaxKind::PROPERTY_OR_LABELS_EXPR);
-    p.start_node(SyntaxKind::NODE_LABELS);
     p.bump(); // IS
     p.skip_trivia();
+    p.eat(SyntaxKind::KW_NOT);
+    p.skip_trivia();
+    p.start_node(SyntaxKind::NODE_LABELS);
+    // `LABELED` is the optional keyword when a label follows; alone, it is
+    // the label. A keyword after it is the next clause (`n IS LABELED
+    // RETURN n`), so a label named like a keyword needs backticks here.
+    if p.at_bare_word("LABELED")
+        && matches!(
+            p.peek_next_non_trivia(),
+            Some(
+                SyntaxKind::IDENT
+                    | SyntaxKind::ESCAPED_IDENT
+                    | SyntaxKind::L_PAREN
+                    | SyntaxKind::BANG
+                    | SyntaxKind::DOLLAR
+                    | SyntaxKind::PERCENT
+            )
+        )
+    {
+        p.bump();
+        p.skip_trivia();
+    }
     parse_label_expression(
         p,
         SyntaxKind::NODE_LABEL,
@@ -827,10 +874,7 @@ fn parse_label_atom(
         p.skip_trivia();
         p.expect(SyntaxKind::R_PAREN);
         p.builder.finish_node();
-    } else if p.at(SyntaxKind::IDENT)
-        || p.at(SyntaxKind::ESCAPED_IDENT)
-        || (is_keyword_as_name(p) && !p.at(SyntaxKind::KW_WHERE))
-    {
+    } else if p.at(SyntaxKind::IDENT) || p.at(SyntaxKind::ESCAPED_IDENT) || at_any_keyword(p) {
         p.start_node(static_kind);
         if name_kind != static_kind {
             p.start_node(name_kind);
@@ -1065,6 +1109,7 @@ fn parse_interpolated_string(p: &mut Parser) {
 
 fn parse_atom(p: &mut Parser) {
     match p.current_kind() {
+        SyntaxKind::IDENT if at_all_reduce(p) => parse_all_reduce(p),
         SyntaxKind::INTEGER | SyntaxKind::FLOAT => {
             p.start_node(SyntaxKind::NUMBER_LITERAL);
             p.bump();
@@ -1308,6 +1353,7 @@ fn parse_atom(p: &mut Parser) {
             // Disambiguate: ListComprehension vs PatternComprehension vs ListLiteral
             parse_bracket_expr(p);
         }
+        SyntaxKind::L_BRACE if map_comprehension_follows(p) => parse_map_comprehension(p),
         SyntaxKind::L_BRACE => {
             p.start_node(SyntaxKind::MAP_LITERAL);
             p.bump();
@@ -1324,19 +1370,7 @@ fn parse_atom(p: &mut Parser) {
             p.expect(SyntaxKind::R_BRACE);
             p.builder.finish_node();
         }
-        SyntaxKind::DOLLAR => {
-            p.start_node(SyntaxKind::PARAMETER);
-            p.bump();
-            p.skip_trivia();
-            if p.at(SyntaxKind::IDENT)
-                || p.at(SyntaxKind::ESCAPED_IDENT)
-                || p.at(SyntaxKind::INTEGER)
-                || is_keyword_as_name(p)
-            {
-                p.bump();
-            }
-            p.builder.finish_node();
-        }
+        SyntaxKind::DOLLAR => parse_parameter(p),
         SyntaxKind::KW_CASE => {
             parse_case_expr(p);
         }
@@ -1506,20 +1540,47 @@ fn parse_atom(p: &mut Parser) {
     }
 }
 
+/// `$name`, `$0` or `` $`odd name` ``, in a `PARAMETER` node. A `$` alone is
+/// reported as a missing parameter name.
+fn parse_parameter(p: &mut Parser) {
+    p.start_node(SyntaxKind::PARAMETER);
+    p.bump(); // DOLLAR
+    p.skip_trivia();
+    if p.at(SyntaxKind::IDENT)
+        || p.at(SyntaxKind::ESCAPED_IDENT)
+        || p.at(SyntaxKind::INTEGER)
+        || is_keyword_as_name(p)
+    {
+        p.bump();
+    } else {
+        p.error_here(&[Expected::Category(Cow::Borrowed("parameter name"))]);
+    }
+    p.builder.finish_node();
+}
+
+/// One element of a map projection (Neo4j's `mapProjectionElement`):
+/// `key: expr`, `.key`, `variable` or `.*`. Anything else is reported, and
+/// its tokens up to the next `,` or `}` are skipped.
 fn parse_map_projection_item(p: &mut Parser) {
     if p.at(SyntaxKind::DOT) {
         p.start_node(SyntaxKind::MAP_PROJECTION_ITEM);
         p.bump();
         if p.at(SyntaxKind::STAR) {
             p.bump();
-        } else {
+        } else if p.at(SyntaxKind::IDENT)
+            || p.at(SyntaxKind::ESCAPED_IDENT)
+            || is_keyword_as_name(p)
+        {
             p.start_node(SyntaxKind::PROPERTY_KEY_NAME);
             p.start_node(SyntaxKind::SYMBOLIC_NAME);
-            if p.at(SyntaxKind::IDENT) || p.at(SyntaxKind::ESCAPED_IDENT) || is_keyword_as_name(p) {
-                p.bump();
-            }
+            p.bump();
             p.builder.finish_node();
             p.builder.finish_node();
+        } else {
+            p.error_here(&[
+                Expected::Category(Cow::Borrowed("property key")),
+                Expected::Symbol(Cow::Borrowed("*")),
+            ]);
         }
         p.builder.finish_node();
     } else if p.at(SyntaxKind::IDENT) || p.at(SyntaxKind::ESCAPED_IDENT) || is_keyword_as_name(p) {
@@ -1552,10 +1613,8 @@ fn parse_map_projection_item(p: &mut Parser) {
                 p.builder.finish_node();
             }
             Some(t) if t.kind == SyntaxKind::L_PAREN || t.kind == SyntaxKind::DOT => {
-                // expression starting with identifier
-                p.start_node(SyntaxKind::MAP_PROJECTION_ITEM);
-                expr_bp(p, Prec::MIN);
-                p.builder.finish_node();
+                // `p {id(p)}`, `p {a.b}`: an expression needs a key.
+                report_bad_map_projection_item(p);
             }
             _ => {
                 // bare PropertyKeyName shorthand
@@ -1569,11 +1628,19 @@ fn parse_map_projection_item(p: &mut Parser) {
             }
         }
     } else {
-        // bare property lookup expression as map projection item
-        p.start_node(SyntaxKind::MAP_PROJECTION_ITEM);
-        expr_bp(p, Prec::MIN);
-        p.builder.finish_node();
+        report_bad_map_projection_item(p);
     }
+}
+
+/// Reports a map projection element that is not one of the four forms, and
+/// skips its tokens up to the next `,` or `}`.
+fn report_bad_map_projection_item(p: &mut Parser) {
+    p.error_here(&[
+        Expected::Symbol(Cow::Borrowed(".")),
+        Expected::Category(Cow::Borrowed("property key")),
+        Expected::Category(Cow::Borrowed("variable")),
+    ]);
+    skip_stray_tokens(p, |p| p.at(SyntaxKind::COMMA));
 }
 
 /// Determine if we're looking at a RelationshipsPattern starting from `(`.
@@ -1686,7 +1753,7 @@ fn parse_node_pattern_for_atom(p: &mut Parser) {
     p.start_node(SyntaxKind::NODE_PATTERN);
     p.bump(); // (
     p.skip_trivia();
-    if p.at(SyntaxKind::IDENT) || p.at(SyntaxKind::ESCAPED_IDENT) || is_keyword_as_name(p) {
+    if at_pattern_variable(p) {
         p.start_node(SyntaxKind::VARIABLE);
         p.start_node(SyntaxKind::SYMBOLIC_NAME);
         p.bump();
@@ -1858,6 +1925,131 @@ fn parse_bracket_expr(p: &mut Parser) {
     }
 }
 
+/// Whether the `{` at the current position starts a map comprehension
+/// rather than a map literal.
+///
+/// `{x IN …` is always the list form, because a map literal needs `key:`.
+/// `{k: v IN …` is the map form only when a `|` at depth 0 follows, and a
+/// `:` at depth 0 follows that `|`. Otherwise it is a map literal whose value
+/// is `v IN …`, such as `{k: v IN xs}` or `{k: v IN xs AND n:A|B}`.
+fn map_comprehension_follows(p: &Parser) -> bool {
+    let mut lx = p.lexer.clone();
+    let mut next = || loop {
+        match lx.advance() {
+            Some(t) if matches!(t.kind, SyntaxKind::WHITESPACE | SyntaxKind::COMMENT) => {}
+            other => break other.map(|t| t.kind),
+        }
+    };
+    let is_name =
+        |kind: Option<SyntaxKind>| kind.is_some_and(|k| is_name_token(k) || keyword_can_be_name(k));
+    if !is_name(next()) {
+        return false;
+    }
+
+    match next() {
+        Some(SyntaxKind::KW_IN) => true,
+        Some(SyntaxKind::COLON) => {
+            is_name(next()) && next() == Some(SyntaxKind::KW_IN) && pipe_then_colon_follows(next)
+        }
+        _ => false,
+    }
+}
+
+/// Whether the significant tokens from `next` hold a `|` and then a `:`, both
+/// at depth 0, before the `}` that closes the enclosing braces. A `,` at
+/// depth 0 ends the search, as it separates map literal entries.
+fn pipe_then_colon_follows(mut next: impl FnMut() -> Option<SyntaxKind>) -> bool {
+    let mut depth = 0usize;
+    let mut seen_pipe = false;
+    while let Some(kind) = next() {
+        match kind {
+            SyntaxKind::L_PAREN | SyntaxKind::L_BRACKET | SyntaxKind::L_BRACE => depth += 1,
+            SyntaxKind::R_PAREN | SyntaxKind::R_BRACKET | SyntaxKind::R_BRACE if depth == 0 => {
+                return false;
+            }
+            SyntaxKind::R_PAREN | SyntaxKind::R_BRACKET | SyntaxKind::R_BRACE => depth -= 1,
+            SyntaxKind::COMMA if depth == 0 => return false,
+            SyntaxKind::PIPE if depth == 0 => seen_pipe = true,
+            SyntaxKind::COLON if depth == 0 && seen_pipe => return true,
+            _ => {}
+        }
+    }
+
+    false
+}
+
+/// Whether `kind` is an identifier token, plain or quoted.
+fn is_name_token(kind: SyntaxKind) -> bool {
+    matches!(kind, SyntaxKind::IDENT | SyntaxKind::ESCAPED_IDENT)
+}
+
+/// The byte offset of the first `:` at depth 0 after the current token, or
+/// `None` when there is none before the enclosing brackets close.
+fn first_depth0_colon(p: &Parser) -> Option<usize> {
+    let mut lx = p.lexer.clone();
+    let mut depth = 0usize;
+    while let Some(tok) = lx.advance() {
+        match tok.kind {
+            SyntaxKind::L_PAREN | SyntaxKind::L_BRACKET | SyntaxKind::L_BRACE => depth += 1,
+            SyntaxKind::R_PAREN | SyntaxKind::R_BRACKET | SyntaxKind::R_BRACE if depth == 0 => {
+                return None;
+            }
+            SyntaxKind::R_PAREN | SyntaxKind::R_BRACKET | SyntaxKind::R_BRACE => depth -= 1,
+            SyntaxKind::COLON if depth == 0 => return Some(lx.position() - tok.text_len),
+            _ => {}
+        }
+    }
+
+    None
+}
+
+/// Cypher 25's map comprehension, in its list form
+/// `{x IN list [WHERE pred] | key: value}` or its map form
+/// `{k: v IN map [WHERE pred] | key: value}`.
+///
+/// The key is an additive-level expression (Neo4j's `expression6`). The `:`
+/// after it is recorded in [`Parser::key_colon`], so that `x.name: x.age`
+/// does not parse as the label check `x.name:x`.
+fn parse_map_comprehension(p: &mut Parser) {
+    p.start_node(SyntaxKind::MAP_COMPREHENSION);
+    p.bump(); // {
+    p.skip_trivia();
+    if p.peek_next_non_trivia() == Some(SyntaxKind::COLON) {
+        parse_plain_variable(p);
+        p.skip_trivia();
+        p.bump(); // :
+        p.skip_trivia();
+    }
+
+    parse_filter_expression(p);
+    p.skip_trivia();
+    let key_colon = p
+        .at(SyntaxKind::PIPE)
+        .then(|| first_depth0_colon(p))
+        .flatten();
+    p.expect(SyntaxKind::PIPE);
+    p.skip_trivia();
+    let outer = std::mem::replace(&mut p.key_colon, key_colon);
+    expr_bp(p, Prec::ADD_SUB);
+    p.key_colon = outer;
+    p.skip_trivia();
+    p.expect(SyntaxKind::COLON);
+    p.skip_trivia();
+    expr_bp(p, Prec::MIN);
+    p.skip_trivia();
+    p.expect(SyntaxKind::R_BRACE);
+    p.builder.finish_node();
+}
+
+/// A `VARIABLE` node holding the name at the current position.
+fn parse_plain_variable(p: &mut Parser) {
+    p.start_node(SyntaxKind::VARIABLE);
+    p.start_node(SyntaxKind::SYMBOLIC_NAME);
+    p.bump();
+    p.builder.finish_node();
+    p.builder.finish_node();
+}
+
 fn parse_relationships_pattern_body(p: &mut Parser) {
     // Parse: NodePattern (PatternElementChain)+
     parse_node_pattern_for_atom(p);
@@ -1972,6 +2164,36 @@ fn parse_reduce_expr(p: &mut Parser) {
     p.skip_trivia();
 }
 
+/// Whether `allReduce(acc = …` (Cypher 25) starts here. Otherwise
+/// `allReduce(…)` is an ordinary call, which analysis reports.
+fn at_all_reduce(p: &Parser) -> bool {
+    p.at_bare_word("allReduce")
+        && nth_significant_kind(p, 1) == Some(SyntaxKind::L_PAREN)
+        && nth_significant_kind(p, 3) == Some(SyntaxKind::EQ)
+}
+
+/// `allReduce(acc = init, x IN list | step, predicate)` (Cypher 25): the
+/// `reduce` layout inside a `FUNCTION_INVOCATION`, then `COMMA` and the
+/// predicate.
+fn parse_all_reduce(p: &mut Parser) {
+    p.start_node(SyntaxKind::FUNCTION_INVOCATION);
+    p.start_node(SyntaxKind::FUNCTION_NAME);
+    p.start_node(SyntaxKind::SYMBOLIC_NAME);
+    p.bump();
+    p.builder.finish_node();
+    p.builder.finish_node();
+    p.skip_trivia();
+    p.bump(); // (
+    p.skip_trivia();
+    parse_reduce_expr(p);
+    p.expect(SyntaxKind::COMMA);
+    p.skip_trivia();
+    expr_bp(p, Prec::MIN);
+    p.skip_trivia();
+    p.expect(SyntaxKind::R_PAREN);
+    p.builder.finish_node();
+}
+
 /// Parses the name introduced by a local binding (`acc` in `acc = 0`, `x` in
 /// `x IN list`) as a VARIABLE node.
 fn parse_bound_variable(p: &mut Parser) {
@@ -2004,41 +2226,39 @@ fn is_clause_start_for_exists(p: &Parser) -> bool {
     )
 }
 
+/// One `key: value` entry of a map literal. `.key` and `.*` belong to map
+/// projections only (`n {.key}`), so here they are a missing key.
 fn parse_map_entry(p: &mut Parser) {
     p.start_node(SyntaxKind::MAP_ENTRY);
-    if p.at(SyntaxKind::DOT) {
-        p.bump();
-        if p.at(SyntaxKind::STAR) {
-            p.bump();
-        } else {
-            p.start_node(SyntaxKind::PROPERTY_KEY_NAME);
-            p.start_node(SyntaxKind::SYMBOLIC_NAME);
-            if p.at(SyntaxKind::IDENT) || p.at(SyntaxKind::ESCAPED_IDENT) || is_keyword_as_name(p) {
-                p.bump();
-            }
-            p.builder.finish_node();
-            p.builder.finish_node();
-        }
+    // Property keys may be any name, including the reserved literals
+    // `null`, `true` and `false` (`{null: 'Mats'}`).
+    let at_key = p.at(SyntaxKind::IDENT)
+        || p.at(SyntaxKind::ESCAPED_IDENT)
+        || is_keyword_as_name(p)
+        || p.at(SyntaxKind::NULL_KW)
+        || p.at(SyntaxKind::TRUE_KW)
+        || p.at(SyntaxKind::FALSE_KW);
+    if !at_key {
+        p.error_here(&[Expected::Category(Cow::Borrowed("property key"))]);
+        skip_stray_tokens(p, |p| p.at(SyntaxKind::COMMA));
     } else {
         p.start_node(SyntaxKind::PROPERTY_KEY_NAME);
         p.start_node(SyntaxKind::SYMBOLIC_NAME);
-        // Property keys may be any name, including the reserved literals
-        // `null`, `true` and `false` (`{null: 'Mats'}`).
-        if p.at(SyntaxKind::IDENT)
-            || p.at(SyntaxKind::ESCAPED_IDENT)
-            || is_keyword_as_name(p)
-            || p.at(SyntaxKind::NULL_KW)
-            || p.at(SyntaxKind::TRUE_KW)
-            || p.at(SyntaxKind::FALSE_KW)
-        {
-            p.bump();
-        }
+        p.bump();
         p.builder.finish_node();
         p.builder.finish_node();
         p.skip_trivia();
         if p.eat(SyntaxKind::COLON) {
             p.skip_trivia();
             expr_bp(p, Prec::MIN);
+        } else if p.at(SyntaxKind::R_BRACE) {
+            // `{name}` alone: the parameter syntax that Neo4j 4 removed.
+            p.error_here_with_help(
+                &[Expected::Symbol(Cow::Borrowed(":"))],
+                "parameters are written `$name`; the `{name}` form was removed in Neo4j 4",
+            );
+        } else {
+            p.error_here(&[Expected::Symbol(Cow::Borrowed(":"))]);
         }
     }
     p.builder.finish_node();
@@ -2148,6 +2368,11 @@ pub fn parse_clause(p: &mut Parser) {
         }
         SyntaxKind::KW_MATCH | SyntaxKind::KW_OPTIONAL => parse_match_clause(p),
         SyntaxKind::KW_RETURN => parse_return_clause(p),
+        SyntaxKind::KW_FILTER => parse_filter_clause(p),
+        SyntaxKind::KW_FOR if at_for_clause(p) => parse_for_clause(p),
+        SyntaxKind::IDENT if at_let_clause(p) => parse_let_clause(p),
+        SyntaxKind::IDENT if p.at_bare_word("INSERT") => parse_create_pattern(p),
+        SyntaxKind::IDENT if p.at_bare_word("NODETACH") => parse_delete_clause(p),
         SyntaxKind::KW_ORDER | SyntaxKind::KW_SKIP | SyntaxKind::KW_LIMIT => {
             parse_order_skip_limit_clause(p)
         }
@@ -2183,6 +2408,88 @@ fn parse_match_clause(p: &mut Parser) {
         parse_hint(p);
         p.skip_trivia();
     }
+    // `WHERE` and `SEARCH` (Cypher 25) come in either order.
+    let mut where_seen = false;
+    let mut search_seen = false;
+    loop {
+        if !where_seen && p.at(SyntaxKind::KW_WHERE) {
+            where_seen = true;
+            p.start_node(SyntaxKind::WHERE_CLAUSE);
+            p.bump();
+            p.skip_trivia();
+            expr_bp(p, Prec::MIN);
+            p.builder.finish_node();
+            p.skip_trivia();
+        } else if !search_seen && at_search_clause(p) {
+            search_seen = true;
+            parse_search_clause(p);
+            p.skip_trivia();
+        } else {
+            break;
+        }
+    }
+    p.builder.finish_node();
+}
+
+/// Whether `SEARCH name IN (` (Cypher 25) starts here.
+fn at_search_clause(p: &Parser) -> bool {
+    p.at_bare_word("SEARCH")
+        && nth_significant_kind(p, 2) == Some(SyntaxKind::KW_IN)
+        && nth_significant_kind(p, 3) == Some(SyntaxKind::L_PAREN)
+}
+
+/// Neo4j's `searchClause`: `SEARCH x IN ((FULLTEXT | VECTOR) INDEX name FOR
+/// query [WITH ANALYZER e] [WHERE p] [SKIP | OFFSET n] LIMIT m) [SCORE AS s]`.
+fn parse_search_clause(p: &mut Parser) {
+    p.start_node(SyntaxKind::SEARCH_CLAUSE);
+    p.bump(); // SEARCH
+    p.skip_trivia();
+    parse_schema_variable(p);
+    p.expect(SyntaxKind::KW_IN);
+    p.skip_trivia();
+    p.expect(SyntaxKind::L_PAREN);
+    p.skip_trivia();
+    if p.at(SyntaxKind::KW_FULLTEXT) || p.at_bare_word("VECTOR") {
+        p.bump();
+    } else {
+        p.error_here(&[
+            Expected::Keyword(Cow::Borrowed("FULLTEXT")),
+            Expected::Keyword(Cow::Borrowed("VECTOR")),
+        ]);
+    }
+    p.skip_trivia();
+    p.expect(SyntaxKind::KW_INDEX);
+    p.skip_trivia();
+    if p.at(SyntaxKind::DOLLAR) {
+        parse_atom(p);
+    } else if p.at(SyntaxKind::IDENT) || p.at(SyntaxKind::ESCAPED_IDENT) || is_keyword_as_name(p) {
+        p.start_node(SyntaxKind::SYMBOLIC_NAME);
+        p.bump();
+        p.builder.finish_node();
+    } else {
+        p.error_here(&[Expected::Category(Cow::Borrowed("an index name"))]);
+    }
+    p.skip_trivia();
+    p.expect(SyntaxKind::KW_FOR);
+    p.skip_trivia();
+    p.start_node(SyntaxKind::SEARCH_QUERY);
+    expr_bp(p, Prec::MIN);
+    p.builder.finish_node();
+    p.skip_trivia();
+    if p.at(SyntaxKind::KW_WITH) {
+        p.bump();
+        p.skip_trivia();
+        if p.at_bare_word("ANALYZER") {
+            p.bump();
+        } else {
+            p.error_here(&[Expected::Keyword(Cow::Borrowed("ANALYZER"))]);
+        }
+        p.skip_trivia();
+        p.start_node(SyntaxKind::SEARCH_ANALYZER);
+        expr_bp(p, Prec::MIN);
+        p.builder.finish_node();
+        p.skip_trivia();
+    }
     if p.at(SyntaxKind::KW_WHERE) {
         p.start_node(SyntaxKind::WHERE_CLAUSE);
         p.bump();
@@ -2190,6 +2497,29 @@ fn parse_match_clause(p: &mut Parser) {
         expr_bp(p, Prec::MIN);
         p.builder.finish_node();
         p.skip_trivia();
+    }
+    if p.at(SyntaxKind::KW_SKIP) || p.at_bare_word("OFFSET") {
+        p.start_node(SyntaxKind::SKIP_CLAUSE);
+        p.bump();
+        p.skip_trivia();
+        expr_bp(p, Prec::MIN);
+        p.builder.finish_node();
+        p.skip_trivia();
+    }
+    p.start_node(SyntaxKind::LIMIT_CLAUSE);
+    p.expect(SyntaxKind::KW_LIMIT);
+    p.skip_trivia();
+    expr_bp(p, Prec::MIN);
+    p.builder.finish_node();
+    p.skip_trivia();
+    p.expect(SyntaxKind::R_PAREN);
+    p.skip_trivia();
+    if p.at_bare_word("SCORE") && p.peek_next_non_trivia() == Some(SyntaxKind::KW_AS) {
+        p.bump(); // SCORE
+        p.skip_trivia();
+        p.expect(SyntaxKind::KW_AS);
+        p.skip_trivia();
+        parse_schema_variable(p);
     }
     p.builder.finish_node();
 }
@@ -2338,6 +2668,106 @@ fn parse_order_skip_limit_clause(p: &mut Parser) {
     p.builder.finish_node();
 }
 
+/// Whether a keyword of `kind` after a projection item ends it or continues
+/// its expression (`RETURN all ORDER BY …`, `RETURN all AND x`), so an `ALL`
+/// before it is a name, not the modifier.
+fn ends_projection_item(kind: SyntaxKind) -> bool {
+    crate::parser::starts_clause(kind)
+        || matches!(
+            kind,
+            SyntaxKind::KW_AS
+                | SyntaxKind::KW_ORDER
+                | SyntaxKind::KW_SKIP
+                | SyntaxKind::KW_LIMIT
+                | SyntaxKind::KW_WHERE
+                | SyntaxKind::KW_UNION
+                | SyntaxKind::KW_AND
+                | SyntaxKind::KW_OR
+                | SyntaxKind::KW_XOR
+                | SyntaxKind::KW_IS
+                | SyntaxKind::KW_IN
+                | SyntaxKind::KW_STARTS
+                | SyntaxKind::KW_ENDS
+                | SyntaxKind::KW_CONTAINS
+        )
+}
+
+/// Whether `LET` at the current position starts Cypher 25's `letClause`:
+/// `LET name = …`.
+pub(crate) fn at_let_clause(p: &Parser) -> bool {
+    p.at_bare_word("LET")
+        && p.peek_next_non_trivia().is_some_and(|kind| {
+            matches!(kind, SyntaxKind::IDENT | SyntaxKind::ESCAPED_IDENT)
+                || keyword_can_be_name(kind)
+        })
+        && nth_significant_kind(p, 2) == Some(SyntaxKind::EQ)
+}
+
+/// Whether `FOR` at the current position starts Cypher 25's `forListClause`
+/// (`FOR name IN …`), not the `FOR 2 SECONDS` of `ON ERROR RETRY`.
+pub(crate) fn at_for_clause(p: &Parser) -> bool {
+    p.at(SyntaxKind::KW_FOR)
+        && p.peek_next_non_trivia().is_some_and(|kind| {
+            matches!(kind, SyntaxKind::IDENT | SyntaxKind::ESCAPED_IDENT)
+                || keyword_can_be_name(kind)
+        })
+}
+
+/// Cypher 25's `FILTER [WHERE] expr`, which means `WITH * WHERE expr`: a
+/// `WITH_CLAUSE` without `WITH` and items, with a `WHERE_CLAUSE`.
+fn parse_filter_clause(p: &mut Parser) {
+    p.start_node(SyntaxKind::WITH_CLAUSE);
+    p.bump(); // FILTER
+    p.skip_trivia();
+    p.start_node(SyntaxKind::PROJECTION_BODY);
+    p.builder.finish_node();
+    p.start_node(SyntaxKind::WHERE_CLAUSE);
+    p.eat(SyntaxKind::KW_WHERE);
+    p.skip_trivia();
+    expr_bp(p, Prec::MIN);
+    p.builder.finish_node();
+    p.builder.finish_node();
+}
+
+/// Cypher 25's `LET name = expr, …`, which means `WITH *, expr AS name, …`:
+/// a `WITH_CLAUSE` without `WITH` whose items are `name = expr`.
+fn parse_let_clause(p: &mut Parser) {
+    p.start_node(SyntaxKind::WITH_CLAUSE);
+    p.bump(); // LET
+    p.skip_trivia();
+    p.start_node(SyntaxKind::PROJECTION_BODY);
+    p.start_node(SyntaxKind::PROJECTION_ITEMS);
+    loop {
+        p.start_node(SyntaxKind::PROJECTION_ITEM);
+        parse_schema_variable(p);
+        p.expect(SyntaxKind::EQ);
+        p.skip_trivia();
+        expr_bp(p, Prec::MIN);
+        p.builder.finish_node();
+        p.skip_trivia();
+        if !p.eat(SyntaxKind::COMMA) {
+            break;
+        }
+        p.skip_trivia();
+    }
+    p.builder.finish_node();
+    p.builder.finish_node();
+    p.builder.finish_node();
+}
+
+/// Cypher 25's `FOR name IN list`, which means `UNWIND list AS name`: an
+/// `UNWIND_CLAUSE` with the variable first.
+fn parse_for_clause(p: &mut Parser) {
+    p.start_node(SyntaxKind::UNWIND_CLAUSE);
+    p.bump(); // FOR
+    p.skip_trivia();
+    parse_schema_variable(p);
+    p.expect(SyntaxKind::KW_IN);
+    p.skip_trivia();
+    expr_bp(p, Prec::MIN);
+    p.builder.finish_node();
+}
+
 fn parse_with_clause(p: &mut Parser) {
     p.start_node(SyntaxKind::WITH_CLAUSE);
     p.bump();
@@ -2361,13 +2791,7 @@ fn parse_unwind_clause(p: &mut Parser) {
     p.skip_trivia();
     p.expect(SyntaxKind::KW_AS);
     p.skip_trivia();
-    if p.at(SyntaxKind::IDENT) || p.at(SyntaxKind::ESCAPED_IDENT) || is_keyword_as_name(p) {
-        p.start_node(SyntaxKind::VARIABLE);
-        p.start_node(SyntaxKind::SYMBOLIC_NAME);
-        p.bump();
-        p.builder.finish_node();
-        p.builder.finish_node();
-    }
+    parse_required_variable(p);
     p.builder.finish_node();
 }
 
@@ -2379,12 +2803,14 @@ fn parse_create_clause(p: &mut Parser) {
     } else if next == Some(SyntaxKind::KW_CONSTRAINT) {
         parse_create_constraint(p);
     } else if next == Some(SyntaxKind::KW_DATABASE) || next == Some(SyntaxKind::KW_DATABASES) {
-        parse_create_database(p);
+        parse_admin_command(p);
     } else {
         parse_create_pattern(p);
     }
 }
 
+/// `CREATE pattern`, or GQL's `INSERT pattern` (Neo4j's `insertClause`),
+/// which is a `CREATE_CLAUSE` too.
 fn parse_create_pattern(p: &mut Parser) {
     p.start_node(SyntaxKind::CREATE_CLAUSE);
     p.bump();
@@ -2433,7 +2859,10 @@ fn parse_merge_clause(p: &mut Parser) {
 
 fn parse_delete_clause(p: &mut Parser) {
     p.start_node(SyntaxKind::DELETE_CLAUSE);
-    p.eat(SyntaxKind::KW_DETACH);
+    // `NODETACH DELETE` (Neo4j's `deleteClause`) is a plain `DELETE`.
+    if !p.eat(SyntaxKind::KW_DETACH) && p.at_bare_word("NODETACH") {
+        p.bump();
+    }
     p.skip_trivia();
     p.bump();
     p.skip_trivia();
@@ -2483,29 +2912,37 @@ fn parse_set_item(p: &mut Parser) {
         } else {
             false
         };
-    if has_target {
-        p.skip_trivia();
-        while p.at(SyntaxKind::DOT) {
-            p.start_node(SyntaxKind::PROPERTY_LOOKUP);
-            p.bump();
-            p.skip_trivia();
-            parse_property_lookup_key(p);
-            p.builder.finish_node();
-            p.skip_trivia();
-        }
-        // Dynamic property key: `n[$key] = $value`
-        if p.at(SyntaxKind::L_BRACKET) {
-            p.start_node(SyntaxKind::DYNAMIC_PROPERTY);
-            p.bump(); // [
-            p.skip_trivia();
-            expr_bp(p, Prec::MIN);
-            p.skip_trivia();
-            p.expect(SyntaxKind::R_BRACKET);
-            p.builder.finish_node();
-            p.skip_trivia();
-        }
+    if !has_target {
+        // `SET = 1`, `SET :A`, or `SET` alone. Reported once; resume at the
+        // next item or clause.
+        p.error_here(&[Expected::Category(Cow::Borrowed("variable"))]);
+        skip_stray_tokens(p, |p| p.at(SyntaxKind::COMMA));
+        p.builder.finish_node();
+        return;
     }
+
     p.skip_trivia();
+    while p.at(SyntaxKind::DOT) {
+        p.start_node(SyntaxKind::PROPERTY_LOOKUP);
+        p.bump();
+        p.skip_trivia();
+        parse_property_lookup_key(p);
+        p.builder.finish_node();
+        p.skip_trivia();
+    }
+
+    // Dynamic property key: `n[$key] = $value`
+    if p.at(SyntaxKind::L_BRACKET) {
+        p.start_node(SyntaxKind::DYNAMIC_PROPERTY);
+        p.bump(); // [
+        p.skip_trivia();
+        expr_bp(p, Prec::MIN);
+        p.skip_trivia();
+        p.expect(SyntaxKind::R_BRACKET);
+        p.builder.finish_node();
+        p.skip_trivia();
+    }
+
     if p.at(SyntaxKind::PLUSEQ) || p.at(SyntaxKind::EQ) {
         p.bump();
         p.skip_trivia();
@@ -2523,6 +2960,14 @@ fn parse_set_item(p: &mut Parser) {
             p.builder.finish_node();
             p.skip_trivia();
         }
+    } else {
+        // `SET n.x` without a value, or `SET n` without labels.
+        p.error_here(&[
+            Expected::Symbol(Cow::Borrowed("=")),
+            Expected::Symbol(Cow::Borrowed("+=")),
+            Expected::Symbol(Cow::Borrowed(":")),
+            Expected::Keyword(Cow::Borrowed("IS")),
+        ]);
     }
     p.builder.finish_node();
 }
@@ -2563,7 +3008,7 @@ fn parse_set_or_remove_label(p: &mut Parser) {
         p.skip_trivia();
         p.expect(SyntaxKind::R_PAREN);
         p.builder.finish_node();
-    } else if p.at(SyntaxKind::IDENT) || p.at(SyntaxKind::ESCAPED_IDENT) || is_keyword_as_name(p) {
+    } else if p.at(SyntaxKind::IDENT) || p.at(SyntaxKind::ESCAPED_IDENT) || at_any_keyword(p) {
         p.start_node(SyntaxKind::NODE_LABEL);
         p.start_node(SyntaxKind::LABEL_NAME);
         p.start_node(SyntaxKind::SYMBOLIC_NAME);
@@ -2945,7 +3390,7 @@ fn parse_relationship_detail(p: &mut Parser) {
     p.start_node(SyntaxKind::RELATIONSHIP_DETAIL);
     p.bump();
     p.skip_trivia();
-    if p.at(SyntaxKind::IDENT) || p.at(SyntaxKind::ESCAPED_IDENT) || is_keyword_as_name(p) {
+    if at_pattern_variable(p) {
         p.start_node(SyntaxKind::VARIABLE);
         p.start_node(SyntaxKind::SYMBOLIC_NAME);
         p.bump();
@@ -3022,11 +3467,32 @@ fn parse_relationship_detail(p: &mut Parser) {
     p.builder.finish_node();
 }
 
+/// Whether a node or relationship pattern's variable starts here. Neo4j
+/// reads `WHERE` there as the keyword (`(WHERE n.x > 1)`, also `(WHERE $p)`
+/// and `(WHERE {…}…)`), unless what follows cannot start an expression
+/// (`(where)`, `(where:A)`).
+fn at_pattern_variable(p: &Parser) -> bool {
+    if p.at(SyntaxKind::KW_WHERE) {
+        return matches!(
+            nth_significant_kind(p, 1),
+            Some(
+                SyntaxKind::R_PAREN
+                    | SyntaxKind::R_BRACKET
+                    | SyntaxKind::COLON
+                    | SyntaxKind::STAR
+                    | SyntaxKind::KW_IS
+                    | SyntaxKind::KW_WHERE
+            )
+        );
+    }
+    p.at(SyntaxKind::IDENT) || p.at(SyntaxKind::ESCAPED_IDENT) || is_keyword_as_name(p)
+}
+
 fn parse_node_pattern(p: &mut Parser) {
     p.start_node(SyntaxKind::NODE_PATTERN);
     p.bump();
     p.skip_trivia();
-    if p.at(SyntaxKind::IDENT) || p.at(SyntaxKind::ESCAPED_IDENT) || is_keyword_as_name(p) {
+    if at_pattern_variable(p) {
         p.start_node(SyntaxKind::VARIABLE);
         p.start_node(SyntaxKind::SYMBOLIC_NAME);
         p.bump();
@@ -3085,10 +3551,63 @@ fn parse_node_pattern(p: &mut Parser) {
 fn parse_projection_body(p: &mut Parser) {
     p.start_node(SyntaxKind::PROJECTION_BODY);
     p.skip_trivia();
-    p.eat(SyntaxKind::KW_DISTINCT);
+    // `ALL` (Cypher 25) is the default of `DISTINCT`; before `(` it is the
+    // `all(…)` quantifier.
+    // `ALL` (Cypher 25) is the default of `DISTINCT`. It is the modifier only
+    // where an item starts after it; `all(…)`, `all.x` or `all + 1` read a
+    // name or the quantifier.
+    if !p.eat(SyntaxKind::KW_DISTINCT)
+        && p.at(SyntaxKind::KW_ALL)
+        && p.peek_next_non_trivia().is_some_and(|kind| {
+            matches!(
+                kind,
+                SyntaxKind::IDENT
+                    | SyntaxKind::ESCAPED_IDENT
+                    | SyntaxKind::INTEGER
+                    | SyntaxKind::FLOAT
+                    | SyntaxKind::STRING
+                    | SyntaxKind::DOLLAR
+                    | SyntaxKind::STAR
+                    | SyntaxKind::L_BRACE
+                    | SyntaxKind::TRUE_KW
+                    | SyntaxKind::FALSE_KW
+                    | SyntaxKind::NULL_KW
+            ) || (keyword_can_be_name(kind) && !ends_projection_item(kind))
+        })
+        && !peek_texts(p, 1).first().is_some_and(|word| {
+            ["GROUP", "OFFSET", "LET"]
+                .iter()
+                .any(|w| word.eq_ignore_ascii_case(w))
+        })
+    {
+        p.bump();
+    }
     p.skip_trivia();
     parse_projection_items(p);
     p.skip_trivia();
+    // `GROUP BY ()`, `GROUP BY ALL` or `GROUP BY e, …` (Cypher 25).
+    if p.at_bare_word("GROUP") && p.peek_next_non_trivia() == Some(SyntaxKind::KW_BY) {
+        p.start_node(SyntaxKind::GROUP_BY);
+        p.bump();
+        p.skip_trivia();
+        p.bump(); // BY
+        p.skip_trivia();
+        if p.at(SyntaxKind::L_PAREN) && p.peek_next_non_trivia() == Some(SyntaxKind::R_PAREN) {
+            p.bump();
+            p.skip_trivia();
+            p.bump();
+        } else if !p.eat(SyntaxKind::KW_ALL) {
+            expr_bp(p, Prec::MIN);
+            p.skip_trivia();
+            while p.eat(SyntaxKind::COMMA) {
+                p.skip_trivia();
+                expr_bp(p, Prec::MIN);
+                p.skip_trivia();
+            }
+        }
+        p.builder.finish_node();
+        p.skip_trivia();
+    }
     parse_order_skip_limit(p);
     p.builder.finish_node();
 }
@@ -3224,16 +3743,16 @@ fn parse_foreach_clause_unguarded(p: &mut Parser) {
     p.bump(); // FOREACH
     p.skip_trivia();
     // FOREACH (variable IN list | clauses )
-    if p.at(SyntaxKind::L_PAREN) {
+    if !p.at(SyntaxKind::L_PAREN) {
+        p.expect(SyntaxKind::L_PAREN);
+    } else {
         p.bump();
         p.skip_trivia();
-        // variable
-        if p.at(SyntaxKind::IDENT) || p.at(SyntaxKind::ESCAPED_IDENT) {
-            p.start_node(SyntaxKind::VARIABLE);
-            p.start_node(SyntaxKind::SYMBOLIC_NAME);
-            p.bump();
-            p.builder.finish_node();
-            p.builder.finish_node();
+        // `IN` names the variable only before another `IN`: `FOREACH (in IN …)`.
+        if p.at(SyntaxKind::KW_IN) && p.peek_next_non_trivia() != Some(SyntaxKind::KW_IN) {
+            p.error_here(&[Expected::Category(Cow::Borrowed("variable"))]);
+        } else {
+            parse_required_variable(p);
         }
         p.skip_trivia();
         // IN
@@ -3653,10 +4172,15 @@ fn skip_stray_token(p: &mut Parser, reported: &mut bool) {
 }
 
 fn is_clause_start_for_subquery(p: &Parser) -> bool {
-    p.at_bare_word("OFFSET")
+    at_let_clause(p)
+        || at_for_clause(p)
+        || p.at_bare_word("INSERT")
+        || (p.at_bare_word("NODETACH") && p.peek_next_non_trivia() == Some(SyntaxKind::KW_DELETE))
+        || p.at_bare_word("OFFSET")
         || matches!(
             p.current_kind(),
-            SyntaxKind::KW_MATCH
+            SyntaxKind::KW_FILTER
+                | SyntaxKind::KW_MATCH
                 | SyntaxKind::KW_RETURN
                 | SyntaxKind::KW_WITH
                 | SyntaxKind::KW_UNWIND
@@ -3769,22 +4293,38 @@ fn parse_schema_name_and_if_not_exists(p: &mut Parser) {
     if leading_if {
         parse_if_not_exists(p);
     }
-    let at_name =
-        (p.at(SyntaxKind::IDENT) || p.at(SyntaxKind::ESCAPED_IDENT) || is_keyword_as_name(p))
-            && !p.at_keyword(SyntaxKind::KW_FOR)
-            && !p.at_keyword(SyntaxKind::KW_ON)
-            && !p.at_keyword(SyntaxKind::KW_IF);
-    if at_name {
-        p.start_node(SyntaxKind::SCHEMA_NAME);
-        p.start_node(SyntaxKind::SYMBOLIC_NAME);
-        p.bump();
-        p.builder.finish_node();
-        p.builder.finish_node();
+    let at_name = !p.at_keyword(SyntaxKind::KW_FOR)
+        && !p.at_keyword(SyntaxKind::KW_ON)
+        && !p.at_keyword(SyntaxKind::KW_IF);
+    if at_name && parse_command_name(p) {
         p.skip_trivia();
     }
     if !leading_if && p.at_keyword(SyntaxKind::KW_IF) {
         parse_if_not_exists(p);
     }
+}
+
+/// A name of an index, constraint or database (Neo4j's
+/// `commandNameExpression`): a symbolic name, keywords included, or a
+/// `$parameter`, in a `SCHEMA_NAME` node. Returns `false`, and consumes
+/// nothing, when no name starts here. The caller excludes the keywords that
+/// can follow the name.
+fn parse_command_name(p: &mut Parser) -> bool {
+    if p.at(SyntaxKind::DOLLAR) {
+        p.start_node(SyntaxKind::SCHEMA_NAME);
+        parse_parameter(p);
+        p.builder.finish_node();
+    } else if p.at(SyntaxKind::IDENT) || p.at(SyntaxKind::ESCAPED_IDENT) || is_keyword_as_name(p) {
+        p.start_node(SyntaxKind::SCHEMA_NAME);
+        p.start_node(SyntaxKind::SYMBOLIC_NAME);
+        p.bump();
+        p.builder.finish_node();
+        p.builder.finish_node();
+    } else {
+        return false;
+    }
+
+    true
 }
 
 fn parse_if_not_exists(p: &mut Parser) {
@@ -4045,31 +4585,74 @@ fn parse_constraint_kind(p: &mut Parser) {
     p.builder.finish_node();
 }
 
-fn parse_create_database(p: &mut Parser) {
+/// Whether the statement at the current position is an administration
+/// command that decypher has no AST for (Neo4j's `command` rule): users,
+/// roles, privileges, databases, aliases, servers, transactions, settings,
+/// and `SHOW` kinds other than the plain `INDEXES`, `CONSTRAINTS`,
+/// `FUNCTIONS`, `PROCEDURES` and `DATABASES`. Such a command is kept as
+/// written (see [`parse_admin_command`]).
+pub(crate) fn at_admin_command(p: &Parser) -> bool {
+    const STARTS: &[&str] = &[
+        "TERMINATE",
+        "GRANT",
+        "DENY",
+        "REVOKE",
+        "ENABLE",
+        "ALTER",
+        "RENAME",
+        "DEALLOCATE",
+        "REALLOCATE",
+        "DRYRUN",
+    ];
+    if STARTS.iter().any(|w| p.at_bare_word(w)) {
+        return true;
+    }
+    let next = p.peek_next_non_trivia();
+    // `START DATABASE` / `STOP DATABASE`; other uses of these words are no
+    // command.
+    if (p.at_bare_word("START") || p.at_bare_word("STOP")) && next == Some(SyntaxKind::KW_DATABASE)
+    {
+        return true;
+    }
+    let next_word = peek_texts(p, 1)
+        .first()
+        .map(|w| w.to_ascii_uppercase())
+        .unwrap_or_default();
+    if p.at(SyntaxKind::KW_SHOW) {
+        // The modelled kinds, with nothing between `SHOW` and the kind.
+        return !matches!(
+            next,
+            Some(
+                SyntaxKind::KW_INDEX
+                    | SyntaxKind::KW_INDEXES
+                    | SyntaxKind::KW_CONSTRAINT
+                    | SyntaxKind::KW_CONSTRAINTS
+                    | SyntaxKind::KW_FUNCTIONS
+                    | SyntaxKind::KW_PROCEDURES
+                    | SyntaxKind::KW_DATABASE
+                    | SyntaxKind::KW_DATABASES
+            )
+        );
+    }
+    if p.at(SyntaxKind::KW_CREATE) || p.at(SyntaxKind::KW_DROP) {
+        return matches!(
+            next,
+            Some(SyntaxKind::KW_OR | SyntaxKind::KW_DATABASE | SyntaxKind::KW_DATABASES)
+        ) || matches!(
+            next_word.as_str(),
+            "COMPOSITE" | "ALIAS" | "USER" | "ROLE" | "AUTH" | "SERVER"
+        );
+    }
+    false
+}
+
+/// An administration command without an AST (see [`at_admin_command`]): its
+/// tokens up to the next `;` form a `SCHEMA_COMMAND` node, which the AST
+/// keeps as text.
+pub(crate) fn parse_admin_command(p: &mut Parser) {
     p.start_node(SyntaxKind::SCHEMA_COMMAND);
-    p.bump(); // CREATE
-    p.skip_trivia();
-    // DATABASE or DATABASES
-    if p.at_keyword(SyntaxKind::KW_DATABASE) || p.at_keyword(SyntaxKind::KW_DATABASES) {
+    while p.current_len() > 0 && !p.at(SyntaxKind::SEMICOLON) {
         p.bump();
-    }
-    p.skip_trivia();
-    // Database name
-    if p.at(SyntaxKind::IDENT) || p.at(SyntaxKind::ESCAPED_IDENT) {
-        p.start_node(SyntaxKind::SCHEMA_NAME);
-        p.start_node(SyntaxKind::SYMBOLIC_NAME);
-        p.bump();
-        p.builder.finish_node();
-        p.builder.finish_node();
-    }
-    p.skip_trivia();
-    // Optional IF NOT EXISTS
-    if p.at_keyword(SyntaxKind::KW_IF) {
-        p.bump();
-        p.skip_trivia();
-        p.eat(SyntaxKind::KW_NOT);
-        p.skip_trivia();
-        p.eat(SyntaxKind::KW_EXISTS);
     }
     p.builder.finish_node();
 }
@@ -4078,9 +4661,13 @@ fn parse_drop_clause(p: &mut Parser) {
     p.skip_trivia();
     let next = p.peek_next_non_trivia();
     match next {
-        Some(SyntaxKind::KW_INDEX) => parse_drop_index(p),
-        Some(SyntaxKind::KW_CONSTRAINT) => parse_drop_constraint(p),
-        Some(SyntaxKind::KW_DATABASE) | Some(SyntaxKind::KW_DATABASES) => parse_drop_database(p),
+        Some(SyntaxKind::KW_INDEX) => {
+            parse_drop_schema(p, SyntaxKind::DROP_INDEX, SyntaxKind::KW_INDEX);
+        }
+        Some(SyntaxKind::KW_CONSTRAINT) => {
+            parse_drop_schema(p, SyntaxKind::DROP_CONSTRAINT, SyntaxKind::KW_CONSTRAINT);
+        }
+        Some(SyntaxKind::KW_DATABASE) | Some(SyntaxKind::KW_DATABASES) => parse_admin_command(p),
         _ => {
             p.start_node(SyntaxKind::ERROR);
             p.bump(); // DROP
@@ -4095,89 +4682,50 @@ fn parse_drop_clause(p: &mut Parser) {
     }
 }
 
-fn parse_drop_index(p: &mut Parser) {
-    p.start_node(SyntaxKind::DROP_INDEX);
+/// `DROP INDEX name [IF EXISTS]` or `DROP CONSTRAINT name [IF EXISTS]`
+/// (Neo4j's `dropIndex` / `dropConstraint`), in a `node` node; `keyword`
+/// is `INDEX` or `CONSTRAINT`. The name is required.
+fn parse_drop_schema(p: &mut Parser, node: SyntaxKind, keyword: SyntaxKind) {
+    p.start_node(node);
     p.bump(); // DROP
     p.skip_trivia();
-    p.expect(SyntaxKind::KW_INDEX);
+    p.expect(keyword);
     p.skip_trivia();
     // Optional CONCURRENTLY
     if p.at_keyword(SyntaxKind::KW_CONCURRENTLY) {
         p.bump();
         p.skip_trivia();
     }
-    // Index name
-    if p.at(SyntaxKind::IDENT) || p.at(SyntaxKind::ESCAPED_IDENT) {
-        p.start_node(SyntaxKind::SCHEMA_NAME);
-        p.start_node(SyntaxKind::SYMBOLIC_NAME);
-        p.bump();
-        p.builder.finish_node();
-        p.builder.finish_node();
-    }
+
+    parse_drop_schema_name(p);
     p.skip_trivia();
     // Optional IF EXISTS
     if p.at_keyword(SyntaxKind::KW_IF) {
         p.bump();
         p.skip_trivia();
-        p.eat(SyntaxKind::KW_EXISTS);
+        p.expect(SyntaxKind::KW_EXISTS);
     }
     p.builder.finish_node();
 }
 
-fn parse_drop_constraint(p: &mut Parser) {
-    p.start_node(SyntaxKind::DROP_CONSTRAINT);
-    p.bump(); // DROP
-    p.skip_trivia();
-    p.expect(SyntaxKind::KW_CONSTRAINT);
-    p.skip_trivia();
-    // Optional CONCURRENTLY
-    if p.at_keyword(SyntaxKind::KW_CONCURRENTLY) {
-        p.bump();
-        p.skip_trivia();
+/// The required name of a `DROP INDEX` or `DROP CONSTRAINT` command. `IF`
+/// before `EXISTS` starts the clause after the name. `ON` before `:` or
+/// `(` is the form that Neo4j 5 removed, which a help note points out.
+fn parse_drop_schema_name(p: &mut Parser) {
+    let next = p.peek_next_non_trivia();
+    let expected = [Expected::Category(Cow::Borrowed("a name"))];
+    if p.at_keyword(SyntaxKind::KW_ON)
+        && matches!(next, Some(SyntaxKind::COLON | SyntaxKind::L_PAREN))
+    {
+        p.error_here_with_help(
+            &expected,
+            "`DROP … ON …` was removed in Neo4j 5; drop the index or constraint by its name",
+        );
+    } else if (p.at_keyword(SyntaxKind::KW_IF) && next == Some(SyntaxKind::KW_EXISTS))
+        || !parse_command_name(p)
+    {
+        p.error_here(&expected);
     }
-    // Constraint name
-    if p.at(SyntaxKind::IDENT) || p.at(SyntaxKind::ESCAPED_IDENT) {
-        p.start_node(SyntaxKind::SCHEMA_NAME);
-        p.start_node(SyntaxKind::SYMBOLIC_NAME);
-        p.bump();
-        p.builder.finish_node();
-        p.builder.finish_node();
-    }
-    p.skip_trivia();
-    // Optional IF EXISTS
-    if p.at_keyword(SyntaxKind::KW_IF) {
-        p.bump();
-        p.skip_trivia();
-        p.eat(SyntaxKind::KW_EXISTS);
-    }
-    p.builder.finish_node();
-}
-
-fn parse_drop_database(p: &mut Parser) {
-    p.start_node(SyntaxKind::SCHEMA_COMMAND);
-    p.bump(); // DROP
-    p.skip_trivia();
-    // DATABASE or DATABASES
-    if p.at_keyword(SyntaxKind::KW_DATABASE) || p.at_keyword(SyntaxKind::KW_DATABASES) {
-        p.bump();
-    }
-    p.skip_trivia();
-    // Database name
-    if p.at(SyntaxKind::IDENT) || p.at(SyntaxKind::ESCAPED_IDENT) {
-        p.start_node(SyntaxKind::SCHEMA_NAME);
-        p.start_node(SyntaxKind::SYMBOLIC_NAME);
-        p.bump();
-        p.builder.finish_node();
-        p.builder.finish_node();
-    }
-    p.skip_trivia();
-    // Optional IF EXISTS
-    if p.at_keyword(SyntaxKind::KW_IF) {
-        p.bump();
-        p.skip_trivia();
-        p.eat(SyntaxKind::KW_EXISTS);
-    }
-    p.builder.finish_node();
 }
 
 // ── SHOW clause ─────────────────────────────────────────────────
@@ -4208,13 +4756,21 @@ fn parse_show_kind(p: &mut Parser) {
         || p.at(SyntaxKind::KW_INDEXES)
         || p.at(SyntaxKind::KW_CONSTRAINT)
         || p.at(SyntaxKind::KW_CONSTRAINTS)
-        || p.at_keyword(SyntaxKind::KW_DATABASE)
         || p.at_keyword(SyntaxKind::KW_DATABASES)
         || p.at_keyword(SyntaxKind::KW_PROCEDURES)
         || p.at_keyword(SyntaxKind::KW_FUNCTIONS)
         || p.at_keyword(SyntaxKind::KW_TYPES)
     {
         p.bump();
+    } else if p.at_keyword(SyntaxKind::KW_DATABASE) {
+        // `SHOW DATABASE [name | $param]`; the name is optional.
+        p.bump();
+        p.skip_trivia();
+        let at_clause =
+            p.at(SyntaxKind::KW_YIELD) || p.at(SyntaxKind::KW_WHERE) || p.at(SyntaxKind::KW_RETURN);
+        if !at_clause {
+            parse_command_name(p);
+        }
     } else if p.at_keyword(SyntaxKind::KW_PROPERTY) {
         p.bump();
         p.skip_trivia();
@@ -4285,6 +4841,42 @@ fn parse_use_clause(p: &mut Parser) {
     p.start_node(SyntaxKind::USE_CLAUSE);
     p.bump(); // USE
     p.skip_trivia();
+    // `USE GRAPH name` (Neo4j's `useClause`). `GRAPH` before `.` is the
+    // namespace of `graph.byName(…)`, and alone it names a graph.
+    // A keyword can name a graph too (`USE GRAPH index`), unless it starts
+    // the next clause (`USE graph MATCH …` uses a graph named `graph`).
+    let names_graph = |kind: SyntaxKind| {
+        matches!(kind, SyntaxKind::IDENT | SyntaxKind::ESCAPED_IDENT)
+            || (keyword_can_be_name(kind)
+                && !matches!(
+                    kind,
+                    SyntaxKind::KW_MATCH
+                        | SyntaxKind::KW_OPTIONAL
+                        | SyntaxKind::KW_RETURN
+                        | SyntaxKind::KW_WITH
+                        | SyntaxKind::KW_UNWIND
+                        | SyntaxKind::KW_CREATE
+                        | SyntaxKind::KW_MERGE
+                        | SyntaxKind::KW_DELETE
+                        | SyntaxKind::KW_DETACH
+                        | SyntaxKind::KW_SET
+                        | SyntaxKind::KW_REMOVE
+                        | SyntaxKind::KW_CALL
+                        | SyntaxKind::KW_FOREACH
+                        | SyntaxKind::KW_LOAD
+                        | SyntaxKind::KW_USE
+                        | SyntaxKind::KW_FINISH
+                        | SyntaxKind::KW_ORDER
+                        | SyntaxKind::KW_SKIP
+                        | SyntaxKind::KW_LIMIT
+                        | SyntaxKind::KW_UNION
+                        | SyntaxKind::KW_SHOW
+                ))
+    };
+    if p.at(SyntaxKind::KW_GRAPH) && p.peek_next_non_trivia().is_some_and(names_graph) {
+        p.bump();
+        p.skip_trivia();
+    }
     // A graph name (`db`, `composite.part`) or a graph function call
     // (`graph.byName('g')`), parsed as an expression and checked by the AST
     // builder.
@@ -4311,13 +4903,7 @@ fn parse_load_csv_clause(p: &mut Parser) {
     p.skip_trivia();
     p.expect(SyntaxKind::KW_AS);
     p.skip_trivia();
-    if p.at(SyntaxKind::IDENT) || p.at(SyntaxKind::ESCAPED_IDENT) || is_keyword_as_name(p) {
-        p.start_node(SyntaxKind::VARIABLE);
-        p.start_node(SyntaxKind::SYMBOLIC_NAME);
-        p.bump();
-        p.builder.finish_node();
-        p.builder.finish_node();
-    }
+    parse_required_variable(p);
     p.skip_trivia();
     if p.at_keyword(SyntaxKind::KW_FIELDTERMINATOR) {
         p.bump();
@@ -4335,8 +4921,34 @@ fn parse_finish_clause(p: &mut Parser) {
 
 // ── Helpers ─────────────────────────────────────────────────────
 
+/// A variable that the grammar requires, in a `VARIABLE` node. A missing one
+/// is reported as "expected variable".
+fn parse_required_variable(p: &mut Parser) {
+    if p.at(SyntaxKind::IDENT) || p.at(SyntaxKind::ESCAPED_IDENT) || is_keyword_as_name(p) {
+        p.start_node(SyntaxKind::VARIABLE);
+        p.start_node(SyntaxKind::SYMBOLIC_NAME);
+        p.bump();
+        p.builder.finish_node();
+        p.builder.finish_node();
+    } else {
+        p.error_here(&[Expected::Category(Cow::Borrowed("variable"))]);
+    }
+}
+
 fn is_keyword_as_name(p: &Parser) -> bool {
     keyword_can_be_name(p.current_kind())
+}
+
+/// Whether the current token is any keyword, the literals `TRUE`, `FALSE`
+/// and `NULL` included. Neo4j's `symbolicNameString` admits all of them as
+/// a label, relationship type or property key, where the position leaves no
+/// other reading (`n.null`, `:Where`, `:TRUE`).
+fn at_any_keyword(p: &Parser) -> bool {
+    is_keyword_as_name(p)
+        || matches!(
+            p.current_kind(),
+            SyntaxKind::TRUE_KW | SyntaxKind::FALSE_KW | SyntaxKind::NULL_KW | SyntaxKind::KW_WHERE
+        )
 }
 
 /// Whether the non-reserved keyword `kind` may be used as a name (variable,

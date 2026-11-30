@@ -250,6 +250,16 @@ impl UnwindClause {
     /// The list expression before `AS`. For a flat chain such as `a.b[0]`
     /// the last expression node is the composed one.
     pub fn expr(&self) -> Option<Expression> {
+        if self.is_for() {
+            // `FOR name IN list`: the list after `IN`.
+            return self
+                .0
+                .children_with_tokens()
+                .skip_while(|c| c.kind() != SyntaxKind::KW_IN)
+                .filter_map(|c| c.into_node())
+                .filter_map(Expression::cast)
+                .last();
+        }
         self.0
             .children_with_tokens()
             .take_while(|c| c.kind() != SyntaxKind::KW_AS)
@@ -258,13 +268,26 @@ impl UnwindClause {
             .last()
     }
 
-    /// The variable introduced after `AS`.
+    /// The variable introduced after `AS` (or before `IN` in `FOR`).
     pub fn as_name(&self) -> Option<super::expressions::Variable> {
+        if self.is_for() {
+            return self
+                .0
+                .children()
+                .find_map(super::expressions::Variable::cast);
+        }
         self.0
             .children_with_tokens()
             .skip_while(|c| c.kind() != SyntaxKind::KW_AS)
             .filter_map(|c| c.into_node())
             .find_map(super::expressions::Variable::cast)
+    }
+
+    /// Whether this is Cypher 25's `FOR name IN list` form.
+    fn is_for(&self) -> bool {
+        self.0
+            .first_token()
+            .is_some_and(|t| t.kind() == SyntaxKind::KW_FOR)
     }
 }
 

@@ -4,7 +4,7 @@
 //! `DROP CONSTRAINT`, `SHOW …`, and `USE` commands that manage the graph
 //! schema rather than querying data.
 
-use crate::ast::expr::Expression;
+use crate::ast::expr::{Expression, Parameter};
 use crate::ast::names::{SymbolicName, Variable};
 use crate::error::Span;
 
@@ -20,6 +20,34 @@ pub enum SchemaCommand {
     CreateConstraint(CreateConstraint),
     /// `DROP CONSTRAINT …`
     DropConstraint(DropConstraint),
+    /// An administration command decypher has no AST for (users, roles,
+    /// privileges, databases, aliases, servers, transactions, settings,
+    /// other `SHOW` kinds), kept as written.
+    Administration(Administration),
+}
+
+/// An administration command kept as its source text, from its first token
+/// up to the `;` or the end: `SHOW TRANSACTIONS`, `CREATE DATABASE db`,
+/// `GRANT …`. It prints back as written.
+#[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize))]
+pub struct Administration {
+    /// The command's text, trimmed.
+    pub text: String,
+    /// Byte-offset span of the command.
+    pub span: Span,
+}
+
+/// The name of an index, constraint or database in a command (Neo4j's
+/// `commandNameExpression`): a name as written, or a parameter that holds
+/// the name.
+#[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize))]
+pub enum CommandName {
+    /// A symbolic name (`idx`, `` `my index` ``, or a keyword such as `node`).
+    Name(SymbolicName),
+    /// A parameter that supplies the name (`$name`).
+    Parameter(Parameter),
 }
 
 /// `CREATE [kind] INDEX [name] [IF NOT EXISTS] FOR pattern ON properties
@@ -31,7 +59,7 @@ pub struct CreateIndex {
     /// `LOOKUP`, `FULLTEXT`, `BTREE`).
     pub kind: Option<IndexKind>,
     /// Optional index name.
-    pub name: Option<SymbolicName>,
+    pub name: Option<CommandName>,
     /// `true` when `IF NOT EXISTS` was specified.
     pub if_not_exists: bool,
     /// The node or relationship pattern after `FOR`.
@@ -97,7 +125,7 @@ pub struct DropIndex {
     /// `true` when `IF EXISTS` was specified (no error if the index is absent).
     pub if_exists: bool,
     /// The name of the index to drop.
-    pub name: SymbolicName,
+    pub name: CommandName,
     /// Byte-offset span of the command.
     pub span: Span,
 }
@@ -108,7 +136,7 @@ pub struct DropIndex {
 #[cfg_attr(feature = "serde", derive(serde::Serialize))]
 pub struct CreateConstraint {
     /// Optional constraint name.
-    pub name: Option<SymbolicName>,
+    pub name: Option<CommandName>,
     /// `true` when `IF NOT EXISTS` was specified.
     pub if_not_exists: bool,
     /// The node or relationship pattern after `FOR`.
@@ -154,7 +182,7 @@ pub struct DropConstraint {
     /// `true` when `IF EXISTS` was specified.
     pub if_exists: bool,
     /// The name of the constraint to drop.
-    pub name: SymbolicName,
+    pub name: CommandName,
     /// Byte-offset span of the command.
     pub span: Span,
 }
@@ -189,8 +217,8 @@ pub enum ShowKind {
     Procedures,
     /// `SHOW DATABASES`
     Databases,
-    /// `SHOW DATABASE name`
-    Database(SymbolicName),
+    /// `SHOW DATABASE [name]`
+    Database(Option<CommandName>),
 }
 
 /// An inline `RETURN` body inside a `SHOW` command.
@@ -199,7 +227,10 @@ pub enum ShowKind {
 pub struct ReturnBody {
     /// `true` when `RETURN DISTINCT`.
     pub distinct: bool,
-    /// The projection items.
+    /// `true` when the items start with `*` (`RETURN *`, `RETURN *, x AS y`):
+    /// every `YIELD` column is returned.
+    pub star: bool,
+    /// The projection items after the `*`, if any.
     pub items: Vec<crate::ast::clause::ProjectionItem>,
     /// Optional `ORDER BY`.
     pub order: Option<crate::ast::clause::Order>,

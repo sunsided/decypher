@@ -312,6 +312,8 @@ pub enum Atom {
     ListLiteral(ListLiteral),
     MapLiteral(MapLiteral),
     ListComprehension(ListComprehension),
+    /// Cypher 25's `{x IN list | key: value}` or `{k: v IN map | key: value}`.
+    MapComprehension(MapComprehension),
     PatternComprehension(PatternComprehension),
     /// A relationship pattern used as an expression, e.g. `(a)-->(b)` in a
     /// `WHERE` predicate or `size((a)-->())`.
@@ -347,6 +349,7 @@ impl AstNode for Atom {
                 | SyntaxKind::LIST_LITERAL
                 | SyntaxKind::MAP_LITERAL
                 | SyntaxKind::LIST_COMPREHENSION
+                | SyntaxKind::MAP_COMPREHENSION
                 | SyntaxKind::PATTERN_COMPREHENSION
                 | SyntaxKind::RELATIONSHIPS_PATTERN
                 | SyntaxKind::FILTER_EXPRESSION
@@ -381,6 +384,9 @@ impl AstNode for Atom {
             SyntaxKind::MAP_LITERAL => MapLiteral::cast(syntax).map(Atom::MapLiteral),
             SyntaxKind::LIST_COMPREHENSION => {
                 ListComprehension::cast(syntax).map(Atom::ListComprehension)
+            }
+            SyntaxKind::MAP_COMPREHENSION => {
+                MapComprehension::cast(syntax).map(Atom::MapComprehension)
             }
             SyntaxKind::PATTERN_COMPREHENSION => {
                 PatternComprehension::cast(syntax).map(Atom::PatternComprehension)
@@ -420,6 +426,7 @@ impl AstNode for Atom {
             Atom::ListLiteral(it) => it.syntax(),
             Atom::MapLiteral(it) => it.syntax(),
             Atom::ListComprehension(it) => it.syntax(),
+            Atom::MapComprehension(it) => it.syntax(),
             Atom::PatternComprehension(it) => it.syntax(),
             Atom::RelationshipsPattern(it) => it.syntax(),
             Atom::FilterExpression(it) => it.syntax(),
@@ -871,6 +878,19 @@ impl FunctionInvocation {
         self.0
             .children_with_tokens()
             .skip_while(|c| c.kind() != SyntaxKind::PIPE)
+            .take_while(|c| c.kind() != SyntaxKind::COMMA)
+            .filter_map(|c| c.into_node())
+            .filter_map(Expression::cast)
+            .last()
+    }
+
+    /// The predicate after the step expression of Cypher 25's
+    /// `allReduce(acc = init, x IN list | step, predicate)`.
+    pub fn all_reduce_predicate(&self) -> Option<Expression> {
+        self.0
+            .children_with_tokens()
+            .skip_while(|c| c.kind() != SyntaxKind::PIPE)
+            .skip_while(|c| c.kind() != SyntaxKind::COMMA)
             .filter_map(|c| c.into_node())
             .filter_map(Expression::cast)
             .last()
@@ -1334,6 +1354,66 @@ impl ListComprehension {
         self.0
             .children_with_tokens()
             .skip_while(|c| c.kind() != SyntaxKind::PIPE)
+            .filter_map(|c| c.into_node())
+            .filter_map(Expression::cast)
+            .last()
+    }
+}
+
+/// Cypher 25's map comprehension: `{x IN list [WHERE pred] | key: value}`
+/// or `{k: v IN map [WHERE pred] | key: value}`.
+#[derive(Clone, Debug)]
+pub struct MapComprehension(SyntaxNode);
+
+impl AstNode for MapComprehension {
+    fn can_cast(kind: SyntaxKind) -> bool {
+        kind == SyntaxKind::MAP_COMPREHENSION
+    }
+
+    fn cast(syntax: SyntaxNode) -> Option<Self> {
+        Self::can_cast(syntax.kind()).then_some(MapComprehension(syntax))
+    }
+
+    fn syntax(&self) -> &SyntaxNode {
+        &self.0
+    }
+}
+
+impl MapComprehension {
+    /// The key variable `k` of the map form `{k: v IN map | …}`, or `None`
+    /// for the list form.
+    pub fn key_variable(&self) -> Option<Variable> {
+        // A bare variable as the key expression after `|` is not this one.
+        self.0
+            .children()
+            .take_while(|n| n.kind() != SyntaxKind::FILTER_EXPRESSION)
+            .find_map(Variable::cast)
+    }
+
+    /// The `variable IN source [WHERE pred]` part.
+    pub fn filter(&self) -> Option<FilterExpression> {
+        child(&self.0)
+    }
+
+    /// The key expression between `|` and `:`.
+    pub fn key(&self) -> Option<Expression> {
+        // In a flat operator chain such as `x.a + x.b`, the last node is the
+        // composed expression.
+        self.0
+            .children_with_tokens()
+            .skip_while(|c| c.kind() != SyntaxKind::PIPE)
+            .take_while(|c| c.kind() != SyntaxKind::COLON)
+            .filter_map(|c| c.into_node())
+            .filter_map(Expression::cast)
+            .last()
+    }
+
+    /// The value expression after the key's `:`.
+    pub fn value(&self) -> Option<Expression> {
+        self.0
+            .children_with_tokens()
+            .skip_while(|c| c.kind() != SyntaxKind::PIPE)
+            .skip_while(|c| c.kind() != SyntaxKind::COLON)
             .filter_map(|c| c.into_node())
             .filter_map(Expression::cast)
             .last()

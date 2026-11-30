@@ -320,6 +320,13 @@ pub trait Visit<'ast> {
     {
         walk_list_comprehension(self, node)
     }
+    /// Visits a map comprehension; the default walks its children.
+    fn visit_map_comprehension(&mut self, node: &'ast MapComprehension)
+    where
+        Self: Sized,
+    {
+        walk_map_comprehension(self, node)
+    }
     fn visit_pattern_comprehension(&mut self, node: &'ast PatternComprehension)
     where
         Self: Sized,
@@ -462,7 +469,12 @@ pub trait Visit<'ast> {
     {
         walk_show(self, node)
     }
-    fn visit_show_kind(&mut self, _node: &'ast ShowKind) {}
+    fn visit_show_kind(&mut self, node: &'ast ShowKind)
+    where
+        Self: Sized,
+    {
+        walk_show_kind(self, node)
+    }
     fn visit_return_body(&mut self, node: &'ast ReturnBody)
     where
         Self: Sized,
@@ -791,6 +803,13 @@ pub trait VisitMut {
         Self: Sized,
     {
         walk_list_comprehension_mut(self, node)
+    }
+    /// Visits a map comprehension; the default walks its children.
+    fn visit_map_comprehension(&mut self, node: &mut MapComprehension)
+    where
+        Self: Sized,
+    {
+        walk_map_comprehension_mut(self, node)
     }
     fn visit_pattern_comprehension(&mut self, node: &mut PatternComprehension)
     where
@@ -1140,6 +1159,23 @@ pub fn walk_match<'ast, V: Visit<'ast>>(v: &mut V, node: &'ast Match) {
     }
     if let Some(expr) = &node.where_clause {
         v.visit_expression(expr);
+    }
+    if let Some(search) = &node.search {
+        v.visit_variable(&search.variable);
+        if let SearchIndex::Parameter(parameter) = &search.index {
+            v.visit_expression(parameter);
+        }
+        v.visit_expression(&search.query);
+        for expr in [&search.analyzer, &search.where_clause, &search.skip]
+            .into_iter()
+            .flatten()
+        {
+            v.visit_expression(expr);
+        }
+        v.visit_expression(&search.limit);
+        if let Some(score) = &search.score {
+            v.visit_variable(score);
+        }
     }
 }
 
@@ -1543,6 +1579,7 @@ pub fn walk_expression<'ast, V: Visit<'ast>>(v: &mut V, node: &'ast Expression) 
         Expression::CountStar { .. } | Expression::CaseOperand { .. } => {}
         Expression::Case(case) => v.visit_case_expression(case),
         Expression::ListComprehension(lc) => v.visit_list_comprehension(lc),
+        Expression::MapComprehension(mc) => v.visit_map_comprehension(mc),
         Expression::PatternComprehension(pc) => v.visit_pattern_comprehension(pc),
         Expression::All(fe)
         | Expression::Any(fe)
@@ -1641,6 +1678,20 @@ pub fn walk_list_comprehension<'ast, V: Visit<'ast>>(v: &mut V, node: &'ast List
     }
 }
 
+/// Walks the children of a map comprehension in source order.
+pub fn walk_map_comprehension<'ast, V: Visit<'ast>>(v: &mut V, node: &'ast MapComprehension) {
+    if let Some(k) = &node.key_variable {
+        v.visit_variable(k);
+    }
+    v.visit_variable(&node.variable);
+    v.visit_expression(&node.source);
+    if let Some(f) = &node.filter {
+        v.visit_expression(f);
+    }
+    v.visit_expression(&node.key);
+    v.visit_expression(&node.value);
+}
+
 pub fn walk_pattern_comprehension<'ast, V: Visit<'ast>>(
     v: &mut V,
     node: &'ast PatternComprehension,
@@ -1669,6 +1720,9 @@ pub fn walk_reduce_expression<'ast, V: Visit<'ast>>(v: &mut V, node: &'ast Reduc
     v.visit_variable(&node.variable);
     v.visit_expression(&node.list);
     v.visit_expression(&node.expression);
+    if let Some(predicate) = &node.predicate {
+        v.visit_expression(predicate);
+    }
 }
 
 pub fn walk_exists_expression<'ast, V: Visit<'ast>>(v: &mut V, node: &'ast ExistsExpression) {
@@ -1843,6 +1897,27 @@ pub fn walk_match_mut<V: VisitMut>(v: &mut V, node: &mut Match) {
     }
     if let Some(expr) = &mut node.where_clause {
         v.visit_expression(expr);
+    }
+    if let Some(search) = &mut node.search {
+        v.visit_variable(&mut search.variable);
+        if let SearchIndex::Parameter(parameter) = &mut search.index {
+            v.visit_expression(parameter);
+        }
+        v.visit_expression(&mut search.query);
+        for expr in [
+            &mut search.analyzer,
+            &mut search.where_clause,
+            &mut search.skip,
+        ]
+        .into_iter()
+        .flatten()
+        {
+            v.visit_expression(expr);
+        }
+        v.visit_expression(&mut search.limit);
+        if let Some(score) = &mut search.score {
+            v.visit_variable(score);
+        }
     }
 }
 
@@ -2210,6 +2285,7 @@ pub fn walk_expression_mut<V: VisitMut>(v: &mut V, node: &mut Expression) {
         Expression::CountStar { .. } | Expression::CaseOperand { .. } => {}
         Expression::Case(case) => v.visit_case_expression(case),
         Expression::ListComprehension(lc) => v.visit_list_comprehension(lc),
+        Expression::MapComprehension(mc) => v.visit_map_comprehension(mc),
         Expression::PatternComprehension(pc) => v.visit_pattern_comprehension(pc),
         Expression::All(fe)
         | Expression::Any(fe)
@@ -2303,6 +2379,20 @@ pub fn walk_list_comprehension_mut<V: VisitMut>(v: &mut V, node: &mut ListCompre
     }
 }
 
+/// Walks the children of a map comprehension in source order.
+pub fn walk_map_comprehension_mut<V: VisitMut>(v: &mut V, node: &mut MapComprehension) {
+    if let Some(k) = &mut node.key_variable {
+        v.visit_variable(k);
+    }
+    v.visit_variable(&mut node.variable);
+    v.visit_expression(&mut node.source);
+    if let Some(f) = &mut node.filter {
+        v.visit_expression(f);
+    }
+    v.visit_expression(&mut node.key);
+    v.visit_expression(&mut node.value);
+}
+
 pub fn walk_pattern_comprehension_mut<V: VisitMut>(v: &mut V, node: &mut PatternComprehension) {
     if let Some(var) = &mut node.variable {
         v.visit_variable(var);
@@ -2328,6 +2418,9 @@ pub fn walk_reduce_expression_mut<V: VisitMut>(v: &mut V, node: &mut ReduceExpre
     v.visit_variable(&mut node.variable);
     v.visit_expression(&mut node.list);
     v.visit_expression(&mut node.expression);
+    if let Some(predicate) = &mut node.predicate {
+        v.visit_expression(predicate);
+    }
 }
 
 pub fn walk_exists_expression_mut<V: VisitMut>(v: &mut V, node: &mut ExistsExpression) {
@@ -2443,6 +2536,8 @@ pub fn walk_schema_command<'ast, V: Visit<'ast>>(v: &mut V, node: &'ast SchemaCo
         SchemaCommand::DropIndex(di) => v.visit_drop_index(di),
         SchemaCommand::CreateConstraint(cc) => v.visit_create_constraint(cc),
         SchemaCommand::DropConstraint(dc) => v.visit_drop_constraint(dc),
+        // Kept as text: nothing inside to visit.
+        SchemaCommand::Administration(_) => {}
     }
 }
 
@@ -2451,7 +2546,7 @@ pub fn walk_create_index<'ast, V: Visit<'ast>>(v: &mut V, node: &'ast CreateInde
         v.visit_index_kind(kind);
     }
     if let Some(name) = &node.name {
-        v.visit_symbolic_name(name);
+        walk_command_name(v, name);
     }
     walk_schema_pattern(v, &node.pattern);
     for property in &node.properties {
@@ -2459,6 +2554,15 @@ pub fn walk_create_index<'ast, V: Visit<'ast>>(v: &mut V, node: &'ast CreateInde
     }
     if let Some(opts) = &node.options {
         v.visit_expression(opts);
+    }
+}
+
+/// Visits the name of an index or constraint: the symbolic name, or the
+/// parameter that holds it.
+fn walk_command_name<'ast, V: Visit<'ast>>(v: &mut V, name: &'ast CommandName) {
+    match name {
+        CommandName::Name(name) => v.visit_symbolic_name(name),
+        CommandName::Parameter(param) => v.visit_parameter(param),
     }
 }
 
@@ -2472,12 +2576,12 @@ fn walk_schema_pattern<'ast, V: Visit<'ast>>(v: &mut V, pattern: &'ast SchemaPat
 }
 
 pub fn walk_drop_index<'ast, V: Visit<'ast>>(v: &mut V, node: &'ast DropIndex) {
-    v.visit_symbolic_name(&node.name);
+    walk_command_name(v, &node.name);
 }
 
 pub fn walk_create_constraint<'ast, V: Visit<'ast>>(v: &mut V, node: &'ast CreateConstraint) {
     if let Some(name) = &node.name {
-        v.visit_symbolic_name(name);
+        walk_command_name(v, name);
     }
     walk_schema_pattern(v, &node.pattern);
     for property in &node.properties {
@@ -2490,7 +2594,14 @@ pub fn walk_create_constraint<'ast, V: Visit<'ast>>(v: &mut V, node: &'ast Creat
 }
 
 pub fn walk_drop_constraint<'ast, V: Visit<'ast>>(v: &mut V, node: &'ast DropConstraint) {
-    v.visit_symbolic_name(&node.name);
+    walk_command_name(v, &node.name);
+}
+
+/// Visits the database name of `SHOW DATABASE name`, if one is written.
+pub fn walk_show_kind<'ast, V: Visit<'ast>>(v: &mut V, node: &'ast ShowKind) {
+    if let ShowKind::Database(Some(name)) = node {
+        walk_command_name(v, name);
+    }
 }
 
 pub fn walk_show<'ast, V: Visit<'ast>>(v: &mut V, node: &'ast Show) {
@@ -2640,12 +2751,13 @@ pub fn walk_schema_command_mut<V: VisitMut>(v: &mut V, node: &mut SchemaCommand)
         SchemaCommand::DropIndex(di) => v.visit_drop_index_mut(di),
         SchemaCommand::CreateConstraint(cc) => v.visit_create_constraint_mut(cc),
         SchemaCommand::DropConstraint(dc) => v.visit_drop_constraint_mut(dc),
+        SchemaCommand::Administration(_) => {}
     }
 }
 
 pub fn walk_create_index_mut<V: VisitMut>(v: &mut V, node: &mut CreateIndex) {
     if let Some(name) = &mut node.name {
-        v.visit_symbolic_name(name);
+        walk_command_name_mut(v, name);
     }
     walk_schema_pattern_mut(v, &mut node.pattern);
     for property in &mut node.properties {
@@ -2653,6 +2765,15 @@ pub fn walk_create_index_mut<V: VisitMut>(v: &mut V, node: &mut CreateIndex) {
     }
     if let Some(opts) = &mut node.options {
         v.visit_expression(opts);
+    }
+}
+
+/// Visits the name of an index or constraint: the symbolic name, or the
+/// parameter that holds it (mutable).
+fn walk_command_name_mut<V: VisitMut>(v: &mut V, name: &mut CommandName) {
+    match name {
+        CommandName::Name(name) => v.visit_symbolic_name(name),
+        CommandName::Parameter(param) => v.visit_parameter(param),
     }
 }
 
@@ -2666,12 +2787,12 @@ fn walk_schema_pattern_mut<V: VisitMut>(v: &mut V, pattern: &mut SchemaPattern) 
 }
 
 pub fn walk_drop_index_mut<V: VisitMut>(v: &mut V, node: &mut DropIndex) {
-    v.visit_symbolic_name(&mut node.name);
+    walk_command_name_mut(v, &mut node.name);
 }
 
 pub fn walk_create_constraint_mut<V: VisitMut>(v: &mut V, node: &mut CreateConstraint) {
     if let Some(name) = &mut node.name {
-        v.visit_symbolic_name(name);
+        walk_command_name_mut(v, name);
     }
     walk_schema_pattern_mut(v, &mut node.pattern);
     for property in &mut node.properties {
@@ -2683,10 +2804,13 @@ pub fn walk_create_constraint_mut<V: VisitMut>(v: &mut V, node: &mut CreateConst
 }
 
 pub fn walk_drop_constraint_mut<V: VisitMut>(v: &mut V, node: &mut DropConstraint) {
-    v.visit_symbolic_name(&mut node.name);
+    walk_command_name_mut(v, &mut node.name);
 }
 
 pub fn walk_show_mut<V: VisitMut>(v: &mut V, node: &mut Show) {
+    if let ShowKind::Database(Some(name)) = &mut node.kind {
+        walk_command_name_mut(v, name);
+    }
     if let Some(ys) = &mut node.yield_items {
         v.visit_show_yield_spec_mut(ys);
     }
