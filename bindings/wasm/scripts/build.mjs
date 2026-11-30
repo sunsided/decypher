@@ -21,7 +21,7 @@ rmSync(pkgDir, { recursive: true, force: true });
 // is, and `node.js` instantiates the same .wasm from disk.
 execFileSync(
   "wasm-pack",
-  ["build", profile, "--target", "web", "--out-dir", webDir, "--out-name", "decypher", "--no-pack"],
+  ["build", profile, "--target", "web", "--out-dir", webDir, "--out-name", "decypher", "--no-pack", "--", "--locked"],
   { cwd: crateDir, stdio: "inherit" },
 );
 
