@@ -20,6 +20,11 @@ are marked **Breaking** below.
   `orderBySkipLimitClause`): `MATCH (n) ORDER BY n.x LIMIT 5 RETURN n`. Such
   a clause is a `With` with `star` set, printed as `WITH * ORDER BY …`
   (#173).
+- Cypher 25's types in type predicates and constraints:
+  `TIMESTAMP WITH[OUT] TIMEZONE`, `TIME WITH TIMEZONE` (also
+  `… TIME ZONE`), `UUID`, and `VECTOR`, `VECTOR(n)`, `VECTOR<T>(n)` and
+  `VECTOR(n, T)`. `IS :: TIMESTAMP WITH TIMEZONE` used to fail with
+  "expected RETURN after `WITH`" (#174; the bare `x :: T` came with #166).
 - **Breaking:** extended `WHEN` in a simple `CASE` (Neo4j's
   `extendedCaseAlternative`): `CASE x WHEN > 0 THEN …`, `WHEN 1, 2`,
   `WHEN IS [NOT] NULL`, `WHEN STARTS WITH 'a'`, `WHEN :: INTEGER`,

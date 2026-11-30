@@ -385,6 +385,10 @@ const TYPE_WORDS: &[&str] = &[
     "PATH",
     "PROPERTY",
     "VALUE",
+    // Cypher 25
+    "UUID",
+    "VECTOR",
+    "BFLOAT16",
     // GQL exact numeric types
     "UNSIGNED",
     "INTEGER8",
@@ -522,9 +526,33 @@ fn parse_type_expr(p: &mut Parser) {
     p.start_node(SyntaxKind::TYPE_EXPR);
     let mut depth = 0usize;
     let mut previous_was_time = false;
+    let mut in_vector = false;
     loop {
         let text = current_text(p).to_ascii_uppercase();
         let is_time = matches!(text.as_str(), "TIME" | "DATETIME" | "TIMESTAMP");
+        in_vector |= text == "VECTOR";
+        // `VECTOR(3)`, `VECTOR<INT8>(3)` and `VECTOR(3, INT8)`: the dimension
+        // (and coordinate type) in parentheses ends the vector type.
+        if in_vector && depth == 0 && p.at(SyntaxKind::L_PAREN) {
+            p.bump();
+            p.skip_trivia();
+            while !p.at(SyntaxKind::R_PAREN) && p.current_len() > 0 {
+                let word = current_text(p).to_ascii_uppercase();
+                let ok = matches!(
+                    p.current_kind(),
+                    SyntaxKind::INTEGER | SyntaxKind::MINUS | SyntaxKind::COMMA
+                ) || TYPE_WORDS.contains(&word.as_str());
+                if !ok {
+                    break;
+                }
+                p.bump();
+                p.skip_trivia();
+            }
+            p.expect(SyntaxKind::R_PAREN);
+            p.skip_trivia();
+            in_vector = false;
+            continue;
+        }
         let take = match p.current_kind() {
             SyntaxKind::LT => {
                 depth += 1;
@@ -538,14 +566,16 @@ fn parse_type_expr(p: &mut Parser) {
             SyntaxKind::KW_NOT => peek_texts(p, 1)
                 .first()
                 .is_some_and(|t| t.eq_ignore_ascii_case("NULL")),
-            // `TIME WITH TIME ZONE`, `DATETIME WITHOUT TIME ZONE`
+            // `TIME WITH TIME ZONE`, `TIMESTAMP WITHOUT TIMEZONE`
             _ if previous_was_time && matches!(text.as_str(), "WITH" | "WITHOUT") => {
                 let next = peek_texts(p, 2);
-                next.len() == 2
-                    && next[0].eq_ignore_ascii_case("TIME")
-                    && next[1].eq_ignore_ascii_case("ZONE")
+                next.first()
+                    .is_some_and(|t| t.eq_ignore_ascii_case("TIMEZONE"))
+                    || (next.len() == 2
+                        && next[0].eq_ignore_ascii_case("TIME")
+                        && next[1].eq_ignore_ascii_case("ZONE"))
             }
-            _ if text == "ZONE" => true,
+            _ if text == "ZONE" || text == "TIMEZONE" => true,
             _ => TYPE_WORDS.contains(&text.as_str()),
         };
         if !take || p.current_len() == 0 {

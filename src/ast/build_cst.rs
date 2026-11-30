@@ -1713,8 +1713,13 @@ fn normalize_type_text(node: &rowan::SyntaxNode<crate::syntax::CypherLang>) -> S
         .filter(|t| !matches!(t.kind(), SyntaxKind::WHITESPACE | SyntaxKind::COMMENT))
     {
         match token.kind() {
-            SyntaxKind::LT | SyntaxKind::GT | SyntaxKind::BANG => out.push_str(token.text()),
+            SyntaxKind::LT
+            | SyntaxKind::GT
+            | SyntaxKind::BANG
+            | SyntaxKind::L_PAREN
+            | SyntaxKind::R_PAREN => out.push_str(token.text()),
             SyntaxKind::PIPE => out.push_str(" | "),
+            SyntaxKind::COMMA => out.push_str(", "),
             _ => {
                 if out.ends_with(|c: char| c.is_ascii_alphanumeric() || c == '>') {
                     out.push(' ');

@@ -1885,3 +1885,32 @@ fn rt_offset_and_order_by_clause() {
     check!(with.star && with.items.is_empty());
     check!(with.skip.is_some() && with.limit.is_some());
 }
+
+/// Round-trip `rt type syntax`: Cypher 25's `TIMESTAMP` types, `TIMEZONE`,
+/// `UUID` and `VECTOR` (#174).
+///
+/// Unit: `ToCypher::to_cypher` / `parse`
+/// Precondition: Each form of Neo4j's `typeName` that was rejected.
+/// Expectation: Each prints as written, round-trips and analyzes.
+#[test]
+fn rt_type_syntax() {
+    for ty in [
+        "TIMESTAMP WITH TIMEZONE",
+        "TIMESTAMP WITHOUT TIMEZONE",
+        "TIMESTAMP WITH TIME ZONE",
+        "TIME WITH TIMEZONE",
+        "UUID",
+        "VECTOR",
+        "VECTOR(3)",
+        "VECTOR<INT8>(3)",
+        "VECTOR(3, INT8)",
+        "VECTOR<FLOAT32 NOT NULL>(1024)",
+    ] {
+        let query = format!("RETURN 1 IS :: {ty} AS x;");
+        let emitted = decypher::parse(query.as_str()).unwrap().to_cypher();
+        check!(emitted == query, "type: {ty}");
+        roundtrip(&query);
+        #[cfg(feature = "hir")]
+        check!(decypher::analyze(query.as_str()).is_ok(), "type: {ty}");
+    }
+}
