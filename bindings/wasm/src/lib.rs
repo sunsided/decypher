@@ -242,8 +242,25 @@ impl<T> Outcome<T> {
     }
 }
 
-fn to_js<T: Serialize>(value: &T) -> Result<JsValue, JsError> {
-    Ok(value.serialize(&serde_wasm_bindgen::Serializer::json_compatible())?)
+/// Serialise an [`Outcome`] for JavaScript. Should serialisation fail, the
+/// caller still gets the documented `{ ok: false, errors }` shape, not an
+/// exception.
+fn to_js<T: Serialize>(outcome: &Outcome<T>) -> Result<JsValue, JsError> {
+    let serializer = serde_wasm_bindgen::Serializer::json_compatible();
+    outcome.serialize(&serializer).or_else(|error| {
+        let message = format!("cannot convert the result to JavaScript: {error}");
+        let empty = || Span { start: 0, end: 0 };
+        let diagnostic = Diagnostic {
+            rendered: message.clone(),
+            message,
+            span: empty(),
+            range: empty(),
+            line: 1,
+            column: 1,
+            notes: Vec::new(),
+        };
+        Ok(Outcome::<T>::err(vec![diagnostic]).serialize(&serializer)?)
+    })
 }
 
 fn parse_recovering(source: &str) -> Result<decypher::Query, Vec<Diagnostic>> {
@@ -364,10 +381,12 @@ pub fn cst(source: &str) -> Result<JsValue, JsError> {
     }
 
     let parse = decypher::parse_cst(source);
-    to_js(&CstOutput {
+    // `cst` always returns a tree, so it has no `{ ok: false }` shape to fall back to.
+    let output = CstOutput {
         tree: cst_node(&parse.tree),
         errors: diagnostics(parse.errors.iter(), source),
-    })
+    };
+    Ok(output.serialize(&serde_wasm_bindgen::Serializer::json_compatible())?)
 }
 
 #[derive(Serialize)]

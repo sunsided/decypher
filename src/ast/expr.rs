@@ -45,7 +45,13 @@ pub enum Literal {
 #[cfg_attr(feature = "serde", derive(serde::Serialize))]
 pub enum NumberLiteral {
     /// A 64-bit signed integer.
-    Integer(i64),
+    Integer(
+        #[cfg_attr(
+            feature = "js-safe-integers",
+            serde(serialize_with = "crate::ast::js_int::serialize")
+        )]
+        i64,
+    ),
     /// A 64-bit IEEE 754 float.
     Float(f64),
 }

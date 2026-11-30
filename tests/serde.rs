@@ -25,3 +25,30 @@ fn every_suite_query_serialises() {
         serde_json::to_string(&query).unwrap_or_else(|e| panic!("{path}: {e}"));
     }
 }
+
+/// Unit: `js-safe-integers` serialisation of AST integers.
+/// Precondition: integer literals, a selector count, a range and a quantifier
+/// bound beyond ±(2^53 − 1), next to small ones.
+/// Expectation: the large values serialise as decimal strings, the rest as numbers.
+#[cfg(feature = "js-safe-integers")]
+#[test]
+fn integers_outside_the_javascript_safe_range_serialise_as_strings() {
+    use assert2::check;
+
+    let json = |source: &str| serde_json::to_string(&decypher::parse(source).unwrap()).unwrap();
+
+    let literals =
+        json("RETURN 9223372036854775807 AS a, -9223372036854775808 AS b, 9007199254740991 AS c");
+    check!(literals.contains(r#"{"Integer":"9223372036854775807"}"#));
+    check!(literals.contains(r#"{"Integer":"-9223372036854775808"}"#));
+    check!(literals.contains(r#"{"Integer":9007199254740991}"#));
+
+    let shortest = json("MATCH p = SHORTEST 9007199254740992 (a)-->(b) RETURN p");
+    check!(shortest.contains(r#"{"Literal":"9007199254740992"}"#));
+
+    let range = json("MATCH (a)-[*2..9007199254740992]->(b) RETURN a");
+    check!(range.contains(r#""start":2,"end":"9007199254740992""#));
+
+    let quantifier = json("MATCH (a) ((x)-->(y)){9007199254740992,} (b) RETURN a");
+    check!(quantifier.contains(r#""start":"9007199254740992","end":null"#));
+}
