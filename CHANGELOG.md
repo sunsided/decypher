@@ -10,6 +10,8 @@ are marked **Breaking** below.
 
 ### Added
 
+- `USE GRAPH name` (Neo4j's `useClause`), the same as `USE name` and
+  printed that way (#178).
 - **Breaking:** extended `WHEN` in a simple `CASE` (Neo4j's
   `extendedCaseAlternative`): `CASE x WHEN > 0 THEN …`, `WHEN 1, 2`,
   `WHEN IS [NOT] NULL`, `WHEN STARTS WITH 'a'`, `WHEN :: INTEGER`,

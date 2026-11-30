@@ -3970,6 +3970,17 @@ fn parse_use_clause(p: &mut Parser) {
     p.start_node(SyntaxKind::USE_CLAUSE);
     p.bump(); // USE
     p.skip_trivia();
+    // `USE GRAPH name` (Neo4j's `useClause`). `GRAPH` before `.` is the
+    // namespace of `graph.byName(…)`, and alone it names a graph.
+    if p.at(SyntaxKind::KW_GRAPH)
+        && matches!(
+            p.peek_next_non_trivia(),
+            Some(SyntaxKind::IDENT | SyntaxKind::ESCAPED_IDENT)
+        )
+    {
+        p.bump();
+        p.skip_trivia();
+    }
     // A graph name (`db`, `composite.part`) or a graph function call
     // (`graph.byName('g')`), parsed as an expression and checked by the AST
     // builder.

@@ -1735,3 +1735,44 @@ fn rt_in_transactions_options() {
         decypher::parse(format!("{call} IN CONCURRENTLY TRANSACTIONS RETURN x").as_str()).is_err()
     );
 }
+
+/// Round-trip `rt use graph`: `USE GRAPH name` is `USE name` (#178).
+///
+/// Unit: `ToCypher::to_cypher` / `parse`
+/// Precondition: `USE GRAPH` with a plain, qualified and escaped name, in a
+///               query and a subquery, next to `graph.byName(…)` and a graph
+///               named `graph`.
+/// Expectation: `GRAPH` is dropped; the other forms print as written.
+#[test]
+fn rt_use_graph() {
+    for (query, printed) in [
+        (
+            "USE GRAPH neo4j MATCH (n) RETURN n;",
+            "USE neo4j MATCH (n) RETURN n;",
+        ),
+        (
+            "USE GRAPH composite.part MATCH (n) RETURN n;",
+            "USE composite.part MATCH (n) RETURN n;",
+        ),
+        (
+            "USE GRAPH `my db` MATCH (n) RETURN n;",
+            "USE `my db` MATCH (n) RETURN n;",
+        ),
+        (
+            "MATCH (n) CALL { USE GRAPH other MATCH (m) RETURN m } RETURN n, m;",
+            "MATCH (n) CALL { USE other MATCH (m) RETURN m } RETURN n, m;",
+        ),
+        (
+            "USE graph.byName('x') MATCH (n) RETURN n;",
+            "USE graph.byName('x') MATCH (n) RETURN n;",
+        ),
+        (
+            "USE graph MATCH (n) RETURN n;",
+            "USE graph MATCH (n) RETURN n;",
+        ),
+    ] {
+        let emitted = decypher::parse(query).unwrap().to_cypher();
+        check!(emitted == printed, "query: {query}");
+        roundtrip(printed);
+    }
+}
