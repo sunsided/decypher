@@ -40,12 +40,25 @@ pub struct PatternPart {
     pub span: Span,
 }
 
+/// Whether a dynamic label expression needs all of its labels or any.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize))]
+pub enum DynamicQuantifier {
+    /// `$all(…)`: every label of the list.
+    All,
+    /// `$any(…)`: at least one label of the list.
+    Any,
+}
+
 /// A path selector: which of the matching paths of a pattern part to keep.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize))]
 pub struct PathSelector {
     /// The selector as written.
     pub kind: PathSelectorKind,
+    /// The path mode after the selector (`WALK`, `TRAIL`, `ACYCLIC`;
+    /// Cypher 25), if written.
+    pub mode: Option<PathMode>,
     /// Byte-offset span of the selector: the keywords, or the function name
     /// for `shortestPath(…)` and `allShortestPaths(…)`.
     pub span: Span,
@@ -57,9 +70,11 @@ pub struct PathSelector {
 /// `ANY SHORTEST` are `SHORTEST 1`, and `allShortestPaths(…)` and
 /// `ALL SHORTEST` are `SHORTEST 1 GROUPS`. The AST keeps the spelling, so the
 /// query prints back as written. The HIR keeps only the meaning.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize))]
 pub enum PathSelectorKind {
+    /// No selector keyword, only a path mode (`TRAIL (a)-->(b)`): all paths.
+    Unspecified,
     /// `shortestPath(…)`: one shortest path.
     ShortestPathFunction,
     /// `allShortestPaths(…)`: all paths of the shortest length.
@@ -69,7 +84,7 @@ pub enum PathSelectorKind {
     /// `ANY [k]`: any `k` paths; `count` is `None` for one path.
     Any {
         /// The number of paths, as written, or `None` when omitted.
-        count: Option<i64>,
+        count: Option<SelectorCount>,
     },
     /// `ANY SHORTEST`: one shortest path.
     AnyShortest,
@@ -78,13 +93,46 @@ pub enum PathSelectorKind {
     /// `SHORTEST k`: the `k` shortest paths.
     Shortest {
         /// The number of paths, as written.
-        count: i64,
+        count: SelectorCount,
     },
     /// `SHORTEST [k] GROUPS`: all paths of the `k` shortest lengths.
     ShortestGroups {
         /// The number of length groups, as written, or `None` for one group.
-        count: Option<i64>,
+        count: Option<SelectorCount>,
     },
+}
+
+/// The `k` of a path selector: an integer, or (Cypher 25) a parameter.
+#[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize))]
+pub enum SelectorCount {
+    /// `SHORTEST 2`
+    Literal(i64),
+    /// `SHORTEST $k`
+    Parameter(crate::ast::expr::Parameter),
+}
+
+/// A path mode (Cypher 25): which paths a pattern may match.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize))]
+pub enum PathMode {
+    /// `WALK`: nodes and relationships may repeat.
+    Walk,
+    /// `TRAIL`: no relationship repeats.
+    Trail,
+    /// `ACYCLIC`: no node repeats.
+    Acyclic,
+}
+
+/// A match mode: whether one `MATCH` may bind a relationship more than once.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize))]
+pub enum MatchMode {
+    /// `REPEATABLE ELEMENTS` (also `REPEATABLE ELEMENT [BINDINGS]`).
+    RepeatableElements,
+    /// `DIFFERENT RELATIONSHIPS` (also `DIFFERENT RELATIONSHIP [BINDINGS]`),
+    /// the default.
+    DifferentRelationships,
 }
 
 /// An anonymous pattern part (the path without an optional path variable).
@@ -107,8 +155,17 @@ pub enum PatternElement {
         /// Zero or more relationship/node extensions.
         chains: Vec<PatternElementChain>,
     },
-    /// A parenthesized subpattern `(element)`.
-    Parenthesized(Box<PatternElement>),
+    /// A parenthesized subpattern `(element WHERE predicate)`, kept in the
+    /// AST only when it has a `WHERE`; plain parentheses are dropped.
+    Parenthesized {
+        /// The subpattern.
+        element: Box<PatternElement>,
+        /// The `WHERE` predicate. When a quantifier follows the parentheses
+        /// (`((a)-->(b) WHERE …)+`), it holds on each repetition; otherwise
+        /// it holds once, for the match (`(((a)-->(b))+ WHERE …)` tests the
+        /// group's lists).
+        where_clause: Option<Box<Expression>>,
+    },
     /// A quantified pattern `element{n,m}`.
     Quantified {
         /// The repeated sub-element.
@@ -277,9 +334,12 @@ pub enum LabelExpression {
         /// Byte-offset span of the `%`.
         span: Span,
     },
-    /// A dynamic label expression `$(expr)`.
+    /// A dynamic label expression `$(expr)`, `$all(expr)` or `$any(expr)`.
     Dynamic {
-        /// The expression that evaluates to a label string at runtime.
+        /// `ANY` or `ALL` after the `$`, if written; `$(…)` means `$all(…)`.
+        quantifier: Option<DynamicQuantifier>,
+        /// The expression that evaluates to a label string, or a list of
+        /// them, at runtime.
         expression: Box<Expression>,
         /// Byte-offset span of the `$(…)` construct.
         span: Span,
