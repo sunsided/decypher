@@ -658,3 +658,21 @@ fn test_clause_after_finish() {
         check!(&query[err.span.start..err.span.end] == clause);
     }
 }
+
+/// `CREATE` and `MERGE` reject the `WHERE` of a parenthesized path, as they
+/// reject inline `WHERE` on nodes and relationships (#171).
+///
+/// Unit: `analyze()`
+/// Precondition: `CREATE ((a)-[:R]->(b) WHERE …)` and the same with `MERGE`.
+/// Expectation: An error; the same pattern in `MATCH` analyzes.
+#[cfg(feature = "hir")]
+#[test]
+fn test_parenthesized_where_in_create() {
+    for query in [
+        "CREATE ((a)-[:R]->(b) WHERE a.x > 1)",
+        "MERGE ((a)-[:R]->(b) WHERE a.x > 1)",
+    ] {
+        check!(decypher::analyze(query).is_err(), "query: {query}");
+    }
+    check!(decypher::analyze("MATCH ((a)-->(b) WHERE a.x > 1) RETURN a").is_ok());
+}

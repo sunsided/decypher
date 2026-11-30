@@ -73,10 +73,25 @@ pub enum Operation {
 /// `MATCH` / `OPTIONAL MATCH` operation.
 #[derive(Debug, Clone)]
 pub struct MatchOp {
+    /// The match mode: whether the pattern may bind one relationship more
+    /// than once.
+    pub mode: MatchMode,
     /// The graph pattern to match.
     pub pattern: GraphPattern,
     /// Additional predicate expressions (from `WHERE`).
     pub predicates: Vec<ExprId>,
+}
+
+/// A match mode (`MATCH REPEATABLE ELEMENTS …`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum MatchMode {
+    /// Relationship isomorphism: each relationship is bound at most once in
+    /// one `MATCH` (`DIFFERENT RELATIONSHIPS`, the default).
+    #[default]
+    DifferentRelationships,
+    /// Homomorphism: nodes and relationships may repeat
+    /// (`REPEATABLE ELEMENTS`).
+    RepeatableElements,
 }
 
 /// `UNWIND list AS variable` operation.
@@ -297,6 +312,9 @@ pub struct DeleteOp {
 /// `CALL { subquery } [IN TRANSACTIONS …]` operation.
 #[derive(Debug, Clone)]
 pub struct CallSubqueryOp {
+    /// `true` for `OPTIONAL CALL { … }`: a row whose subquery returns nothing
+    /// is kept, with the exported bindings `null`.
+    pub optional: bool,
     /// Bindings from the outer scope imported into the subquery.
     pub imported_bindings: Vec<BindingId>,
     /// Outer-query bindings for the columns the subquery returns.
@@ -349,6 +367,9 @@ pub enum OnErrorBehavior {
 /// `CALL procedure() YIELD …` operation.
 #[derive(Debug, Clone)]
 pub struct CallProcedureOp {
+    /// `true` for `OPTIONAL CALL`: a row whose call yields nothing is kept,
+    /// with the yielded bindings `null`.
+    pub optional: bool,
     /// The interned procedure name.
     pub procedure: FunctionId,
     /// The positional argument expressions.

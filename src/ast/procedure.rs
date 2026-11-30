@@ -15,6 +15,8 @@ use crate::error::Span;
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize))]
 pub struct StandaloneCall {
+    /// `true` for `OPTIONAL CALL`.
+    pub optional: bool,
     /// The procedure being called.
     pub call: ProcedureInvocation,
     /// Optional `YIELD` specification (or `YIELD *`).
@@ -30,6 +32,9 @@ pub struct StandaloneCall {
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize))]
 pub struct InQueryCall {
+    /// `true` for `OPTIONAL CALL`, which keeps a row with `null`s when the
+    /// procedure yields nothing.
+    pub optional: bool,
     /// The procedure being called.
     pub call: ProcedureInvocation,
     /// Optional `YIELD` items (columns to project into scope).

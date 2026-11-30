@@ -419,7 +419,7 @@ impl<'ast> Visit<'ast> for StructureChecker<'_> {
 
     fn visit_pattern_part(&mut self, node: &'ast PatternPart) {
         if let Some(selector) = &node.selector
-            && !has_valid_path_count(selector.kind)
+            && !has_valid_path_count(&selector.kind)
         {
             self.errors.push(StructuralError::InvalidPattern {
                 reason: "a path count must be a positive integer of at most 4294967295",
@@ -708,20 +708,26 @@ fn is_single_type(types: &LabelExpression) -> bool {
 /// The relationship patterns of a pattern element, in order.
 /// Whether the path count of a selector, if it has one, is in
 /// `1..=u32::MAX`, the range the HIR keeps.
-fn has_valid_path_count(kind: PathSelectorKind) -> bool {
+fn has_valid_path_count(kind: &PathSelectorKind) -> bool {
     let count = match kind {
-        PathSelectorKind::Any { count } | PathSelectorKind::ShortestGroups { count } => count,
+        PathSelectorKind::Any { count } | PathSelectorKind::ShortestGroups { count } => {
+            count.as_ref()
+        }
         PathSelectorKind::Shortest { count } => Some(count),
         _ => None,
     };
-    count.is_none_or(|k| (1..=i64::from(u32::MAX)).contains(&k))
+    // A parameter is checked when the query runs.
+    match count {
+        Some(SelectorCount::Literal(k)) => (1..=i64::from(u32::MAX)).contains(k),
+        Some(SelectorCount::Parameter(_)) | None => true,
+    }
 }
 
 /// Whether `element` is a quantified path pattern.
 fn is_quantified(element: &PatternElement) -> bool {
     match element {
         PatternElement::Quantified { .. } => true,
-        PatternElement::Parenthesized(inner) => is_quantified(inner),
+        PatternElement::Parenthesized { element: inner, .. } => is_quantified(inner),
         PatternElement::Path { .. } | PatternElement::Sequence(_) => false,
     }
 }
@@ -732,7 +738,7 @@ fn element_start(element: &PatternElement) -> Span {
     match element {
         PatternElement::Path { start, .. } => start.span,
         PatternElement::Quantified { span, .. } => *span,
-        PatternElement::Parenthesized(inner) => element_start(inner),
+        PatternElement::Parenthesized { element: inner, .. } => element_start(inner),
         PatternElement::Sequence(elements) => {
             elements.first().map_or(Span::new(0, 0), element_start)
         }
@@ -746,7 +752,7 @@ fn quantified_spans(element: &PatternElement) -> Vec<Span> {
     match element {
         PatternElement::Path { .. } => Vec::new(),
         PatternElement::Quantified { span, .. } => vec![*span],
-        PatternElement::Parenthesized(inner) => quantified_spans(inner),
+        PatternElement::Parenthesized { element: inner, .. } => quantified_spans(inner),
         PatternElement::Sequence(elements) => elements.iter().flat_map(quantified_spans).collect(),
     }
 }
@@ -768,7 +774,16 @@ fn inline_predicates(element: &PatternElement) -> Vec<&Expression> {
                 .flatten()
                 .collect()
         }
-        PatternElement::Parenthesized(inner) => inline_predicates(inner),
+        // The `WHERE` of a parenthesized path counts too: `CREATE` and
+        // `MERGE` cannot use one.
+        PatternElement::Parenthesized {
+            element: inner,
+            where_clause,
+        } => where_clause
+            .as_deref()
+            .into_iter()
+            .chain(inline_predicates(inner))
+            .collect(),
         PatternElement::Quantified { element, .. } => inline_predicates(element),
         PatternElement::Sequence(elements) => elements.iter().flat_map(inline_predicates).collect(),
     }
@@ -778,7 +793,7 @@ fn inline_predicates(element: &PatternElement) -> Vec<&Expression> {
 fn relationships(element: &PatternElement) -> Vec<&RelationshipPattern> {
     match element {
         PatternElement::Path { chains, .. } => chains.iter().map(|c| &c.relationship).collect(),
-        PatternElement::Parenthesized(inner) => relationships(inner),
+        PatternElement::Parenthesized { element: inner, .. } => relationships(inner),
         PatternElement::Quantified { element, .. } => relationships(element),
         PatternElement::Sequence(elements) => elements.iter().flat_map(relationships).collect(),
     }
