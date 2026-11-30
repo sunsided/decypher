@@ -82,6 +82,8 @@ pub struct ExpandHintStep {
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize))]
 pub struct Create {
+    /// `true` when written as GQL's `INSERT`, which creates the same way.
+    pub insert: bool,
     /// The graph pattern describing the nodes and relationships to create.
     pub pattern: Pattern,
     /// Byte-offset span of the clause.

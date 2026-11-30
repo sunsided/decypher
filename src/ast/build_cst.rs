@@ -731,7 +731,15 @@ fn build_create(c: CreateClause) -> Result<ast_c::Create> {
         .map(build_pattern)
         .transpose()?
         .ok_or_else(|| internal("missing pattern in CREATE", sp))?;
-    Ok(ast_c::Create { pattern, span: sp })
+    let insert = c
+        .syntax()
+        .first_token()
+        .is_some_and(|t| t.text().eq_ignore_ascii_case("INSERT"));
+    Ok(ast_c::Create {
+        insert,
+        pattern,
+        span: sp,
+    })
 }
 
 fn build_merge(c: MergeClause) -> Result<ast_c::Merge> {

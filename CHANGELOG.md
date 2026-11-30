@@ -51,6 +51,9 @@ are marked **Breaking** below.
   property key, label or relationship type (Neo4j's `symbolicNameString`):
   `n.null`, `(n:Where)`, `[r:NULL]`, `WHERE n:Null`, `SET n:Null`. Such
   names print escaped (`` n.`null` ``) (#180).
+- **Breaking:** GQL's `INSERT pattern` (Neo4j's `insertClause`), parsed and
+  lowered as `CREATE` and printed as written (`Create` gains `insert`), and
+  `NODETACH DELETE`, a plain `DELETE` (#181).
 - **Breaking:** extended `WHEN` in a simple `CASE` (Neo4j's
   `extendedCaseAlternative`): `CASE x WHEN > 0 THEN …`, `WHEN 1, 2`,
   `WHEN IS [NOT] NULL`, `WHEN STARTS WITH 'a'`, `WHEN :: INTEGER`,

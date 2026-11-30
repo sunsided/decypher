@@ -414,7 +414,7 @@ impl ToCypher for Hint {
 
 impl ToCypher for Create {
     fn write_cypher(&self, w: &mut dyn fmt::Write) -> fmt::Result {
-        write!(w, "CREATE ")?;
+        write!(w, "{} ", if self.insert { "INSERT" } else { "CREATE" })?;
         self.pattern.write_cypher(w)
     }
 }

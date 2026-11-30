@@ -895,6 +895,30 @@ fn analyze_dynamic_any_all() {
     }
 }
 
+/// `INSERT` lowers to a `Create` operation and `NODETACH DELETE` to a
+/// non-detaching `Delete` (#181).
+///
+/// Unit: `analyze()`
+/// Precondition: `INSERT (a:A)` and `MATCH (n) NODETACH DELETE n`.
+/// Expectation: A `Create`; a `Delete` with `detach == false`.
+#[test]
+fn analyze_insert_and_nodetach() {
+    let hir = analyze("INSERT (a:A)").unwrap();
+    check!(
+        hir.parts[0]
+            .operations
+            .iter()
+            .any(|op| matches!(op, Operation::Create(_)))
+    );
+    let hir = analyze("MATCH (n) NODETACH DELETE n").unwrap();
+    check!(
+        hir.parts[0]
+            .operations
+            .iter()
+            .any(|op| matches!(op, Operation::Delete(d) if !d.detach))
+    );
+}
+
 /// `MATCH (n) SET n[$key] = $value RETURN n` lowers to a SetDynamicProperty item.
 ///
 /// Unit: `analyze()`
