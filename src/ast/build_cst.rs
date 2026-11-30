@@ -2748,6 +2748,10 @@ fn build_standalone_call(c: StandaloneCall) -> Result<ast_c::StandaloneCall> {
         })
         .transpose()?;
     Ok(ast_c::StandaloneCall {
+        optional: c
+            .syntax()
+            .children_with_tokens()
+            .any(|t| t.kind() == SyntaxKind::KW_OPTIONAL),
         call,
         yield_items,
         span: sp,
@@ -2800,6 +2804,10 @@ fn build_in_query_call_from_standalone(c: StandaloneCall) -> Result<ast_c::InQue
         })
         .transpose()?;
     Ok(ast_c::InQueryCall {
+        optional: c
+            .syntax()
+            .children_with_tokens()
+            .any(|t| t.kind() == SyntaxKind::KW_OPTIONAL),
         call,
         yield_items,
         span: sp,
@@ -2879,6 +2887,10 @@ fn build_in_query_call(c: InQueryCall) -> Result<ast_c::InQueryCall> {
         })
         .transpose()?;
     Ok(ast_c::InQueryCall {
+        optional: c
+            .syntax()
+            .children_with_tokens()
+            .any(|t| t.kind() == SyntaxKind::KW_OPTIONAL),
         call: ast_c::ProcedureInvocation {
             name: ast_c::FunctionInvocation {
                 name: Vec::new(),
@@ -2925,6 +2937,10 @@ fn build_call_subquery(c: CallSubqueryClause) -> Result<ast_c::CallSubquery> {
     };
     let in_tx = c.in_transactions().map(build_in_transactions).transpose()?;
     Ok(ast_c::CallSubquery {
+        optional: c
+            .syntax()
+            .children_with_tokens()
+            .any(|t| t.kind() == SyntaxKind::KW_OPTIONAL),
         query,
         in_transactions: in_tx,
         span: sp,

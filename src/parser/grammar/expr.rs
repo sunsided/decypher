@@ -1988,6 +1988,9 @@ fn parse_case_expr(p: &mut Parser) {
 pub fn parse_clause(p: &mut Parser) {
     p.skip_trivia();
     match p.current_kind() {
+        SyntaxKind::KW_OPTIONAL if nth_significant_kind(p, 1) == Some(SyntaxKind::KW_CALL) => {
+            parse_call_clause(p)
+        }
         SyntaxKind::KW_MATCH | SyntaxKind::KW_OPTIONAL => parse_match_clause(p),
         SyntaxKind::KW_RETURN => parse_return_clause(p),
         SyntaxKind::KW_WITH => parse_with_clause(p),
@@ -2906,10 +2909,32 @@ fn is_clause_start_in_foreach(p: &Parser) -> bool {
 
 // ── CALL clause (procedures) ────────────────────────────────────
 
+/// The kind of the `n`-th token after the current one (from 1) that is
+/// neither whitespace nor a comment.
+fn nth_significant_kind(p: &Parser, n: usize) -> Option<SyntaxKind> {
+    let mut lx = p.lexer.clone();
+    let mut seen = 0;
+    loop {
+        match lx.advance() {
+            Some(tok) if matches!(tok.kind, SyntaxKind::WHITESPACE | SyntaxKind::COMMENT) => {}
+            Some(tok) => {
+                seen += 1;
+                if seen == n {
+                    return Some(tok.kind);
+                }
+            }
+            None => return None,
+        }
+    }
+}
+
+/// `[OPTIONAL] CALL proc(…)` or `[OPTIONAL] CALL [(scope)] { … }`; the
+/// `OPTIONAL` goes into the clause node.
 fn parse_call_clause(p: &mut Parser) {
     p.skip_trivia();
     // Check if this is CALL { ... } (subquery) or CALL proc() (procedure)
-    let next = p.peek_next_non_trivia();
+    let after_call = if p.at(SyntaxKind::KW_OPTIONAL) { 2 } else { 1 };
+    let next = nth_significant_kind(p, after_call);
     if next == Some(SyntaxKind::L_BRACE) {
         parse_call_subquery(p);
     } else {
@@ -2921,6 +2946,9 @@ fn parse_procedure_call(p: &mut Parser) {
     // Determine if standalone or in-query based on context
     // For now, parse as standalone call
     p.start_node(SyntaxKind::STANDALONE_CALL);
+    if p.eat(SyntaxKind::KW_OPTIONAL) {
+        p.skip_trivia();
+    }
     p.bump(); // CALL
     p.skip_trivia();
     p.start_node(SyntaxKind::IMPLICIT_PROCEDURE_INVOCATION);
@@ -3034,6 +3062,9 @@ fn parse_yield_item(p: &mut Parser) {
 
 fn parse_call_subquery(p: &mut Parser) {
     p.start_node(SyntaxKind::CALL_SUBQUERY_CLAUSE);
+    if p.eat(SyntaxKind::KW_OPTIONAL) {
+        p.skip_trivia();
+    }
     p.bump(); // CALL
     p.skip_trivia();
     // { subquery }

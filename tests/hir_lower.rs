@@ -592,6 +592,40 @@ fn analyze_updates_before_finish() {
     }
 }
 
+/// `OPTIONAL CALL` marks the procedure call or subquery as optional in the
+/// HIR; a plain `CALL` does not (#170).
+///
+/// Unit: `analyze()`
+/// Precondition: An optional and a plain procedure call and subquery.
+/// Expectation: `optional` is set exactly for the `OPTIONAL` ones.
+#[test]
+fn analyze_optional_call() {
+    let optional = |query: &str| {
+        let hir = analyze(query).unwrap();
+        hir.parts[0]
+            .operations
+            .iter()
+            .find_map(|op| match op {
+                Operation::CallProcedure(c) => Some(c.optional),
+                Operation::CallSubquery(c) => Some(c.optional),
+                _ => None,
+            })
+            .expect("a call")
+    };
+    check!(optional(
+        "MATCH (n) OPTIONAL CALL db.labels() YIELD label RETURN label"
+    ));
+    check!(!optional(
+        "MATCH (n) CALL db.labels() YIELD label RETURN label"
+    ));
+    check!(optional(
+        "MATCH (n) OPTIONAL CALL { WITH n RETURN n.x AS x } RETURN x"
+    ));
+    check!(!optional(
+        "MATCH (n) CALL { WITH n RETURN n.x AS x } RETURN x"
+    ));
+}
+
 /// `MATCH (n) SET n[$key] = $value RETURN n` lowers to a SetDynamicProperty item.
 ///
 /// Unit: `analyze()`

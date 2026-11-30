@@ -8,6 +8,14 @@ are marked **Breaking** below.
 
 ## [Unreleased]
 
+### Added
+
+- **Breaking:** `OPTIONAL CALL` for procedures and subqueries (Neo4j's
+  `callClause` and `subqueryClause`). `StandaloneCall`, `InQueryCall` and
+  `CallSubquery` gain `optional`, and so do the HIR's `CallProcedureOp` and
+  `CallSubqueryOp`: a row whose call yields nothing is kept, with `null`s
+  (#170).
+
 ### Fixed
 
 - **Breaking:** `FINISH` keeps the updating clauses before it. Before,

@@ -500,6 +500,7 @@ impl<'cfg> LoweringContext<'cfg> {
 
     fn lower_in_query_call(&mut self, i: &InQueryCall) {
         let mut proc_op = self.lower_procedure_invocation(&i.call);
+        proc_op.optional = i.optional;
         let mut predicate = None;
         if let Some(yield_items) = &i.yield_items {
             for item in &yield_items.items {
@@ -585,6 +586,7 @@ impl<'cfg> LoweringContext<'cfg> {
         });
         self.current_part_ops
             .push(Operation::CallSubquery(CallSubqueryOp {
+                optional: c.optional,
                 imported_bindings: imported,
                 exported_bindings: exported,
                 query: Box::new(query),
@@ -942,7 +944,8 @@ impl<'cfg> LoweringContext<'cfg> {
     }
 
     fn lower_standalone_call(&mut self, call: &crate::ast::procedure::StandaloneCall) -> Operation {
-        let proc_op = self.lower_procedure_invocation(&call.call);
+        let mut proc_op = self.lower_procedure_invocation(&call.call);
+        proc_op.optional = call.optional;
         if let Some(yield_spec) = &call.yield_items {
             match yield_spec {
                 YieldSpec::Star { .. } => {}
@@ -980,6 +983,7 @@ impl<'cfg> LoweringContext<'cfg> {
             .map(|a| self.lower_expr(a))
             .collect();
         CallProcedureOp {
+            optional: false,
             procedure,
             args,
             yields: Vec::new(),

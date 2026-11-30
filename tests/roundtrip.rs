@@ -1543,3 +1543,25 @@ fn rt_finish_keeps_updates() {
         check!(emitted == query, "query: {query}, emitted: {emitted}");
     }
 }
+
+/// Round-trip `rt optional call`: `OPTIONAL CALL` for procedures and
+/// subqueries (#170).
+///
+/// Unit: `ToCypher::to_cypher` / `parse`
+/// Precondition: A standalone, an in-query and a subquery `OPTIONAL CALL`,
+///               and `OPTIONAL MATCH` next to them.
+/// Expectation: Each prints as written and round-trips.
+#[test]
+fn rt_optional_call() {
+    for query in [
+        "OPTIONAL CALL db.labels() YIELD label RETURN label;",
+        "MATCH (n) OPTIONAL CALL db.labels() YIELD label RETURN n, label;",
+        "MATCH (n) OPTIONAL CALL { WITH n MATCH (n)-->(m) RETURN m } RETURN n, m;",
+        "OPTIONAL CALL db.labels();",
+        "MATCH (n) OPTIONAL MATCH (n)-->(m) RETURN m;",
+    ] {
+        roundtrip(query);
+        let emitted = decypher::parse(query).unwrap().to_cypher();
+        check!(emitted == query, "query: {query}");
+    }
+}
