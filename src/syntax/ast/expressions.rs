@@ -44,7 +44,7 @@ impl AstNode for Expression {
 // The following SyntaxKinds fold into BinaryExpr:
 //   OR_EXPR, XOR_EXPR, AND_EXPR, COMPARISON_EXPR,
 //   ADD_SUB_EXPR, MUL_DIV_MOD_EXPR, POWER_EXPR,
-//   STRING_LIST_NULL_EXPR, LIST_OP_EXPR, STRING_OP_EXPR,
+//   LIST_OP_EXPR, STRING_OP_EXPR,
 //   NULL_OP_EXPR, PROPERTY_OR_LABELS_EXPR
 // ============================================================
 
@@ -62,7 +62,6 @@ impl AstNode for BinaryExpr {
                 | SyntaxKind::ADD_SUB_EXPR
                 | SyntaxKind::MUL_DIV_MOD_EXPR
                 | SyntaxKind::POWER_EXPR
-                | SyntaxKind::STRING_LIST_NULL_EXPR
                 | SyntaxKind::LIST_OP_EXPR
                 | SyntaxKind::STRING_OP_EXPR
                 | SyntaxKind::NULL_OP_EXPR
@@ -129,7 +128,7 @@ impl BinaryExpr {
                 }
             }
             SyntaxKind::POWER_EXPR => Some(BinOp::Power),
-            SyntaxKind::STRING_LIST_NULL_EXPR | SyntaxKind::STRING_OP_EXPR => {
+            SyntaxKind::STRING_OP_EXPR => {
                 if child_token(&self.0, SyntaxKind::KW_STARTS).is_some() {
                     Some(BinOp::StartsWith)
                 } else if child_token(&self.0, SyntaxKind::KW_ENDS).is_some() {
@@ -336,8 +335,7 @@ impl AstNode for Atom {
     fn can_cast(kind: SyntaxKind) -> bool {
         matches!(
             kind,
-            SyntaxKind::LITERAL
-                | SyntaxKind::NUMBER_LITERAL
+            SyntaxKind::NUMBER_LITERAL
                 | SyntaxKind::STRING_LITERAL
                 | SyntaxKind::BOOLEAN_LITERAL
                 | SyntaxKind::NULL_KW
@@ -366,8 +364,7 @@ impl AstNode for Atom {
 
     fn cast(syntax: SyntaxNode) -> Option<Self> {
         match syntax.kind() {
-            SyntaxKind::LITERAL
-            | SyntaxKind::NUMBER_LITERAL
+            SyntaxKind::NUMBER_LITERAL
             | SyntaxKind::STRING_LITERAL
             | SyntaxKind::BOOLEAN_LITERAL => Literal::cast(syntax).map(Atom::Literal),
             SyntaxKind::NULL_KW => NullLiteral::cast(syntax).map(Atom::Null),
@@ -545,8 +542,7 @@ impl AstNode for Literal {
     fn can_cast(kind: SyntaxKind) -> bool {
         matches!(
             kind,
-            SyntaxKind::LITERAL
-                | SyntaxKind::NUMBER_LITERAL
+            SyntaxKind::NUMBER_LITERAL
                 | SyntaxKind::STRING_LITERAL
                 | SyntaxKind::BOOLEAN_LITERAL
                 | SyntaxKind::NULL_KW
@@ -555,9 +551,7 @@ impl AstNode for Literal {
 
     fn cast(syntax: SyntaxNode) -> Option<Self> {
         match syntax.kind() {
-            SyntaxKind::LITERAL | SyntaxKind::NUMBER_LITERAL => {
-                NumberLiteral::cast(syntax).map(Literal::Number)
-            }
+            SyntaxKind::NUMBER_LITERAL => NumberLiteral::cast(syntax).map(Literal::Number),
             SyntaxKind::STRING_LITERAL => StringLiteral::cast(syntax).map(Literal::String),
             SyntaxKind::BOOLEAN_LITERAL => BooleanLiteral::cast(syntax).map(Literal::Boolean),
             SyntaxKind::NULL_KW => Some(Literal::Null(NullLiteral(syntax))),
@@ -580,7 +574,7 @@ pub struct NumberLiteral(SyntaxNode);
 
 impl AstNode for NumberLiteral {
     fn can_cast(kind: SyntaxKind) -> bool {
-        matches!(kind, SyntaxKind::NUMBER_LITERAL | SyntaxKind::LITERAL)
+        kind == SyntaxKind::NUMBER_LITERAL
     }
 
     fn cast(syntax: SyntaxNode) -> Option<Self> {
@@ -832,12 +826,9 @@ impl FunctionInvocation {
             }
 
             if let Some(node) = child.as_node() {
-                // The function name always lives in a FUNCTION_NAME (or
-                // NAMESPACE) child; VARIABLE children are real arguments.
-                if matches!(
-                    node.kind(),
-                    SyntaxKind::FUNCTION_NAME | SyntaxKind::NAMESPACE
-                ) {
+                // The function name always lives in a FUNCTION_NAME child;
+                // VARIABLE children are real arguments.
+                if node.kind() == SyntaxKind::FUNCTION_NAME {
                     continue;
                 }
                 if let Some(expr) = Expression::cast(node.clone()) {
@@ -940,52 +931,10 @@ impl AstNode for FunctionName {
 }
 
 impl FunctionName {
-    pub fn namespace(&self) -> Option<Namespace> {
-        self.0
-            .children()
-            .filter(|n| n.kind() == SyntaxKind::SYMBOLIC_NAME)
-            .take(1)
-            .next()
-            .and_then(|n| {
-                if self
-                    .0
-                    .children()
-                    .filter(|n| n.kind() == SyntaxKind::SYMBOLIC_NAME)
-                    .count()
-                    > 1
-                {
-                    Some(Namespace(n))
-                } else {
-                    None
-                }
-            })
-    }
-
     pub fn symbolic_names(&self) -> impl Iterator<Item = super::top_level::SymbolicName> {
         self.0
             .children()
             .filter_map(super::top_level::SymbolicName::cast)
-    }
-}
-
-#[derive(Clone, Debug)]
-pub struct Namespace(SyntaxNode);
-
-impl AstNode for Namespace {
-    fn can_cast(kind: SyntaxKind) -> bool {
-        kind == SyntaxKind::NAMESPACE
-    }
-
-    fn cast(syntax: SyntaxNode) -> Option<Self> {
-        if Self::can_cast(syntax.kind()) {
-            Some(Namespace(syntax))
-        } else {
-            None
-        }
-    }
-
-    fn syntax(&self) -> &SyntaxNode {
-        &self.0
     }
 }
 
@@ -1845,31 +1794,6 @@ impl PropertyLookup {
 }
 
 // ============================================================
-// PropertyExpression
-// ============================================================
-
-#[derive(Clone, Debug)]
-pub struct PropertyExpression(SyntaxNode);
-
-impl AstNode for PropertyExpression {
-    fn can_cast(kind: SyntaxKind) -> bool {
-        kind == SyntaxKind::PROPERTY_EXPRESSION
-    }
-
-    fn cast(syntax: SyntaxNode) -> Option<Self> {
-        if Self::can_cast(syntax.kind()) {
-            Some(PropertyExpression(syntax))
-        } else {
-            None
-        }
-    }
-
-    fn syntax(&self) -> &SyntaxNode {
-        &self.0
-    }
-}
-
-// ============================================================
 // ProcedureName — namespace + name for procedure calls
 // ============================================================
 
@@ -1895,19 +1819,6 @@ impl AstNode for ProcedureName {
 }
 
 impl ProcedureName {
-    pub fn namespace(&self) -> Option<Namespace> {
-        let names: Vec<_> = self
-            .0
-            .children()
-            .filter(|n| n.kind() == SyntaxKind::SYMBOLIC_NAME)
-            .collect();
-        if names.len() > 1 {
-            names.first().cloned().map(|n| Namespace(n.clone()))
-        } else {
-            None
-        }
-    }
-
     pub fn symbolic_names(&self) -> impl Iterator<Item = super::top_level::SymbolicName> {
         self.0
             .children()
@@ -2068,7 +1979,7 @@ mod tests {
         let node: SyntaxNode = rowan::SyntaxNode::new_root(green);
         check!(Expression::can_cast(node.kind()) == false);
         check!(BinaryExpr::can_cast(SyntaxKind::OR_EXPR) == true);
-        check!(BinaryExpr::can_cast(SyntaxKind::ATOM) == false);
+        check!(BinaryExpr::can_cast(SyntaxKind::VARIABLE) == false);
         check!(UnaryExpr::can_cast(SyntaxKind::NOT_EXPR) == true);
         check!(Atom::can_cast(SyntaxKind::VARIABLE) == true);
     }

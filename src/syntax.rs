@@ -65,7 +65,6 @@ pub enum SyntaxKind {
     COLON,
     PIPE,
     DOLLAR,
-    BACKTICK,
     SEMICOLON,
 
     /* Operators */
@@ -192,7 +191,6 @@ pub enum SyntaxKind {
     KW_XOR,
     KW_YIELD,
     KW_COUNT,
-    KW_CALL_SUBQUERY,
     KW_IN_TRANSACTIONS,
     KW_CONCURRENTLY,
     KW_GRAPH,
@@ -206,14 +204,7 @@ pub enum SyntaxKind {
     /* Composite nodes (CST non-terminals) */
     SOURCE_FILE,
     STATEMENT,
-    QUERY,
-    REGULAR_QUERY,
     UNION,
-    SINGLE_QUERY,
-    SINGLE_PART_QUERY,
-    MULTI_PART_QUERY,
-    READING_CLAUSE,
-    UPDATING_CLAUSE,
     MATCH_CLAUSE,
     UNWIND_CLAUSE,
     MERGE_CLAUSE,
@@ -279,7 +270,6 @@ pub enum SyntaxKind {
     MUL_DIV_MOD_EXPR,
     POWER_EXPR,
     UNARY_ADD_SUB_EXPR,
-    STRING_LIST_NULL_EXPR,
     LIST_OP_EXPR,
     STRING_OP_EXPR,
     NULL_OP_EXPR,
@@ -287,8 +277,6 @@ pub enum SyntaxKind {
     TYPE_PREDICATE_EXPR,
     TYPE_EXPR,
     PROPERTY_OR_LABELS_EXPR,
-    ATOM,
-    LITERAL,
     NUMBER_LITERAL,
     STRING_LITERAL,
     BOOLEAN_LITERAL,
@@ -302,7 +290,6 @@ pub enum SyntaxKind {
     FUNCTION_NAME,
     // `BOTH`, `LEADING` or `TRAILING` in `trim(… FROM …)`.
     TRIM_SPEC,
-    NAMESPACE,
     EXPLICIT_PROCEDURE_INVOCATION,
     IMPLICIT_PROCEDURE_INVOCATION,
     PROCEDURE_RESULT_FIELD,
@@ -340,7 +327,6 @@ pub enum SyntaxKind {
     MAP_PROJECTION_ITEM,
     PROPERTY_LOOKUP,
     DYNAMIC_PROPERTY,
-    PROPERTY_EXPRESSION,
     PROPERTY_KEY_NAME,
     SCHEMA_NAME,
     CREATE_INDEX,
@@ -355,8 +341,6 @@ pub enum SyntaxKind {
     SHOW_KIND,
     SHOW_RETURN,
     USE_CLAUSE,
-    PARTIAL_COMPARISON,
-    ESCAPED_CHAR,
     // `NEXT` and the query after it (Cypher 25 query composition).
     NEXT,
     // A braced query, `{ … }`; the `USE` of `USE g { … }` is its sibling.

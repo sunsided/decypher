@@ -150,22 +150,9 @@ impl<'a> NameResolver<'a> {
         }
     }
 
+    /// Records `sema` as an error.
     fn emit(&mut self, sema: SemaError) {
-        self.errors.push(CypherError {
-            kind: sema.to_error_kind(),
-            span: match &sema {
-                SemaError::UnresolvedVariable { span, .. } => *span,
-                SemaError::RedeclaredVariable { redecl_span, .. } => *redecl_span,
-                SemaError::AggregationMix { span, .. } => *span,
-                SemaError::DistinctNotAllowed { span } => *span,
-                SemaError::AggregateNotAllowed { span, .. } => *span,
-                SemaError::NoVariablesInScope { span } => *span,
-                SemaError::InvalidReference { span, .. } => *span,
-            },
-            source_label: None,
-            notes: Vec::new(),
-            source: None,
-        });
+        self.errors.push(sema.into_error());
     }
 }
 

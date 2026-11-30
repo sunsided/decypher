@@ -11,7 +11,7 @@
 //! match parse("RETURN;") {
 //!     Err(CypherError { kind, .. }) => {
 //!         match &kind {
-//!             ErrorKind::UnexpectedEof { expected } => {
+//!             ErrorKind::UnexpectedToken { expected, .. } => {
 //!                 println!("expected: {:?}", expected);
 //!             }
 //!             _ => {}
@@ -275,10 +275,6 @@ pub enum ErrorKind {
         expected: Vec<Expected>,
         found: String,
     },
-    /// The input ended before the parser expected it to.
-    UnexpectedEof { expected: Vec<Expected> },
-    /// A string literal was opened but never closed.
-    UnterminatedString,
     /// A comment was opened but never closed.
     UnterminatedComment,
     /// An escape sequence inside a string was invalid.
@@ -300,8 +296,6 @@ pub enum ErrorKind {
     },
     /// A clause appeared more than once where only one is allowed.
     DuplicateClause { clause: &'static str },
-    /// An assignment was syntactically or semantically invalid.
-    InvalidAssignment { reason: &'static str },
     /// A `USE` target that is neither a graph name nor a graph function
     /// call, such as `USE 'db'`.
     InvalidGraphReference,
@@ -315,8 +309,6 @@ pub enum ErrorKind {
     RedeclaredVariable { name: String, first_span: Span },
     /// WITH/RETURN mixes aggregates and non-grouping expressions (semantic).
     AggregationMix { non_grouping: Vec<String> },
-    /// DISTINCT used where it is not allowed (semantic).
-    DistinctNotAllowed,
     /// An aggregate function called where aggregation is not allowed, such
     /// as `MATCH … WHERE count(n) > 1` (semantic).
     AggregateNotAllowed { function: String },
@@ -411,8 +403,6 @@ pub enum ErrorKind {
         /// The field that was yielded.
         field: String,
     },
-    /// Invalid reference in ORDER BY / WHERE after WITH (semantic).
-    InvalidReference { name: String, reason: &'static str },
 }
 
 impl fmt::Display for ErrorKind {
@@ -422,11 +412,6 @@ impl fmt::Display for ErrorKind {
                 write!(f, "unexpected token `{}`, expected ", found)?;
                 fmt_expected_list(expected, f)
             }
-            ErrorKind::UnexpectedEof { expected } => {
-                write!(f, "unexpected end of input, expected ")?;
-                fmt_expected_list(expected, f)
-            }
-            ErrorKind::UnterminatedString => write!(f, "unterminated string literal"),
             ErrorKind::UnterminatedComment => write!(f, "unterminated comment"),
             ErrorKind::InvalidEscape { sequence } => {
                 write!(f, "invalid escape sequence: `{}`", sequence)
@@ -448,9 +433,6 @@ impl fmt::Display for ErrorKind {
                 f,
                 "USE expects a graph name or a graph function such as graph.byName(…)"
             ),
-            ErrorKind::InvalidAssignment { reason } => {
-                write!(f, "invalid assignment: {}", reason)
-            }
             ErrorKind::Unsupported { production } => {
                 write!(f, "unsupported grammar production: {}", production)
             }
@@ -473,9 +455,6 @@ impl fmt::Display for ErrorKind {
                     "mixing aggregate and non-aggregate expressions: non-grouping keys: {:?}",
                     non_grouping
                 )
-            }
-            ErrorKind::DistinctNotAllowed => {
-                write!(f, "DISTINCT is not allowed in this context")
             }
             ErrorKind::AggregateNotAllowed { function } => {
                 write!(f, "aggregate function `{function}` is not allowed here")
@@ -560,9 +539,6 @@ impl fmt::Display for ErrorKind {
                     f,
                     "RETURN * is not allowed when there are no variables in scope"
                 )
-            }
-            ErrorKind::InvalidReference { name, reason } => {
-                write!(f, "invalid reference to `{}`: {}", name, reason)
             }
         }
     }

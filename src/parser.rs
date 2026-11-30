@@ -628,7 +628,6 @@ impl<'a> Parser<'a> {
                     | SyntaxKind::KW_XOR
                     | SyntaxKind::KW_YIELD
                     | SyntaxKind::KW_COUNT
-                    | SyntaxKind::KW_CALL_SUBQUERY
                     | SyntaxKind::KW_IN_TRANSACTIONS
                     | SyntaxKind::KW_CONCURRENTLY
                     | SyntaxKind::KW_HEADERS
@@ -821,7 +820,6 @@ fn kind_to_str(kind: SyntaxKind) -> Cow<'static, str> {
         SyntaxKind::KW_WITH => Cow::Borrowed("WITH"),
         SyntaxKind::KW_XOR => Cow::Borrowed("XOR"),
         SyntaxKind::KW_YIELD => Cow::Borrowed("YIELD"),
-        SyntaxKind::KW_CALL_SUBQUERY => Cow::Borrowed("CALL {"),
         SyntaxKind::KW_CONCURRENTLY => Cow::Borrowed("CONCURRENTLY"),
         SyntaxKind::INTERPOLATED_START => Cow::Borrowed("s'"),
         SyntaxKind::INTERPOLATED_TEXT => Cow::Borrowed("string text"),
