@@ -2125,6 +2125,7 @@ fn build_atom(a: Atom) -> Result<ast_c::Expression> {
         Atom::ListLiteral(ll) => build_list_literal(ll),
         Atom::MapLiteral(ml) => build_map_literal(ml),
         Atom::ListComprehension(lc) => build_list_comprehension(lc),
+        Atom::MapComprehension(mc) => build_map_comprehension(&mc),
         Atom::PatternComprehension(pc) => build_pattern_comprehension(pc),
         Atom::RelationshipsPattern(rp) => build_relationships_pattern_atom(rp),
         Atom::FilterExpression(fe) => build_filter_expression(fe),
@@ -2531,6 +2532,37 @@ fn build_list_comprehension(lc: ListComprehension) -> Result<ast_c::Expression> 
     } else {
         Err(internal("missing filter in list comp", sp))
     }
+}
+
+/// Builds a [`ast_c::MapComprehension`] from its CST node.
+fn build_map_comprehension(mc: &MapComprehension) -> Result<ast_c::Expression> {
+    let sp = span_of(mc.syntax());
+    let filter = mc
+        .filter()
+        .ok_or_else(|| internal("missing filter in map comp", sp))?;
+    let parts = build_filter_parts(&filter, sp)?;
+    let key = mc
+        .key()
+        .map(build_expression)
+        .transpose()?
+        .ok_or_else(|| internal("missing key in map comp", sp))?;
+    let value = mc
+        .value()
+        .map(build_expression)
+        .transpose()?
+        .ok_or_else(|| internal("missing value in map comp", sp))?;
+
+    Ok(ast_c::Expression::MapComprehension(Box::new(
+        ast_c::MapComprehension {
+            key_variable: mc.key_variable().map(build_variable),
+            variable: parts.variable,
+            source: parts.collection,
+            filter: parts.predicate,
+            key: Box::new(key),
+            value: Box::new(value),
+            span: sp,
+        },
+    )))
 }
 
 fn build_pattern_comprehension(pc: PatternComprehension) -> Result<ast_c::Expression> {

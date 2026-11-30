@@ -320,6 +320,13 @@ pub trait Visit<'ast> {
     {
         walk_list_comprehension(self, node)
     }
+    /// Visits a map comprehension; the default walks its children.
+    fn visit_map_comprehension(&mut self, node: &'ast MapComprehension)
+    where
+        Self: Sized,
+    {
+        walk_map_comprehension(self, node)
+    }
     fn visit_pattern_comprehension(&mut self, node: &'ast PatternComprehension)
     where
         Self: Sized,
@@ -791,6 +798,13 @@ pub trait VisitMut {
         Self: Sized,
     {
         walk_list_comprehension_mut(self, node)
+    }
+    /// Visits a map comprehension; the default walks its children.
+    fn visit_map_comprehension(&mut self, node: &mut MapComprehension)
+    where
+        Self: Sized,
+    {
+        walk_map_comprehension_mut(self, node)
     }
     fn visit_pattern_comprehension(&mut self, node: &mut PatternComprehension)
     where
@@ -1543,6 +1557,7 @@ pub fn walk_expression<'ast, V: Visit<'ast>>(v: &mut V, node: &'ast Expression) 
         Expression::CountStar { .. } | Expression::CaseOperand { .. } => {}
         Expression::Case(case) => v.visit_case_expression(case),
         Expression::ListComprehension(lc) => v.visit_list_comprehension(lc),
+        Expression::MapComprehension(mc) => v.visit_map_comprehension(mc),
         Expression::PatternComprehension(pc) => v.visit_pattern_comprehension(pc),
         Expression::All(fe)
         | Expression::Any(fe)
@@ -1632,6 +1647,20 @@ pub fn walk_list_comprehension<'ast, V: Visit<'ast>>(v: &mut V, node: &'ast List
     if let Some(m) = &node.map {
         v.visit_expression(m);
     }
+}
+
+/// Walks the children of a map comprehension in source order.
+pub fn walk_map_comprehension<'ast, V: Visit<'ast>>(v: &mut V, node: &'ast MapComprehension) {
+    if let Some(k) = &node.key_variable {
+        v.visit_variable(k);
+    }
+    v.visit_variable(&node.variable);
+    v.visit_expression(&node.source);
+    if let Some(f) = &node.filter {
+        v.visit_expression(f);
+    }
+    v.visit_expression(&node.key);
+    v.visit_expression(&node.value);
 }
 
 pub fn walk_pattern_comprehension<'ast, V: Visit<'ast>>(
@@ -2203,6 +2232,7 @@ pub fn walk_expression_mut<V: VisitMut>(v: &mut V, node: &mut Expression) {
         Expression::CountStar { .. } | Expression::CaseOperand { .. } => {}
         Expression::Case(case) => v.visit_case_expression(case),
         Expression::ListComprehension(lc) => v.visit_list_comprehension(lc),
+        Expression::MapComprehension(mc) => v.visit_map_comprehension(mc),
         Expression::PatternComprehension(pc) => v.visit_pattern_comprehension(pc),
         Expression::All(fe)
         | Expression::Any(fe)
@@ -2287,6 +2317,20 @@ pub fn walk_list_comprehension_mut<V: VisitMut>(v: &mut V, node: &mut ListCompre
     if let Some(m) = &mut node.map {
         v.visit_expression(m);
     }
+}
+
+/// Walks the children of a map comprehension in source order.
+pub fn walk_map_comprehension_mut<V: VisitMut>(v: &mut V, node: &mut MapComprehension) {
+    if let Some(k) = &mut node.key_variable {
+        v.visit_variable(k);
+    }
+    v.visit_variable(&mut node.variable);
+    v.visit_expression(&mut node.source);
+    if let Some(f) = &mut node.filter {
+        v.visit_expression(f);
+    }
+    v.visit_expression(&mut node.key);
+    v.visit_expression(&mut node.value);
 }
 
 pub fn walk_pattern_comprehension_mut<V: VisitMut>(v: &mut V, node: &mut PatternComprehension) {

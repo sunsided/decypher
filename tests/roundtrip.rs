@@ -1976,3 +1976,83 @@ fn rt_match_and_path_modes() {
         roundtrip(printed);
     }
 }
+
+/// Collects the `(key, value)` pairs of every map comprehension in a query,
+/// printed as Cypher, outermost first.
+#[derive(Default)]
+struct MapComprehensions(Vec<(String, String)>);
+
+impl<'ast> decypher::ast::visit::Visit<'ast> for MapComprehensions {
+    fn visit_map_comprehension(&mut self, node: &'ast decypher::ast::expr::MapComprehension) {
+        self.0.push((node.key.to_cypher(), node.value.to_cypher()));
+        decypher::ast::visit::walk_map_comprehension(self, node);
+    }
+}
+
+/// Parses `query` and returns the key and value of each map comprehension.
+fn map_comprehensions(query: &str) -> Vec<(String, String)> {
+    use decypher::ast::visit::Visit;
+    let parsed = parse(query).unwrap_or_else(|e| panic!("query: {query}, got: {e}"));
+    let mut collector = MapComprehensions::default();
+    collector.visit_query(&parsed);
+    collector.0
+}
+
+/// Round-trip `rt map comprehension`: Cypher 25's map comprehension in its
+/// list and map forms (#183).
+///
+/// Unit: `ToCypher::to_cypher` / `parse`
+/// Precondition: Both forms, with and without `WHERE`, a property access as
+///               the key, nested comprehensions, and map literals whose value
+///               is an `IN` test.
+/// Expectation: Each comprehension prints back unchanged with the right key
+///              and value; `{k: v IN xs}` and similar stay map literals.
+#[test]
+fn rt_map_comprehension() {
+    for (query, pairs) in [
+        (
+            "RETURN {x IN [1, 2] | toString(x): x * 2} AS m;",
+            vec![("toString(x)", "x * 2")],
+        ),
+        (
+            "RETURN {k: v IN {a: 1} WHERE v > 0 | k: v + 1} AS m;",
+            vec![("k", "v + 1")],
+        ),
+        (
+            "RETURN {x IN l WHERE x.age > 1 | x.name: x.age} AS m;",
+            vec![("x.name", "x.age")],
+        ),
+        (
+            "RETURN {x IN l | x.a + x.b: x:Person} AS m;",
+            vec![("x.a + x.b", "x:Person")],
+        ),
+        ("RETURN {x IN l | (x.a): 1} AS m;", vec![("(x.a)", "1")]),
+        (
+            "RETURN {x IN [1] | x: {y IN [2] | y: x}} AS m;",
+            vec![("x", "{y IN [2] | y: x}"), ("y", "x")],
+        ),
+    ] {
+        let emitted = parse(query).unwrap().to_cypher();
+        check!(emitted == query);
+        let expected: Vec<(String, String)> = pairs
+            .iter()
+            .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+            .collect();
+        check!(map_comprehensions(query) == expected, "query: {query}");
+        roundtrip(query);
+    }
+
+    for query in [
+        "RETURN {k: v IN xs} AS m;",
+        "RETURN {k: v IN xs, l: 1} AS m;",
+        "MATCH (n) RETURN {k: v IN xs AND n:A|B} AS m;",
+        "MATCH (n) RETURN {k: v IN xs, l: n:A|B} AS m;",
+        "MATCH (n) RETURN {a: n:A|B} AS m;",
+        "MATCH (n) RETURN n{.x, y: 1} AS m;",
+    ] {
+        let emitted = parse(query).unwrap().to_cypher();
+        check!(emitted == query);
+        check!(map_comprehensions(query).is_empty(), "query: {query}");
+        roundtrip(query);
+    }
+}

@@ -115,7 +115,10 @@ fn parse_expr_postfix(p: &mut Parser, min_bp: Prec) {
             p.skip_trivia();
             parse_type_expr(p);
             p.builder.finish_node();
-        } else if p.at(SyntaxKind::COLON) && is_label_check_follow(p) {
+        } else if p.at(SyntaxKind::COLON)
+            && p.key_colon != Some(p.byte_pos)
+            && is_label_check_follow(p)
+        {
             if Prec::POSTFIX < min_bp {
                 break;
             }
@@ -1266,6 +1269,7 @@ fn parse_atom(p: &mut Parser) {
             // Disambiguate: ListComprehension vs PatternComprehension vs ListLiteral
             parse_bracket_expr(p);
         }
+        SyntaxKind::L_BRACE if map_comprehension_follows(p) => parse_map_comprehension(p),
         SyntaxKind::L_BRACE => {
             p.start_node(SyntaxKind::MAP_LITERAL);
             p.bump();
@@ -1814,6 +1818,131 @@ fn parse_bracket_expr(p: &mut Parser) {
         p.expect(SyntaxKind::R_BRACKET);
         p.builder.finish_node();
     }
+}
+
+/// Whether the `{` at the current position starts a map comprehension
+/// rather than a map literal.
+///
+/// `{x IN …` is always the list form, because a map literal needs `key:`.
+/// `{k: v IN …` is the map form only when a `|` at depth 0 follows, and a
+/// `:` at depth 0 follows that `|`. Otherwise it is a map literal whose value
+/// is `v IN …`, such as `{k: v IN xs}` or `{k: v IN xs AND n:A|B}`.
+fn map_comprehension_follows(p: &Parser) -> bool {
+    let mut lx = p.lexer.clone();
+    let mut next = || loop {
+        match lx.advance() {
+            Some(t) if matches!(t.kind, SyntaxKind::WHITESPACE | SyntaxKind::COMMENT) => {}
+            other => break other.map(|t| t.kind),
+        }
+    };
+    let is_name =
+        |kind: Option<SyntaxKind>| kind.is_some_and(|k| is_name_token(k) || keyword_can_be_name(k));
+    if !is_name(next()) {
+        return false;
+    }
+
+    match next() {
+        Some(SyntaxKind::KW_IN) => true,
+        Some(SyntaxKind::COLON) => {
+            is_name(next()) && next() == Some(SyntaxKind::KW_IN) && pipe_then_colon_follows(next)
+        }
+        _ => false,
+    }
+}
+
+/// Whether the significant tokens from `next` hold a `|` and then a `:`, both
+/// at depth 0, before the `}` that closes the enclosing braces. A `,` at
+/// depth 0 ends the search, as it separates map literal entries.
+fn pipe_then_colon_follows(mut next: impl FnMut() -> Option<SyntaxKind>) -> bool {
+    let mut depth = 0usize;
+    let mut seen_pipe = false;
+    while let Some(kind) = next() {
+        match kind {
+            SyntaxKind::L_PAREN | SyntaxKind::L_BRACKET | SyntaxKind::L_BRACE => depth += 1,
+            SyntaxKind::R_PAREN | SyntaxKind::R_BRACKET | SyntaxKind::R_BRACE if depth == 0 => {
+                return false;
+            }
+            SyntaxKind::R_PAREN | SyntaxKind::R_BRACKET | SyntaxKind::R_BRACE => depth -= 1,
+            SyntaxKind::COMMA if depth == 0 => return false,
+            SyntaxKind::PIPE if depth == 0 => seen_pipe = true,
+            SyntaxKind::COLON if depth == 0 && seen_pipe => return true,
+            _ => {}
+        }
+    }
+
+    false
+}
+
+/// Whether `kind` is an identifier token, plain or quoted.
+fn is_name_token(kind: SyntaxKind) -> bool {
+    matches!(kind, SyntaxKind::IDENT | SyntaxKind::ESCAPED_IDENT)
+}
+
+/// The byte offset of the first `:` at depth 0 after the current token, or
+/// `None` when there is none before the enclosing brackets close.
+fn first_depth0_colon(p: &Parser) -> Option<usize> {
+    let mut lx = p.lexer.clone();
+    let mut depth = 0usize;
+    while let Some(tok) = lx.advance() {
+        match tok.kind {
+            SyntaxKind::L_PAREN | SyntaxKind::L_BRACKET | SyntaxKind::L_BRACE => depth += 1,
+            SyntaxKind::R_PAREN | SyntaxKind::R_BRACKET | SyntaxKind::R_BRACE if depth == 0 => {
+                return None;
+            }
+            SyntaxKind::R_PAREN | SyntaxKind::R_BRACKET | SyntaxKind::R_BRACE => depth -= 1,
+            SyntaxKind::COLON if depth == 0 => return Some(lx.position() - tok.text_len),
+            _ => {}
+        }
+    }
+
+    None
+}
+
+/// Cypher 25's map comprehension, in its list form
+/// `{x IN list [WHERE pred] | key: value}` or its map form
+/// `{k: v IN map [WHERE pred] | key: value}`.
+///
+/// The key is an additive-level expression (Neo4j's `expression6`). The `:`
+/// after it is recorded in [`Parser::key_colon`], so that `x.name: x.age`
+/// does not parse as the label check `x.name:x`.
+fn parse_map_comprehension(p: &mut Parser) {
+    p.start_node(SyntaxKind::MAP_COMPREHENSION);
+    p.bump(); // {
+    p.skip_trivia();
+    if p.peek_next_non_trivia() == Some(SyntaxKind::COLON) {
+        parse_plain_variable(p);
+        p.skip_trivia();
+        p.bump(); // :
+        p.skip_trivia();
+    }
+
+    parse_filter_expression(p);
+    p.skip_trivia();
+    let key_colon = p
+        .at(SyntaxKind::PIPE)
+        .then(|| first_depth0_colon(p))
+        .flatten();
+    p.expect(SyntaxKind::PIPE);
+    p.skip_trivia();
+    let outer = std::mem::replace(&mut p.key_colon, key_colon);
+    expr_bp(p, Prec::ADD_SUB);
+    p.key_colon = outer;
+    p.skip_trivia();
+    p.expect(SyntaxKind::COLON);
+    p.skip_trivia();
+    expr_bp(p, Prec::MIN);
+    p.skip_trivia();
+    p.expect(SyntaxKind::R_BRACE);
+    p.builder.finish_node();
+}
+
+/// A `VARIABLE` node holding the name at the current position.
+fn parse_plain_variable(p: &mut Parser) {
+    p.start_node(SyntaxKind::VARIABLE);
+    p.start_node(SyntaxKind::SYMBOLIC_NAME);
+    p.bump();
+    p.builder.finish_node();
+    p.builder.finish_node();
 }
 
 fn parse_relationships_pattern_body(p: &mut Parser) {

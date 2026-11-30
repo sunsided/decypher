@@ -18,8 +18,8 @@ use crate::ast::clause::{
 };
 use crate::ast::expr::{
     BinaryOperator, CaseExpression, ComparisonOperator, ExistsInner, Expression, FilterExpression,
-    FunctionInvocation, ListComprehension, Literal, MapProjectionItem, NumberLiteral,
-    PatternComprehension, ReduceExpression, TrimSpec, UnaryOperator,
+    FunctionInvocation, ListComprehension, Literal, MapComprehension, MapProjectionItem,
+    NumberLiteral, PatternComprehension, ReduceExpression, TrimSpec, UnaryOperator,
 };
 use crate::ast::names::Variable;
 use crate::ast::pattern::{
@@ -1169,6 +1169,18 @@ impl<'cfg> LoweringContext<'cfg> {
                     }
                 });
             }
+            fn visit_map_comprehension(&mut self, node: &'ast MapComprehension) {
+                self.visit_expression(&node.source);
+                let bound: Vec<&Variable> =
+                    node.key_variable.iter().chain([&node.variable]).collect();
+                self.rebinding(&bound, |v| {
+                    if let Some(filter) = &node.filter {
+                        v.visit_expression(filter);
+                    }
+                    v.visit_expression(&node.key);
+                    v.visit_expression(&node.value);
+                });
+            }
             fn visit_filter_expression(&mut self, node: &'ast FilterExpression) {
                 self.visit_expression(&node.collection);
                 self.rebinding(&[&node.variable], |v| {
@@ -1526,6 +1538,7 @@ impl<'cfg> LoweringContext<'cfg> {
                     map,
                 })
             }
+            Expression::MapComprehension(mc) => self.lower_map_comprehension(mc),
             Expression::PatternComprehension(pc) => {
                 // The path variable and the pattern's variables are local to
                 // the comprehension.
@@ -2408,6 +2421,50 @@ impl<'cfg> LoweringContext<'cfg> {
             .map(|s| s.name.replace('\x00', "\x00\x00"))
             .collect::<Vec<_>>()
             .join("\x00")
+    }
+
+    /// Lowers a map comprehension. The source is lowered in the enclosing
+    /// scope. The key and element variables are bound in a scope of their
+    /// own for the filter, the key and the value.
+    fn lower_map_comprehension(&mut self, mc: &MapComprehension) -> ExprKind {
+        let source = self.lower_expr(&mc.source);
+        let _scope = self.scope_stack.push_scope(&mut self.arenas);
+        let key_variable = mc.key_variable.as_ref().map(|v| {
+            self.scope_stack.bind(
+                &mut self.arenas,
+                &v.name.name,
+                BindingKind::ComprehensionVar,
+                v.name.span,
+            )
+        });
+        let variable = self.scope_stack.bind(
+            &mut self.arenas,
+            &mc.variable.name.name,
+            BindingKind::ComprehensionVar,
+            mc.variable.name.span,
+        );
+        let names = mc
+            .key_variable
+            .iter()
+            .chain([&mc.variable])
+            .map(|v| v.name.name.clone());
+        let (filter, key, value) = self.with_local_names(names, |this| {
+            (
+                mc.filter.as_ref().map(|f| this.lower_expr(f)),
+                this.lower_expr(&mc.key),
+                this.lower_expr(&mc.value),
+            )
+        });
+        self.scope_stack.pop_scope();
+
+        ExprKind::MapComprehension {
+            key_variable,
+            variable,
+            source,
+            filter,
+            key,
+            value,
+        }
     }
 
     fn is_aggregate_call(&self, fc: &crate::ast::expr::FunctionInvocation) -> bool {

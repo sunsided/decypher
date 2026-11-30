@@ -73,6 +73,10 @@ pub(crate) struct Parser<'a> {
     /// too deeply: the parser then sees end of input (an empty lexer included,
     /// so lookaheads agree) and every rule unwinds.
     halted: Option<(SyntaxKind, usize, lexer::Lexer<'a>)>,
+    /// The byte offset of the `:` that ends the key of the map comprehension
+    /// being parsed (`{x IN l | x.name: x.age}`). This colon is not a label
+    /// check. `None` outside a map comprehension key.
+    key_colon: Option<usize>,
 }
 
 /// How deeply recursive grammar rules (expressions and the subqueries,
@@ -100,6 +104,7 @@ impl<'a> Parser<'a> {
             pattern_follows: std::cell::OnceCell::new(),
             depth: 0,
             halted: None,
+            key_colon: None,
         }
     }
 

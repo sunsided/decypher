@@ -10,6 +10,14 @@ are marked **Breaking** below.
 
 ### Added
 
+- **Breaking:** Cypher 25's map comprehension, in its list form
+  `{x IN list [WHERE p] | key: value}` and its map form
+  `{k: v IN map [WHERE p] | key: value}`. `{k: v IN xs}` stays a map literal;
+  only a `|` after the source makes it a comprehension. The key is an
+  additive-level expression, so `{x IN l | x.name: x.age}` keys on `x.name`.
+  New `Expression::MapComprehension`, `ExprKind::MapComprehension`,
+  `SyntaxKind::MAP_COMPREHENSION` and `Visit::visit_map_comprehension`; the
+  result types as `MAP`, and aggregates inside are rejected (#183).
 - **Breaking:** planner hints after a `MATCH` pattern (Neo4j's `hint`):
   `USING [TEXT | RANGE | POINT | BTREE] INDEX [SEEK] n:A(x, …)`,
   `USING JOIN ON n, …`, `USING SCAN n:A` and `USING EXPAND …`. `Match`

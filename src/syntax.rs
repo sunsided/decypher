@@ -318,6 +318,8 @@ pub enum SyntaxKind {
     // `(a, b)`, `(*)` or `()` after `CALL`: the variables a subquery imports.
     SUBQUERY_SCOPE,
     LIST_COMPREHENSION,
+    // `{x IN list | key: value}` or `{k: v IN map | key: value}`.
+    MAP_COMPREHENSION,
     PATTERN_COMPREHENSION,
     FILTER_EXPRESSION,
     ID_IN_COLL,

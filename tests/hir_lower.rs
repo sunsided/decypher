@@ -850,6 +850,61 @@ fn analyze_match_and_path_modes() {
     check!(m.pattern.paths[0].mode.is_none());
 }
 
+/// Map comprehensions lower to `ExprKind::MapComprehension`, bind their
+/// variables only inside, and reject aggregates (#183).
+///
+/// Unit: `analyze()`
+/// Precondition: Both forms with a `WHERE` filter; a projection next to a
+///               comprehension that names its variable; an aggregate in the
+///               comprehension body.
+/// Expectation: The map form binds a key variable and the list form does
+///              not; the outer `x` is unresolved; the aggregate is rejected.
+#[test]
+fn analyze_map_comprehension() {
+    use decypher::ErrorKind;
+
+    let hir = analyze("RETURN {k: v IN {a: 1} WHERE v > 0 | k: v + 1} AS m").unwrap();
+    let expr = find_first_project_expression(&hir);
+    let ExprKind::MapComprehension {
+        key_variable: Some(key_variable),
+        variable,
+        filter: Some(_),
+        ..
+    } = expr
+    else {
+        panic!("expected map-form MapComprehension, got {expr:?}");
+    };
+    check!(key_variable != variable);
+
+    let hir = analyze("WITH [1, 2] AS l RETURN {x IN l | toString(x): x * 2} AS m").unwrap();
+    let project = find_project_operation(&hir.parts.last().unwrap().operations);
+    let expr = &hir.arenas.expressions.get(project.items[0].expression).kind;
+    let ExprKind::MapComprehension {
+        key_variable: None,
+        variable,
+        source,
+        ..
+    } = expr
+    else {
+        panic!("expected list-form MapComprehension, got {expr:?}");
+    };
+    let source = &hir.arenas.expressions.get(*source).kind;
+    check!(!matches!(source, ExprKind::Binding(b) if b == variable));
+
+    let err = analyze("RETURN {x IN [1] | x: x} AS m, x").unwrap_err();
+    check!(err.to_string().contains("unresolved variable `x`"));
+    let err = analyze("RETURN {k: v IN {a: 1} | k: v} AS m, k").unwrap_err();
+    check!(err.to_string().contains("unresolved variable `k`"));
+
+    let err = analyze("MATCH (n) RETURN {x IN [1] | toString(x): count(*)} AS m").unwrap_err();
+    check!(
+        err.kind
+            == ErrorKind::AggregateNotAllowed {
+                function: "count".into()
+            }
+    );
+}
+
 /// `MATCH (n) SET n[$key] = $value RETURN n` lowers to a SetDynamicProperty item.
 ///
 /// Unit: `analyze()`
