@@ -64,6 +64,22 @@ fn nested(n: usize) -> Vec<(&'static str, String)> {
             ),
         ),
         (
+            "quantified path patterns",
+            format!(
+                "MATCH {}(a)-->(b){} RETURN a",
+                "(".repeat(n),
+                "){1,2}".repeat(n)
+            ),
+        ),
+        (
+            "reduce",
+            format!(
+                "RETURN {}0{}",
+                "reduce(a = 0, x IN [1] | ".repeat(n),
+                ")".repeat(n)
+            ),
+        ),
+        (
             "list comprehensions",
             format!("RETURN {}1{}", "[x IN ".repeat(n), " | x]".repeat(n)),
         ),
@@ -136,7 +152,8 @@ fn deepest_accepted_input_fits_the_default_stack() {
             "CALL subqueries" | "braced queries" => 15,
             "EXISTS" => 14,
             "label expressions" | "label negation" => 30,
-            "FOREACH" => 126,
+            // As before: one level fewer than plain calls.
+            "FOREACH" | "reduce" => 126,
             "additions" | "property lookups" => 255,
             "index chains" => 254,
             "label alternatives" | "label conjunctions" | "relationship types" => 256,
@@ -148,5 +165,27 @@ fn deepest_accepted_input_fits_the_default_stack() {
         let _ = decypher::ast::ToCypher::to_cypher(&ast);
         #[cfg(feature = "hir")]
         let _ = decypher::analyze(deepest.as_str());
+    }
+}
+
+/// The map comprehension lookaheads stay linear on input that opens many
+/// `{`s without closing them.
+///
+/// Unit: `parse_cst()`
+/// Precondition: About 200 KB of `{k: v IN ` and of `{x IN [1] | 1 `
+///               repeated, where every `{` used to scan to the end of input.
+/// Expectation: Each parses within a few seconds even in a debug build (the
+///              quadratic scans took minutes).
+#[test]
+fn map_comprehension_lookaheads_are_linear() {
+    for (what, unit) in [
+        ("map form", "RETURN {k: v IN "),
+        ("pipe colon", "RETURN {x IN [1] | 1 "),
+    ] {
+        let query = unit.repeat(200_000 / unit.len());
+        let start = std::time::Instant::now();
+        let _ = decypher::parse_cst(query.as_str());
+        let elapsed = start.elapsed();
+        assert!(elapsed.as_secs() < 5, "{what}: {elapsed:?}");
     }
 }

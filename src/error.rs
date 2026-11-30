@@ -64,15 +64,14 @@ impl Span {
     /// Extract a snippet of the source around this span, with surrounding context.
     /// Returns `(line_text, start_offset_on_line, end_offset_on_line)`.
     pub fn snippet_line(&self, source: &str) -> (String, usize, usize) {
-        let line_start = source[..self.start].rfind('\n').map(|i| i + 1).unwrap_or(0);
-        let line_end = source[self.end..]
-            .find('\n')
-            .map(|i| self.end + i)
-            .unwrap_or(source.len());
+        // Clamp to char boundaries inside `source`, so a span that does not
+        // belong to `source` renders wrongly rather than panicking.
+        let start = source.floor_char_boundary(self.start);
+        let end = source.floor_char_boundary(self.end).max(start);
+        let line_start = source[..start].rfind('\n').map_or(0, |i| i + 1);
+        let line_end = source[end..].find('\n').map_or(source.len(), |i| end + i);
         let text = source[line_start..line_end].to_string();
-        let col_start = self.start - line_start;
-        let col_end = self.end - line_start;
-        (text, col_start, col_end)
+        (text, start - line_start, end - line_start)
     }
 }
 

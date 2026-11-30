@@ -15,55 +15,32 @@ pub fn decode_string_content(content: &str, span: Span) -> (String, Option<Cyphe
                 Some('n') | Some('N') => result.push('\n'),
                 Some('r') | Some('R') => result.push('\r'),
                 Some('t') | Some('T') => result.push('\t'),
-                Some(escape @ ('u' | 'U')) => {
-                    // `\u` takes four hex digits and `\U` eight, as the lexer
-                    // reads them: `ABC` is `ABC`.
-                    let digits = if escape == 'u' { 4 } else { 8 };
-                    let mut hex = String::new();
-                    let mut count = 0;
-                    while count < digits && chars.peek().is_some() {
-                        let next = *chars.peek().unwrap();
-                        if next.is_ascii_hexdigit() {
-                            hex.push(chars.next().unwrap());
-                            count += 1;
-                        } else {
-                            break;
+                Some(u @ ('u' | 'U')) => {
+                    // `\u` takes exactly 4 hex digits and `\U` exactly 8, so
+                    // `\u000A0041` is a newline followed by `0041`.
+                    let want = if u == 'u' { 4 } else { 8 };
+                    let hex: String = (0..want)
+                        .map_while(|_| chars.next_if(char::is_ascii_hexdigit))
+                        .collect();
+                    let decoded = (hex.len() == want)
+                        .then(|| u32::from_str_radix(&hex, 16).ok().and_then(char::from_u32))
+                        .flatten();
+                    match decoded {
+                        Some(c) => result.push(c),
+                        None => {
+                            return (
+                                result,
+                                Some(CypherError {
+                                    kind: ErrorKind::InvalidEscape {
+                                        sequence: format!("\\{u}{hex}"),
+                                    },
+                                    span,
+                                    source_label: None,
+                                    notes: Vec::new(),
+                                    source: None,
+                                }),
+                            );
                         }
-                    }
-                    if count == digits {
-                        if let Ok(codepoint) = u32::from_str_radix(&hex, 16) {
-                            if let Some(c) = char::from_u32(codepoint) {
-                                result.push(c);
-                            } else {
-                                let err_sp = Span::new(span.start, span.end);
-                                return (
-                                    result,
-                                    Some(CypherError {
-                                        kind: ErrorKind::InvalidEscape {
-                                            sequence: format!("\\u{}", hex),
-                                        },
-                                        span: err_sp,
-                                        source_label: None,
-                                        notes: Vec::new(),
-                                        source: None,
-                                    }),
-                                );
-                            }
-                        }
-                    } else {
-                        let err_sp = Span::new(span.start, span.end);
-                        return (
-                            result,
-                            Some(CypherError {
-                                kind: ErrorKind::InvalidEscape {
-                                    sequence: format!("\\u{}", hex),
-                                },
-                                span: err_sp,
-                                source_label: None,
-                                notes: Vec::new(),
-                                source: None,
-                            }),
-                        );
                     }
                 }
                 Some(other) => {

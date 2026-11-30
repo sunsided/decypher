@@ -67,6 +67,9 @@ pub(crate) struct Parser<'a> {
     /// relationship follows its matching `)`. Built on first use in one pass,
     /// so deciding this at every `(` stays linear in nested input.
     pattern_follows: std::cell::OnceCell<std::collections::HashMap<usize, bool>>,
+    /// The map comprehension lookahead answers, built on first use in one
+    /// pass (see [`grammar::expr::MapComprehensionTable`]).
+    map_comprehension: std::cell::OnceCell<grammar::expr::MapComprehensionTable>,
     /// Current nesting depth of recursive grammar rules (see [`MAX_NESTING`]).
     depth: usize,
     /// The real current token and lexer while parsing is halted for nesting
@@ -85,6 +88,10 @@ pub(crate) struct Parser<'a> {
 /// stack, which aborts the process rather than returning an error.
 pub(crate) const MAX_NESTING: usize = 128;
 
+/// How many errors one parse records. Input such as `$("A" + ` repeated
+/// raises an error every few tokens, which would otherwise grow without bound.
+const MAX_ERRORS: usize = 64;
+
 impl<'a> Parser<'a> {
     pub(crate) fn new(input: &'a str) -> Self {
         let mut lexer = lexer::Lexer::new(input);
@@ -102,6 +109,7 @@ impl<'a> Parser<'a> {
             errors: Vec::new(),
             byte_pos: 0,
             pattern_follows: std::cell::OnceCell::new(),
+            map_comprehension: std::cell::OnceCell::new(),
             depth: 0,
             halted: None,
             key_colon: None,
@@ -126,7 +134,7 @@ impl<'a> Parser<'a> {
         }
         if self.depth + weight > MAX_NESTING {
             let start = self.byte_pos;
-            self.errors.push(CypherError {
+            self.push_error(CypherError {
                 kind: ErrorKind::NestingTooDeep { limit: MAX_NESTING },
                 span: Span::new(start, start + self.current_len),
                 source_label: None,
@@ -164,6 +172,12 @@ impl<'a> Parser<'a> {
             .get(&offset)
             .copied()
             .unwrap_or(false)
+    }
+
+    /// The map comprehension lookahead answers for the whole input.
+    pub(crate) fn map_comprehension_table(&self) -> &grammar::expr::MapComprehensionTable {
+        self.map_comprehension
+            .get_or_init(|| grammar::expr::map_comprehension_table(self.input))
     }
 
     /// Parse the root node (`SOURCE_FILE`) of the grammar.
@@ -339,6 +353,7 @@ impl<'a> Parser<'a> {
             errors: Vec::new(),
             byte_pos: self.byte_pos,
             pattern_follows: std::cell::OnceCell::new(),
+            map_comprehension: std::cell::OnceCell::new(),
             depth: 0,
             halted: None,
             key_colon: None,
@@ -472,7 +487,7 @@ impl<'a> Parser<'a> {
         let mut normalized = expected.to_vec();
         normalized.sort();
         normalized.dedup();
-        self.errors.push(CypherError {
+        self.push_error(CypherError {
             kind: ErrorKind::UnexpectedToken {
                 expected: normalized,
                 found,
@@ -491,10 +506,21 @@ impl<'a> Parser<'a> {
         let start = self.byte_pos;
 
         if len > 0 {
-            self.builder.token(
-                CypherLang::kind_to_raw(kind),
-                &self.input[start..start + len],
-            );
+            let text = &self.input[start..start + len];
+            // The lexer runs a `/*` without `*/` to the end of input.
+            if kind == SyntaxKind::COMMENT
+                && text.starts_with("/*")
+                && (len < 4 || !text.ends_with("*/"))
+            {
+                self.push_error(CypherError {
+                    kind: ErrorKind::UnterminatedComment,
+                    span: Span::new(start, start + 2),
+                    source_label: None,
+                    notes: Vec::new(),
+                    source: None,
+                });
+            }
+            self.builder.token(CypherLang::kind_to_raw(kind), text);
         }
 
         self.byte_pos += len;
@@ -507,6 +533,21 @@ impl<'a> Parser<'a> {
                 self.current_kind = SyntaxKind::ERROR;
                 self.current_len = 0;
             }
+        }
+    }
+
+    /// Records `err`, up to [`MAX_ERRORS`]; the last one recorded says that
+    /// later errors are dropped.
+    fn push_error(&mut self, mut err: CypherError) {
+        if self.errors.len() + 1 == MAX_ERRORS {
+            err.notes.push(Note {
+                span: Span::new(0, 0),
+                message: Cow::Borrowed("too many errors; later errors are not reported"),
+                level: NoteLevel::Info,
+            });
+        }
+        if self.errors.len() < MAX_ERRORS {
+            self.errors.push(err);
         }
     }
 

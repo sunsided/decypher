@@ -2200,58 +2200,93 @@ fn map_comprehension_follows(p: &Parser) -> bool {
     match next() {
         Some(SyntaxKind::KW_IN) => true,
         Some(SyntaxKind::COLON) => {
-            is_name(next()) && next() == Some(SyntaxKind::KW_IN) && pipe_then_colon_follows(next)
+            is_name(next())
+                && next() == Some(SyntaxKind::KW_IN)
+                && p.map_comprehension_table()
+                    .pipe_then_colon
+                    .contains(&p.byte_pos)
         }
         _ => false,
     }
 }
 
-/// Whether the significant tokens from `next` hold a `|` and then a `:`, both
-/// at depth 0, before the `}` that closes the enclosing braces. A `,` at
-/// depth 0 ends the search, as it separates map literal entries.
-fn pipe_then_colon_follows(mut next: impl FnMut() -> Option<SyntaxKind>) -> bool {
-    let mut depth = 0usize;
-    let mut seen_pipe = false;
-    while let Some(kind) = next() {
-        match kind {
-            SyntaxKind::L_PAREN | SyntaxKind::L_BRACKET | SyntaxKind::L_BRACE => depth += 1,
-            SyntaxKind::R_PAREN | SyntaxKind::R_BRACKET | SyntaxKind::R_BRACE if depth == 0 => {
-                return false;
+/// The answers of the map comprehension lookaheads for every `{` and `|` in
+/// the input, from one pass with a stack. Scanning ahead from each `{` or `|`
+/// instead is quadratic when they nest or repeat (`{k: v IN {k: v IN …`).
+#[derive(Default)]
+pub(crate) struct MapComprehensionTable {
+    /// The offsets of the `{`s whose braces hold a `|` and then a `:`, both
+    /// at the braces' own depth, before any `,` at that depth.
+    pub(crate) pipe_then_colon: std::collections::HashSet<usize>,
+    /// For each `|`, keyed by its offset: the offset of the first `:` after it
+    /// at the same depth, before the enclosing brackets close.
+    pub(crate) colon_after_pipe: std::collections::HashMap<usize, usize>,
+}
+
+/// Builds the [`MapComprehensionTable`] of `input`.
+pub(crate) fn map_comprehension_table(input: &str) -> MapComprehensionTable {
+    /// The scan state of one open bracket (or of the top level).
+    #[derive(Default)]
+    struct Frame {
+        /// The offset of the `{`, or `None` for other brackets.
+        brace: Option<usize>,
+        /// Whether a `|` was seen at this depth before any `,`.
+        seen_pipe: bool,
+        /// Whether a `,` or the `:` after a `|` ended the brace's search.
+        done: bool,
+        /// The offsets of the `|`s at this depth still waiting for a `:`.
+        pipes: Vec<usize>,
+    }
+
+    let mut table = MapComprehensionTable::default();
+    let mut lexer = crate::parser::lexer::Lexer::new(input);
+    let mut frames = vec![Frame::default()];
+    while let Some(tok) = lexer.advance() {
+        let start = lexer.position() - tok.text_len;
+        match tok.kind {
+            SyntaxKind::L_PAREN | SyntaxKind::L_BRACKET | SyntaxKind::L_BRACE => {
+                frames.push(Frame {
+                    brace: (tok.kind == SyntaxKind::L_BRACE).then_some(start),
+                    ..Frame::default()
+                });
             }
-            SyntaxKind::R_PAREN | SyntaxKind::R_BRACKET | SyntaxKind::R_BRACE => depth -= 1,
-            SyntaxKind::COMMA if depth == 0 => return false,
-            SyntaxKind::PIPE if depth == 0 => seen_pipe = true,
-            SyntaxKind::COLON if depth == 0 && seen_pipe => return true,
-            _ => {}
+            SyntaxKind::R_PAREN | SyntaxKind::R_BRACKET | SyntaxKind::R_BRACE => {
+                if frames.len() > 1 {
+                    frames.pop();
+                } else {
+                    frames[0].pipes.clear();
+                }
+            }
+            kind => {
+                let frame = frames.last_mut().expect("the top level frame stays");
+                match kind {
+                    SyntaxKind::COMMA => frame.done = true,
+                    SyntaxKind::PIPE => {
+                        frame.seen_pipe = true;
+                        frame.pipes.push(start);
+                    }
+                    SyntaxKind::COLON => {
+                        if let Some(brace) = frame.brace.filter(|_| frame.seen_pipe && !frame.done)
+                        {
+                            table.pipe_then_colon.insert(brace);
+                            frame.done = true;
+                        }
+                        for pipe in frame.pipes.drain(..) {
+                            table.colon_after_pipe.insert(pipe, start);
+                        }
+                    }
+                    _ => {}
+                }
+            }
         }
     }
 
-    false
+    table
 }
 
 /// Whether `kind` is an identifier token, plain or quoted.
 fn is_name_token(kind: SyntaxKind) -> bool {
     matches!(kind, SyntaxKind::IDENT | SyntaxKind::ESCAPED_IDENT)
-}
-
-/// The byte offset of the first `:` at depth 0 after the current token, or
-/// `None` when there is none before the enclosing brackets close.
-fn first_depth0_colon(p: &Parser) -> Option<usize> {
-    let mut lx = p.lexer.clone();
-    let mut depth = 0usize;
-    while let Some(tok) = lx.advance() {
-        match tok.kind {
-            SyntaxKind::L_PAREN | SyntaxKind::L_BRACKET | SyntaxKind::L_BRACE => depth += 1,
-            SyntaxKind::R_PAREN | SyntaxKind::R_BRACKET | SyntaxKind::R_BRACE if depth == 0 => {
-                return None;
-            }
-            SyntaxKind::R_PAREN | SyntaxKind::R_BRACKET | SyntaxKind::R_BRACE => depth -= 1,
-            SyntaxKind::COLON if depth == 0 => return Some(lx.position() - tok.text_len),
-            _ => {}
-        }
-    }
-
-    None
 }
 
 /// Cypher 25's map comprehension, in its list form
@@ -2276,7 +2311,12 @@ fn parse_map_comprehension(p: &mut Parser) {
     p.skip_trivia();
     let key_colon = p
         .at(SyntaxKind::PIPE)
-        .then(|| first_depth0_colon(p))
+        .then(|| {
+            p.map_comprehension_table()
+                .colon_after_pipe
+                .get(&p.byte_pos)
+                .copied()
+        })
         .flatten();
     p.expect(SyntaxKind::PIPE);
     p.skip_trivia();

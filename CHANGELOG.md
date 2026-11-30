@@ -427,6 +427,30 @@ are marked **Breaking** below.
 - The statement loop no longer skips the rest of a schema command up to the
   next `;`: an unparsed tail (`DROP INDEX idx garbage`) is a syntax error
   (#188).
+- Displaying the diagnostics of `parse_all` panicked when a second error
+  followed the first ("end byte index 17 is out of bounds" for
+  `RETURN ); RETURN )`): later errors kept the re-parsed rest as their
+  source. They now carry the whole input, their notes move with them, and
+  `Span::snippet_line` clamps a span that does not fit its source.
+- Parsing was quadratic on input that opens many `{`s
+  (`{k: v IN {k: v IN …`, `{x IN [1] | 1 {x IN …`): deciding whether a map
+  comprehension follows scanned to the end of input at every `{`. The
+  answers now come from one pass.
+- A block comment without `*/` is an `UnterminatedComment` error at the
+  `/*`; `RETURN 1 /* MATCH (n) DELETE n` parsed as `RETURN 1`.
+- `\u` escapes take exactly 4 hex digits and `\U` exactly 8, as in Neo4j:
+  `'\u000A0041'` is a newline then `0041`, not U+A0041. Fewer digits are an
+  `InvalidEscape` error.
+- Nested `reduce(…)` and quantified path groups (`((a)-->(b)){1,2}`)
+  overflowed a 2 MB stack in debug builds about 90 levels deep, below the
+  nesting limit. Their AST builders now keep the frames on the recursive
+  path small, so the deepest accepted input fits again (about 1.3 MB).
+- Multi-error recovery (`parse_all`) resynchronised at a `;` inside a
+  backtick-quoted name or an interpolated string, and at a clause keyword
+  inside a string; it also missed lower-case keywords. It now uses the
+  lexer.
+- The parser records at most 64 errors per parse, the last with a note that
+  later errors are dropped; garbage input made one error every few tokens.
 
 ## [0.4.2] - 2026-11-30
 
