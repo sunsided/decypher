@@ -2134,6 +2134,7 @@ fn parse_match_clause(p: &mut Parser) {
     p.skip_trivia();
     p.expect(SyntaxKind::KW_MATCH);
     p.skip_trivia();
+    parse_match_mode(p);
     parse_pattern(p);
     p.skip_trivia();
     while p.at_bare_word("USING") {
@@ -2149,6 +2150,31 @@ fn parse_match_clause(p: &mut Parser) {
         p.skip_trivia();
     }
     p.builder.finish_node();
+}
+
+/// Neo4j's `matchMode`: `REPEATABLE (ELEMENT [BINDINGS] | ELEMENTS)` or
+/// `DIFFERENT (RELATIONSHIP [BINDINGS] | RELATIONSHIPS)`. The words stay
+/// tokens of the `MATCH_CLAUSE`; a variable named `repeatable` or
+/// `different` is not followed by them.
+fn parse_match_mode(p: &mut Parser) {
+    let words = peek_texts(p, 1);
+    let next = words.first().map(|w| w.to_ascii_uppercase());
+    let mode = (p.at_bare_word("REPEATABLE")
+        && matches!(next.as_deref(), Some("ELEMENT" | "ELEMENTS")))
+        || (p.at_bare_word("DIFFERENT")
+            && matches!(next.as_deref(), Some("RELATIONSHIP" | "RELATIONSHIPS")));
+    if !mode {
+        return;
+    }
+    p.bump();
+    p.skip_trivia();
+    let singular = p.at_bare_word("ELEMENT") || p.at_bare_word("RELATIONSHIP");
+    p.bump();
+    p.skip_trivia();
+    if singular && p.at_bare_word("BINDINGS") {
+        p.bump();
+        p.skip_trivia();
+    }
 }
 
 /// A planner hint (Neo4j's `hint`): `USING [TEXT | RANGE | POINT | BTREE]
@@ -2618,32 +2644,49 @@ fn parse_pattern_part(p: &mut Parser) {
 }
 
 /// Whether the parser is at a GQL path selector (`ANY SHORTEST`,
-/// `SHORTEST 2 GROUPS`, `ALL`, …) at the start of a pattern part.
+/// `SHORTEST 2 GROUPS`, `ALL`, `TRAIL`, …) at the start of a pattern part.
 ///
 /// `ANY` and `ALL` are keywords and cannot start a node pattern. `SHORTEST`
-/// is a selector only before a count or `GROUPS`, so a variable called
-/// `shortest` still parses.
+/// is a selector only before a count, a parameter, a path mode or `GROUPS`,
+/// and a path mode only before `(` or `PATH[S]`, so variables with those
+/// names still parse.
 fn at_path_selector(p: &Parser) -> bool {
     if p.at(SyntaxKind::KW_ANY) || p.at(SyntaxKind::KW_ALL) {
         return true;
     }
-    p.at_bare_word("shortest")
-        && matches!(
+    if p.at_bare_word("shortest") {
+        return matches!(
             p.peek_next_non_trivia(),
-            Some(SyntaxKind::INTEGER | SyntaxKind::IDENT)
-        )
+            Some(SyntaxKind::INTEGER | SyntaxKind::IDENT | SyntaxKind::DOLLAR)
+        );
+    }
+    at_path_mode(p)
+        && (p.peek_next_non_trivia() == Some(SyntaxKind::L_PAREN)
+            || peek_texts(p, 1)
+                .first()
+                .is_some_and(|w| w.eq_ignore_ascii_case("PATH") || w.eq_ignore_ascii_case("PATHS")))
 }
 
-/// Parses a GQL path selector into a `PATH_SELECTOR` node:
+/// Whether the current word is a path mode: `WALK`, `TRAIL` or `ACYCLIC`.
+fn at_path_mode(p: &Parser) -> bool {
+    ["WALK", "TRAIL", "ACYCLIC"]
+        .iter()
+        .any(|m| p.at_bare_word(m))
+}
+
+/// Parses a GQL path selector into a `PATH_SELECTOR` node (Neo4j's
+/// `pathPatternPrefix`):
 ///
-/// - `ALL`, `ANY [k]`
+/// - `ALL`, `ANY [k]`, or only a path mode
 /// - `ALL SHORTEST`, `ANY SHORTEST`
-/// - `SHORTEST k`, `SHORTEST [k] GROUP[S]`
+/// - `SHORTEST k`, `SHORTEST [k] … GROUP[S]`
 ///
-/// Each form can end with `PATH` or `PATHS`. The count is a plain
-/// `INTEGER` token.
+/// Each form can go on with a path mode (`WALK`, `TRAIL`, `ACYCLIC`) and
+/// `PATH` or `PATHS`, before the `GROUP[S]` of `SHORTEST`. The count is an
+/// integer or a parameter.
 fn parse_path_selector(p: &mut Parser) {
     p.start_node(SyntaxKind::PATH_SELECTOR);
+    let mut shortest_counted = None;
     if p.at(SyntaxKind::KW_ALL) || p.at(SyntaxKind::KW_ANY) {
         let any = p.at(SyntaxKind::KW_ANY);
         p.bump();
@@ -2651,17 +2694,27 @@ fn parse_path_selector(p: &mut Parser) {
         if p.at_bare_word("shortest") {
             p.bump();
             p.skip_trivia();
-        } else if any && p.at(SyntaxKind::INTEGER) {
+        } else if any && (p.at(SyntaxKind::INTEGER) || p.at(SyntaxKind::DOLLAR)) {
             parse_selector_count(p);
         }
-    } else {
-        // `SHORTEST`, checked by `at_path_selector`.
+    } else if p.at_bare_word("shortest") {
         p.bump();
         p.skip_trivia();
-        let counted = p.at(SyntaxKind::INTEGER);
+        let counted = p.at(SyntaxKind::INTEGER) || p.at(SyntaxKind::DOLLAR);
         if counted {
             parse_selector_count(p);
         }
+        shortest_counted = Some(counted);
+    }
+    if at_path_mode(p) {
+        p.bump();
+        p.skip_trivia();
+    }
+    if p.at_bare_word("path") || p.at_bare_word("paths") {
+        p.bump();
+        p.skip_trivia();
+    }
+    if let Some(counted) = shortest_counted {
         if p.at_bare_word("groups") || p.at_bare_word("group") {
             p.bump();
             p.skip_trivia();
@@ -2672,17 +2725,19 @@ fn parse_path_selector(p: &mut Parser) {
             );
         }
     }
-    if p.at_bare_word("path") || p.at_bare_word("paths") {
-        p.bump();
-    }
     p.builder.finish_node();
 }
 
-/// Parses the path count of a path selector into a `NUMBER_LITERAL` node.
+/// Parses the path count of a path selector: an integer in a
+/// `NUMBER_LITERAL` node, or a parameter.
 fn parse_selector_count(p: &mut Parser) {
-    p.start_node(SyntaxKind::NUMBER_LITERAL);
-    p.bump();
-    p.builder.finish_node();
+    if p.at(SyntaxKind::DOLLAR) {
+        parse_atom(p);
+    } else {
+        p.start_node(SyntaxKind::NUMBER_LITERAL);
+        p.bump();
+        p.builder.finish_node();
+    }
     p.skip_trivia();
 }
 

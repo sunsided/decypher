@@ -7,7 +7,7 @@
 
 use std::num::NonZeroU32;
 
-use super::arena::{BindingId, ExprId, LabelId, RelTypeId};
+use super::arena::{BindingId, ExprId, LabelId, ParameterId, RelTypeId};
 
 /// A normalised, flattened graph pattern.
 ///
@@ -131,6 +131,9 @@ pub struct PathPattern {
     pub binding: Option<BindingId>,
     /// Which of the matching paths to keep.
     pub selector: PathSelector,
+    /// The path mode written with the selector, or `None` for the default
+    /// of the match mode.
+    pub mode: Option<PathMode>,
     /// Ordered node indices that form the path.
     pub nodes: Vec<NodeIndex>,
     /// Ordered relationship indices that form the path.
@@ -190,12 +193,33 @@ pub enum PathSelector {
     /// All matching paths: a plain pattern, or `ALL`.
     All,
     /// Any `k` matching paths (`ANY k`).
-    Any(NonZeroU32),
+    Any(PathCount),
     /// The `k` shortest paths (`SHORTEST k`). Paths of equal length are
     /// chosen in no particular order.
-    Shortest(NonZeroU32),
+    Shortest(PathCount),
     /// All paths of the `k` shortest lengths (`SHORTEST k GROUPS`).
-    ShortestGroups(NonZeroU32),
+    ShortestGroups(PathCount),
+}
+
+/// The `k` of a path selector.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PathCount {
+    /// A count written as an integer, or the `1` of a selector without one.
+    Fixed(NonZeroU32),
+    /// A count given as a parameter (`SHORTEST $k`), known when the query
+    /// runs.
+    Parameter(ParameterId),
+}
+
+/// A path mode (Cypher 25): which paths a pattern part may match.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PathMode {
+    /// `WALK`: nodes and relationships may repeat.
+    Walk,
+    /// `TRAIL`: no relationship repeats.
+    Trail,
+    /// `ACYCLIC`: no node repeats.
+    Acyclic,
 }
 
 /// Traversal direction of a relationship in the normalised pattern.

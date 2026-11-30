@@ -322,6 +322,11 @@ impl ToCypher for Match {
         } else {
             write!(w, "MATCH ")?;
         }
+        match self.mode {
+            None => {}
+            Some(MatchMode::RepeatableElements) => write!(w, "REPEATABLE ELEMENTS ")?,
+            Some(MatchMode::DifferentRelationships) => write!(w, "DIFFERENT RELATIONSHIPS ")?,
+        }
         self.pattern.write_cypher(w)?;
         for hint in &self.hints {
             write!(w, " ")?;
@@ -718,8 +723,8 @@ impl ToCypher for PatternPart {
         let function = match selector.kind {
             PathSelectorKind::ShortestPathFunction => "shortestPath",
             PathSelectorKind::AllShortestPathsFunction => "allShortestPaths",
-            kind => {
-                write_selector_prefix(w, kind)?;
+            _ => {
+                write_selector_prefix(w, selector)?;
                 return self.anonymous.write_cypher(w);
             }
         };
@@ -733,19 +738,38 @@ impl ToCypher for PatternPart {
 ///
 /// The function forms (`shortestPath(…)`) are written by the caller, which
 /// wraps the path in them.
-fn write_selector_prefix(w: &mut dyn fmt::Write, kind: PathSelectorKind) -> fmt::Result {
-    match kind {
+fn write_selector_prefix(w: &mut dyn fmt::Write, selector: &PathSelector) -> fmt::Result {
+    // The path mode follows the selector and comes before `GROUPS`.
+    let mode = match selector.mode {
+        None => "",
+        Some(PathMode::Walk) => "WALK ",
+        Some(PathMode::Trail) => "TRAIL ",
+        Some(PathMode::Acyclic) => "ACYCLIC ",
+    };
+    match &selector.kind {
         PathSelectorKind::ShortestPathFunction | PathSelectorKind::AllShortestPathsFunction => {
             Ok(())
         }
-        PathSelectorKind::All => write!(w, "ALL "),
-        PathSelectorKind::Any { count: None } => write!(w, "ANY "),
-        PathSelectorKind::Any { count: Some(k) } => write!(w, "ANY {k} "),
-        PathSelectorKind::AnyShortest => write!(w, "ANY SHORTEST "),
-        PathSelectorKind::AllShortest => write!(w, "ALL SHORTEST "),
-        PathSelectorKind::Shortest { count } => write!(w, "SHORTEST {count} "),
-        PathSelectorKind::ShortestGroups { count: None } => write!(w, "SHORTEST GROUPS "),
-        PathSelectorKind::ShortestGroups { count: Some(k) } => write!(w, "SHORTEST {k} GROUPS "),
+        PathSelectorKind::Unspecified => write!(w, "{mode}"),
+        PathSelectorKind::All => write!(w, "ALL {mode}"),
+        PathSelectorKind::Any { count: None } => write!(w, "ANY {mode}"),
+        PathSelectorKind::Any { count: Some(k) } => write!(w, "ANY {k} {mode}"),
+        PathSelectorKind::AnyShortest => write!(w, "ANY SHORTEST {mode}"),
+        PathSelectorKind::AllShortest => write!(w, "ALL SHORTEST {mode}"),
+        PathSelectorKind::Shortest { count } => write!(w, "SHORTEST {count} {mode}"),
+        PathSelectorKind::ShortestGroups { count: None } => write!(w, "SHORTEST {mode}GROUPS "),
+        PathSelectorKind::ShortestGroups { count: Some(k) } => {
+            write!(w, "SHORTEST {k} {mode}GROUPS ")
+        }
+    }
+}
+
+impl fmt::Display for SelectorCount {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            SelectorCount::Literal(k) => write!(f, "{k}"),
+            SelectorCount::Parameter(p) => write!(f, "{}", p.to_cypher()),
+        }
     }
 }
 
