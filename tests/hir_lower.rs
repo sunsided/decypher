@@ -1253,7 +1253,7 @@ fn analyze_local_definitions() {
             "FUNCTION",
         ),
         (
-            "WITH 1 AS k CALL { DEFINE FUNCTION f(x = k) = x RETURN f() AS y } RETURN y",
+            "WITH 1 AS k CALL (k) { DEFINE FUNCTION f(x = k) = x RETURN f() AS y } RETURN y",
             "FUNCTION",
         ),
     ] {
@@ -1667,6 +1667,110 @@ fn analyze_keeps_clause_order() {
         names("MATCH (b) WITH b SET b.x = 1 MATCH (c) RETURN c")
             == ["Match", "Project", "Set", "Match", "Project", "Return"]
     );
+}
+
+/// `CALL { … }` without a scope clause imports only what its importing
+/// `WITH` names: "Variables from the outer scope must be explicitly imported
+/// into the inner scope of the CALL subquery" (Cypher 25 manual).
+///
+/// Unit: `analyze()` and `sema::analyze()` / `CALL { … }` imports
+/// Precondition: Scope-less subqueries with and without an importing `WITH`,
+///               per `UNION` branch, with a scope clause, and with `EXISTS`.
+/// Expectation: Only imported variables are visible; an inner `MATCH (a)`
+///              binds a fresh `a`; `EXISTS { … }` still sees outer variables.
+#[test]
+fn analyze_call_subquery_imports_explicitly() {
+    use decypher::ErrorKind;
+    let imported = |query: &str| -> usize {
+        let hir = analyze(query).unwrap_or_else(|e| panic!("query: {query}, got: {e}"));
+        let ast = decypher::parse(query).unwrap();
+        check!(decypher::sema::analyze(&ast).is_ok(), "query: {query}");
+        hir.parts
+            .iter()
+            .flat_map(|part| &part.operations)
+            .find_map(|op| match op {
+                Operation::CallSubquery(call) => Some(call.imported_bindings.len()),
+                _ => None,
+            })
+            .unwrap()
+    };
+    check!(imported("MATCH (a) CALL { MATCH (a)-->(b) RETURN b } RETURN b") == 0);
+    check!(imported("MATCH (a), (c) CALL { WITH a MATCH (a)-->(b) RETURN b } RETURN b") == 1);
+    check!(imported("MATCH (a), (c) CALL { WITH a, c RETURN 1 AS x } RETURN x") == 2);
+    check!(imported("MATCH (a) CALL { WITH 1 AS y RETURN y } RETURN y") == 0);
+    check!(imported("MATCH (a) CALL { WITH * RETURN 1 AS y } RETURN y") == 0);
+    check!(imported("MATCH (a), (c) CALL (*) { RETURN a.x AS y } RETURN y") == 2);
+    check!(imported("MATCH (a) CALL (a) { WITH a WHERE a.x > 1 RETURN a.x AS y } RETURN y") == 1);
+    check!(
+        imported(
+            "MATCH (a) CALL { WITH a MATCH (m) WHERE EXISTS { MATCH (a)-->(m) } RETURN m } RETURN m"
+        ) == 1
+    );
+    check!(
+        imported("MATCH (a) CALL { WITH a RETURN a.x AS y UNION WITH a RETURN a.z AS y } RETURN y")
+            == 1
+    );
+
+    let unresolved = |query: &str| {
+        let error = analyze(query).unwrap_err();
+        check!(
+            matches!(&error.kind, ErrorKind::UnresolvedVariable { name } if name == "a"),
+            "query: {query}, got: {error}"
+        );
+        let ast = decypher::parse(query).unwrap();
+        let errors = decypher::sema::analyze(&ast).unwrap_err().errors;
+        check!(
+            matches!(&errors[0].kind, ErrorKind::UnresolvedVariable { name } if name == "a"),
+            "query: {query}, got: {errors:?}"
+        );
+    };
+    unresolved("MATCH (a) CALL { RETURN a.x AS z } RETURN z");
+    // Each `UNION` branch imports on its own.
+    unresolved("MATCH (a) CALL { WITH a RETURN a.x AS y UNION RETURN a.z AS y } RETURN y");
+    // A `WITH` after the first clause does not import.
+    unresolved("MATCH (a) CALL { UNWIND [1] AS x WITH a RETURN a.x AS y } RETURN y");
+}
+
+/// An importing `WITH` "can consist only of direct references to outside
+/// variables", and "It is not possible to follow an importing WITH clause
+/// with any of the following clauses: DISTINCT, ORDER BY, WHERE, SKIP, and
+/// LIMIT" (Cypher 25 manual).
+///
+/// Unit: `analyze()` and `sema::analyze()` / importing `WITH`
+/// Precondition: Importing `WITH`s that mix in expressions, aliases or `*`,
+///               or have `WHERE`, `ORDER BY`, `SKIP`, `LIMIT` or `DISTINCT`.
+/// Expectation: `InvalidClauseComposition` at the `WITH`, from both passes.
+#[test]
+fn analyze_rejects_invalid_importing_with() {
+    use decypher::ErrorKind;
+    for query in [
+        "MATCH (n) CALL { WITH n, 1 AS x RETURN x } RETURN x",
+        "MATCH (n) CALL { WITH n, n.x AS x RETURN x } RETURN x",
+        "MATCH (n) CALL { WITH *, n RETURN n.x AS x } RETURN x",
+        "MATCH (n) CALL { WITH n WHERE n.x > 1 RETURN n.x AS x } RETURN x",
+        "MATCH (n) CALL { WITH n ORDER BY n.x RETURN n.x AS x } RETURN x",
+        "MATCH (n) CALL { WITH n SKIP 1 RETURN n.x AS x } RETURN x",
+        "MATCH (n) CALL { WITH n LIMIT 1 RETURN n.x AS x } RETURN x",
+        "MATCH (n) CALL { WITH DISTINCT n RETURN n.x AS x } RETURN x",
+        "MATCH (n) CALL { RETURN 1 AS x UNION WITH n WHERE n.x > 1 RETURN 2 AS x } RETURN x",
+    ] {
+        let at = query.find("WITH").unwrap();
+        let error = analyze(query).unwrap_err();
+        check!(
+            matches!(error.kind, ErrorKind::InvalidClauseComposition { .. }),
+            "query: {query}, got: {error}"
+        );
+        check!(error.span.start == at, "query: {query}");
+        let ast = decypher::parse(query).unwrap();
+        let errors = decypher::sema::analyze(&ast).unwrap_err().errors;
+        check!(
+            errors.iter().any(
+                |e| matches!(e.kind, ErrorKind::InvalidClauseComposition { .. })
+                    && e.span.start == at
+            ),
+            "query: {query}, got: {errors:?}"
+        );
+    }
 }
 
 /// `MATCH (n) SET n[$key] = $value RETURN n` lowers to a SetDynamicProperty item.

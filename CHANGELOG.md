@@ -43,6 +43,19 @@ are marked **Breaking** below.
 
 ### Fixed
 
+- **Breaking:** `CALL { … }` without a scope clause sees only the outer
+  variables its leading importing `WITH` names, as the Cypher 25 and
+  Cypher 5 manuals require ("Variables from the outer scope must be
+  explicitly imported"); it used to see all of them. `MATCH (a) CALL {
+  RETURN a.x AS z } RETURN z` is now an unresolved-variable error, and in
+  `MATCH (a) CALL { MATCH (a)-->(b) RETURN b } RETURN b` the inner `a` is a
+  new variable. Each `UNION` branch imports on its own; `WITH *` imports
+  nothing. An importing `WITH` that mixes in other items (`WITH n, 1 AS x`)
+  or has `DISTINCT`, `ORDER BY`, `WHERE`, `SKIP` or `LIMIT` is an
+  `InvalidClauseComposition` error. `EXISTS`, `COUNT` and `COLLECT`
+  subqueries still see outer variables. New variant:
+  `sema::SemaError::InvalidClauseComposition`.
+
 - A clause after `RETURN` (`MATCH (n) RETURN n CREATE (m)`) is an
   `InvalidClauseComposition` error; it used to be moved before the `RETURN`.
 
