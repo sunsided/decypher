@@ -452,6 +452,22 @@ impl<'ast> Visit<'ast> for NameResolver<'_> {
         // them and then replaces the scope), but nothing it binds leaks out
         // except the columns it returns.
         let outer = self.scopes.clone();
+        // `CALL (a, b) { … }` sees only `a` and `b`; `CALL () { … }` nothing.
+        if let Some(SubqueryScope::Variables(vars)) = &node.scope {
+            let mut scope = ScopeStack::new();
+            for var in vars {
+                match outer.resolve(&var.name.name) {
+                    Some((entry, _)) => {
+                        let _ = scope.bind(&var.name.name, entry.kind, var.name.span);
+                    }
+                    None => self.emit(SemaError::UnresolvedVariable {
+                        name: var.name.name.clone(),
+                        span: var.name.span,
+                    }),
+                }
+            }
+            self.scopes = scope;
+        }
         self.visit_regular_query(&node.query);
         self.scopes = outer;
         for (name, span) in node.query.returned_columns() {

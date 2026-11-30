@@ -592,6 +592,116 @@ fn analyze_updates_before_finish() {
     }
 }
 
+/// `CALL (n) { … }` imports only the listed variables; `CALL () { … }` none,
+/// `CALL (*) { … }` all of them (#167).
+///
+/// Unit: `analyze()`
+/// Precondition: Two variables in scope; each scope form; a body using an
+///               unlisted variable; an unknown variable in the scope.
+/// Expectation: 1, 0 and 2 imported bindings; the other two fail with an
+///              unknown variable.
+#[test]
+fn analyze_call_subquery_scope() {
+    let imported = |query: &str| {
+        let hir = analyze(query).unwrap();
+        hir.parts[0]
+            .operations
+            .iter()
+            .find_map(|op| match op {
+                Operation::CallSubquery(c) => Some(c.imported_bindings.len()),
+                _ => None,
+            })
+            .expect("a CALL subquery")
+    };
+    check!(imported("MATCH (n), (m) CALL (n) { RETURN 1 AS x } RETURN x") == 1);
+    check!(imported("MATCH (n), (m) CALL () { RETURN 1 AS x } RETURN x") == 0);
+    check!(imported("MATCH (n), (m) CALL (*) { RETURN 1 AS x } RETURN x") == 2);
+    check!(analyze("MATCH (n), (m) CALL (n) { RETURN m.x AS x } RETURN x").is_err());
+    check!(analyze("MATCH (n) CALL (q) { RETURN 1 AS x } RETURN x").is_err());
+}
+
+/// A simple `CASE` with an extended `WHEN` lowers as a searched one: the
+/// extended operand tests the `CASE` operand, a plain one compares with `=`
+/// (#166).
+///
+/// Unit: `analyze()`
+/// Precondition: `CASE 7 WHEN 1 THEN … WHEN > 5 THEN …`, and a `CASE` whose
+///               alternatives are all plain values.
+/// Expectation: No scrutinee; both `WHEN`s are comparisons whose left operand
+///              is the literal 7, with `=` and `>`. A plain simple `CASE`
+///              keeps its scrutinee.
+#[test]
+fn analyze_extended_case() {
+    use decypher::hir::expr::ComparisonOperator;
+    let hir = analyze("RETURN CASE 7 WHEN 1 THEN 'a' WHEN > 5 THEN 'b' END AS x").unwrap();
+    let ExprKind::Case(case) = find_first_project_expression(&hir) else {
+        panic!("expected a CASE");
+    };
+    check!(case.scrutinee.is_none());
+    let ops: Vec<_> = case
+        .alternatives
+        .iter()
+        .map(|alt| match &hir.arenas.expressions.get(alt.when).kind {
+            ExprKind::Comparison { left, operators } => {
+                check!(matches!(
+                    hir.arenas.expressions.get(*left).kind,
+                    ExprKind::Literal(HirLiteral::Integer(7))
+                ));
+                operators[0].0
+            }
+            other => panic!("expected a comparison, got {other:?}"),
+        })
+        .collect();
+    check!(ops == vec![ComparisonOperator::Eq, ComparisonOperator::Gt]);
+
+    let hir = analyze("RETURN CASE 7 WHEN 1 THEN 'a' END AS x").unwrap();
+    let ExprKind::Case(case) = find_first_project_expression(&hir) else {
+        panic!("expected a CASE");
+    };
+    check!(case.scrutinee.is_some());
+}
+
+/// A `CaseOperand` outside a simple `CASE`, which only a hand-built AST can
+/// hold, is a lowering error, not a panic (#166).
+///
+/// Unit: `hir::lower::lower()`
+/// Precondition: `RETURN 1 AS x` with the literal replaced by a `CaseOperand`.
+/// Expectation: `Err`.
+#[test]
+fn lower_stray_case_operand_is_an_error() {
+    use decypher::ast::Expression;
+    use decypher::ast::visit::VisitMut;
+
+    struct Replace;
+    impl VisitMut for Replace {
+        fn visit_expression(&mut self, node: &mut Expression) {
+            *node = Expression::CaseOperand {
+                span: decypher::Span::new(7, 8),
+            };
+        }
+    }
+    let mut query = decypher::parse("RETURN 1 AS x").unwrap();
+    Replace.visit_query(&mut query);
+    check!(decypher::hir::lower::lower(&query, &LowerConfig::default()).is_err());
+}
+
+/// A query that ends in a unit subquery lowers like one that ends in
+/// updates: the call, then `Finish` (#168).
+///
+/// Unit: `analyze()`
+/// Precondition: `UNWIND [1] AS x CALL { WITH x CREATE (:A {x: x}) }`.
+/// Expectation: The part holds a `CallSubquery` and ends with `Finish`.
+#[test]
+fn analyze_unit_subquery_at_end() {
+    let hir = analyze("UNWIND [1] AS x CALL { WITH x CREATE (:A {x: x}) }").unwrap();
+    let ops = &hir.parts.last().unwrap().operations;
+    check!(
+        ops.iter()
+            .any(|op| matches!(op, Operation::CallSubquery(_)))
+    );
+    check!(matches!(ops.last(), Some(Operation::Finish)));
+}
+
 /// `IN TRANSACTIONS` keeps its batch expression, concurrency, retry and the
 /// `REPORT STATUS` variable, which the outer query can return (#169).
 ///
