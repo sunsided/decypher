@@ -1331,6 +1331,65 @@ fn analyze_local_definitions() {
     }
 }
 
+/// `WHEN` branches either all return the same columns or none returns;
+/// Neo4j requires "the number and names of the columns" to be identical in
+/// all parts of a `WHEN`/`ELSE` construct (#222).
+///
+/// Unit: `analyze()`, `sema::analyze()`
+/// Precondition: A branch that returns next to one that does not, in either
+///               order, after `ELSE` or without it, followed by `NEXT`, and
+///               nested in `CALL { … }`, `EXISTS { … }` and a `NEXT` chain;
+///               branches that all return `x`; branches that return nothing.
+/// Expectation: Mixed branches are a `UnionColumnMismatch` in both entry
+///              points; the other queries have no such error.
+#[test]
+fn analyze_when_branch_returns() {
+    use decypher::ErrorKind;
+    let sema_kinds = |query: &str| -> Vec<ErrorKind> {
+        match decypher::sema::analyze(&decypher::parse(query).unwrap()) {
+            Ok(()) => Vec::new(),
+            Err(d) => d.errors.into_iter().map(|e| e.kind).collect(),
+        }
+    };
+    for query in [
+        "WHEN $p THEN RETURN 1 AS x ELSE CREATE ()",
+        "WHEN $p THEN CREATE () ELSE RETURN 1 AS x",
+        "WHEN $p THEN RETURN 1 AS x WHEN $q THEN CREATE ()",
+        "WHEN $p THEN RETURN * ELSE CREATE ()",
+        "WHEN $p THEN RETURN 1 AS x ELSE CREATE () NEXT RETURN x",
+        "CALL { WHEN $p THEN RETURN 1 AS x ELSE CREATE () } RETURN x",
+        "MATCH (n) WHERE EXISTS { WHEN $p THEN MATCH (n)-->(m) RETURN m ELSE MATCH (n) } RETURN n",
+        "RETURN 1 AS y NEXT WHEN $p THEN RETURN y AS x ELSE CREATE ()",
+    ] {
+        let error = analyze(query).unwrap_err();
+        check!(
+            error.kind == ErrorKind::UnionColumnMismatch,
+            "query: {query}"
+        );
+        check!(
+            sema_kinds(query).contains(&ErrorKind::UnionColumnMismatch),
+            "query: {query}"
+        );
+    }
+
+    for query in [
+        "WHEN $p THEN RETURN 1 AS x ELSE RETURN 2 AS x",
+        "WHEN $p THEN RETURN 1 AS x WHEN $q THEN RETURN 2 AS x",
+        "WHEN $p THEN CREATE () ELSE CREATE ()",
+        "WHEN $p THEN CREATE () WHEN $q THEN MERGE ()",
+        "CALL { WHEN $p THEN RETURN 1 AS x ELSE RETURN 2 AS x } RETURN x",
+    ] {
+        check!(sema_kinds(query).is_empty(), "query: {query}");
+        // `WHEN` has no HIR form yet; it must fail for that reason alone.
+        let error = analyze(query).unwrap_err();
+        check!(
+            matches!(&error.kind, ErrorKind::Unsupported { production } if production.contains("WHEN")),
+            "query: {query}, got: {:?}",
+            error.kind
+        );
+    }
+}
+
 /// `MATCH (n) SET n[$key] = $value RETURN n` lowers to a SetDynamicProperty item.
 ///
 /// Unit: `analyze()`
