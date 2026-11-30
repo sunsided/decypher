@@ -5,7 +5,7 @@
 //! the parser constructs the correct AST variants for various query shapes.
 
 use assert2::check;
-use decypher::ast::query::{QueryBody, SinglePartBody};
+use decypher::ast::query::{QueryBody, RegularQuery, SinglePartBody};
 use decypher::parse;
 
 /// A `MATCH … RETURN n` query produces a `SinglePartBody::Return` with one
@@ -143,18 +143,27 @@ fn test_pattern_has_node() {
     }
 }
 
-/// A `UNION` query is represented in the parsed `Query` statement list.
+/// A `UNION` query is one composite statement holding both branches.
 ///
-/// Unit: `parse()` / AST `RegularQuery::unions`
+/// Unit: `parse()` / AST `UnionQuery::unions`
 /// Precondition: Two MATCH/RETURN branches joined by `UNION`.
-/// Expectation: `query.statements.len() >= 1`.
+/// Expectation: One `QueryBody::Composite` statement with one
+///              `RegularQuery::Union` part, whose `unions` holds the second
+///              branch.
 #[test]
 fn test_union_has_two_queries() {
     let query =
         parse("MATCH (n:Person) RETURN n.name UNION MATCH (m:Movie) RETURN m.title;").unwrap();
-    check!(query.statements.len() >= 1);
-    // The UNION creates a RegularQuery with unions
-    // Our current structure stores it in RegularQuery.unions
+    check!(query.statements.len() == 1);
+    let QueryBody::Composite(ns) = &query.statements[0] else {
+        panic!("expected a composite statement");
+    };
+    check!(ns.parts.len() == 1);
+    let RegularQuery::Union(union) = &ns.parts[0] else {
+        panic!("expected a UNION query");
+    };
+    check!(union.unions.len() == 1);
+    check!(!union.unions[0].all);
 }
 
 /// A parsed query's top-level span is a non-empty range.

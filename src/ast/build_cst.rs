@@ -173,24 +173,7 @@ fn clause_keyword(c: &Clause) -> &'static str {
 fn ends_in_unit_subquery(reading: &[ast_c::ReadingClause]) -> bool {
     matches!(
         reading.last(),
-        Some(ast_c::ReadingClause::CallSubquery(call)) if !returns_rows(&call.query)
-    )
-}
-
-/// Whether a subquery ends in a `RETURN` (`RETURN *` and unaliased items
-/// included): it then returns rows, and is no unit subquery.
-fn returns_rows(query: &ast_c::RegularQuery) -> bool {
-    let body = match &query.single_query.kind {
-        ast_c::SingleQueryKind::SinglePart(sp) => &sp.body,
-        ast_c::SingleQueryKind::MultiPart(mp) => &mp.final_part.body,
-    };
-    matches!(
-        body,
-        ast_c::SinglePartBody::Return(_)
-            | ast_c::SinglePartBody::Updating {
-                return_clause: Some(_),
-                ..
-            }
+        Some(ast_c::ReadingClause::CallSubquery(call)) if call.query.final_return().is_none()
     )
 }
 
@@ -302,12 +285,10 @@ pub fn build_source_file(src: SourceFile) -> Result<ast_c::Query> {
 
 fn build_statement(stmt: Statement) -> Result<Vec<ast_c::QueryBody>> {
     let clauses: Vec<_> = stmt.clauses().collect();
-    if clauses.is_empty() {
-        return Err(internal("empty statement", span_of(stmt.syntax())));
-    }
-
-    if clauses.len() == 1 {
-        match &clauses[0] {
+    if let [clause] = clauses.as_slice()
+        && stmt.syntax().children().count() == 1
+    {
+        match clause {
             Clause::Show(c) => return Ok(vec![ast_c::QueryBody::Show(build_show(c.clone())?)]),
             Clause::Use(c) => return Ok(vec![ast_c::QueryBody::Use(build_use(c.clone())?)]),
             Clause::StandaloneCall(c) => {
@@ -319,39 +300,116 @@ fn build_statement(stmt: Statement) -> Result<Vec<ast_c::QueryBody>> {
         }
     }
 
-    let unions: Vec<_> = stmt.syntax().children().filter_map(Union::cast).collect();
-
-    if !unions.is_empty() {
-        let regular = build_regular_query(&clauses, &unions)?;
-        if regular.unions.is_empty() {
-            Ok(vec![ast_c::QueryBody::SingleQuery(regular.single_query)])
-        } else {
-            Ok(vec![ast_c::QueryBody::Regular(regular)])
-        }
-    } else {
-        let single = build_single_query_from_clauses(clauses)?;
-        Ok(vec![ast_c::QueryBody::SingleQuery(single)])
+    let mut query = build_next_statement(stmt.syntax(), build_single_query_from_clauses)?;
+    // The plain one-query case keeps its own, simpler variant.
+    if let [ast_c::RegularQuery::Union(union)] = query.parts.as_slice()
+        && union.unions.is_empty()
+        && let Some(ast_c::RegularQuery::Union(union)) = query.parts.pop()
+    {
+        return Ok(vec![ast_c::QueryBody::SingleQuery(union.single_query)]);
     }
+    Ok(vec![ast_c::QueryBody::Composite(query)])
 }
 
-fn build_regular_query(clauses: &[Clause], unions: &[Union]) -> Result<ast_c::RegularQuery> {
-    let single_query = build_single_query_from_clauses(clauses.to_vec())?;
-    let mut result_unions = Vec::new();
+/// Builds one [`ast_c::SingleQuery`] from its clauses: the top-level and
+/// `CALL { … }` flavour, or the subquery-expression one.
+type SingleQueryBuilder = fn(Vec<Clause>) -> Result<ast_c::SingleQuery>;
 
-    for union_node in unions {
-        let all = union_node.all_token().is_some();
-        let union_clauses: Vec<_> = union_node.clauses().collect();
-        result_unions.push(ast_c::Union {
-            all,
-            single_query: build_single_query_from_clauses(union_clauses)?,
-            span: span_of(union_node.syntax()),
+/// Builds the queries joined by `NEXT` in `node`: a statement, a braced
+/// query or a subquery. The first query's parts are children of `node`, each
+/// later one is a `NEXT` child.
+fn build_next_statement(
+    node: &crate::syntax::SyntaxNode,
+    build: SingleQueryBuilder,
+) -> Result<ast_c::NextStatement> {
+    let mut parts = vec![build_regular_query(node, build)?];
+    for next in node.children().filter(|n| n.kind() == SyntaxKind::NEXT) {
+        parts.push(build_regular_query(&next, build)?);
+    }
+    Ok(ast_c::NextStatement { parts })
+}
+
+/// Builds the `WHEN` query, or the single query and its `UNION`s, among the
+/// children of `node`.
+fn build_regular_query(
+    node: &crate::syntax::SyntaxNode,
+    build: SingleQueryBuilder,
+) -> Result<ast_c::RegularQuery> {
+    if let Some(when) = node.children().find(|n| n.kind() == SyntaxKind::WHEN_QUERY) {
+        return build_when(&when, build).map(ast_c::RegularQuery::When);
+    }
+    let single_query = build_single_query(node, build)?;
+    let unions = node
+        .children()
+        .filter_map(Union::cast)
+        .map(|union_node| {
+            Ok(ast_c::Union {
+                all: union_node.all_token().is_some(),
+                single_query: build_single_query(union_node.syntax(), build)?,
+                span: span_of(union_node.syntax()),
+            })
+        })
+        .collect::<Result<_>>()?;
+    Ok(ast_c::RegularQuery::Union(ast_c::UnionQuery {
+        single_query,
+        unions,
+    }))
+}
+
+/// Builds `WHEN cond THEN q … [ELSE q]` from a `WHEN_QUERY` node.
+fn build_when(node: &crate::syntax::SyntaxNode, build: SingleQueryBuilder) -> Result<ast_c::When> {
+    let mut branches = Vec::new();
+    let mut else_branch = None;
+    for child in node.children() {
+        match child.kind() {
+            SyntaxKind::WHEN_BRANCH => {
+                // The Pratt parser leaves the root expression last.
+                let condition = child
+                    .children()
+                    .filter_map(Expression::cast)
+                    .last()
+                    .ok_or_else(|| internal("missing condition in WHEN", span_of(&child)))?;
+                branches.push(ast_c::WhenBranch {
+                    condition: build_expression(condition)?,
+                    query: build_single_query(&child, build)?,
+                    span: span_of(&child),
+                });
+            }
+            SyntaxKind::ELSE_BRANCH => else_branch = Some(build_single_query(&child, build)?),
+            _ => {}
+        }
+    }
+    Ok(ast_c::When {
+        branches,
+        else_branch,
+        span: span_of(node),
+    })
+}
+
+/// Builds the single query among the children of `node`: its clauses, or a
+/// braced `QUERY_BLOCK` after an optional `USE`.
+fn build_single_query(
+    node: &crate::syntax::SyntaxNode,
+    build: SingleQueryBuilder,
+) -> Result<ast_c::SingleQuery> {
+    let clauses: Vec<_> = node.children().filter_map(Clause::cast).collect();
+    if let Some(block) = node
+        .children()
+        .find(|n| n.kind() == SyntaxKind::QUERY_BLOCK)
+    {
+        let use_clause = match clauses.as_slice() {
+            [Clause::Use(c)] => Some(build_use(c.clone())?),
+            _ => None,
+        };
+        return Ok(ast_c::SingleQuery {
+            use_clause,
+            kind: ast_c::SingleQueryKind::Block(Box::new(build_next_statement(&block, build)?)),
         });
     }
-
-    Ok(ast_c::RegularQuery {
-        single_query,
-        unions: result_unions,
-    })
+    if clauses.is_empty() {
+        return Err(internal("query is missing clauses", span_of(node)));
+    }
+    build(clauses)
 }
 
 fn build_single_query_from_clauses(clauses: Vec<Clause>) -> Result<ast_c::SingleQuery> {
@@ -2901,9 +2959,10 @@ fn build_pattern_or_subquery(
         .children()
         .any(|n| n.kind() == SyntaxKind::NODE_PATTERN);
     if !is_pattern_form {
-        return Ok(ast_c::ExistsInner::RegularQuery(Box::new(
-            build_regular_query_from_syntax(syntax)?,
-        )));
+        return Ok(ast_c::ExistsInner::Query(Box::new(build_next_statement(
+            syntax,
+            build_subquery_single_query_from_clauses,
+        )?)));
     }
 
     let mut parts = Vec::new();
@@ -2957,45 +3016,13 @@ fn build_count_subquery(cs: CountSubquery) -> Result<ast_c::Expression> {
 fn build_collect_subquery(cs: CollectSubquery) -> Result<ast_c::Expression> {
     Ok(ast_c::Expression::CollectSubquery(Box::new(
         ast_c::CollectSubqueryExpression {
-            query: Box::new(build_regular_query_from_syntax(cs.syntax())?),
+            query: Box::new(build_next_statement(
+                cs.syntax(),
+                build_subquery_single_query_from_clauses,
+            )?),
             span: span_of(cs.syntax()),
         },
     )))
-}
-
-fn build_regular_query_from_syntax(
-    node: &rowan::SyntaxNode<crate::syntax::CypherLang>,
-) -> Result<ast_c::RegularQuery> {
-    let clauses: Vec<_> = node.children().filter_map(Clause::cast).collect();
-    let unions: Vec<_> = node.children().filter_map(Union::cast).collect();
-    if clauses.is_empty() {
-        return Err(internal(
-            "subquery expression is missing clauses",
-            span_of(node),
-        ));
-    }
-    if unions.is_empty() {
-        Ok(ast_c::RegularQuery {
-            single_query: build_subquery_single_query_from_clauses(clauses)?,
-            unions: Vec::new(),
-        })
-    } else {
-        let single_query = build_subquery_single_query_from_clauses(clauses)?;
-        let mut result_unions = Vec::new();
-        for union_node in unions {
-            let all = union_node.all_token().is_some();
-            let union_clauses: Vec<_> = union_node.clauses().collect();
-            result_unions.push(ast_c::Union {
-                all,
-                single_query: build_subquery_single_query_from_clauses(union_clauses)?,
-                span: span_of(union_node.syntax()),
-            });
-        }
-        Ok(ast_c::RegularQuery {
-            single_query,
-            unions: result_unions,
-        })
-    }
 }
 
 /// Builds the body of a subquery-expression part. Unlike top-level queries
@@ -3423,17 +3450,7 @@ fn build_yield_item(yi: YieldItem) -> Result<ast_c::YieldItem> {
 
 fn build_call_subquery(c: CallSubqueryClause) -> Result<ast_c::CallSubquery> {
     let sp = span_of(c.syntax());
-    let inner_clauses: Vec<_> = c.inner_clauses().collect();
-    let inner_unions: Vec<_> = c.inner_unions().collect();
-    let query = if inner_unions.is_empty() {
-        let single = build_single_query_from_clauses(inner_clauses)?;
-        ast_c::RegularQuery {
-            single_query: single,
-            unions: Vec::new(),
-        }
-    } else {
-        build_regular_query(&inner_clauses, &inner_unions)?
-    };
+    let query = build_next_statement(c.syntax(), build_single_query_from_clauses)?;
     let in_tx = c.in_transactions().map(build_in_transactions).transpose()?;
     let scope = c
         .syntax()

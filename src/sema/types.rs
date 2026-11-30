@@ -37,7 +37,7 @@ use crate::ast::visit::{
     Visit, walk_call_subquery, walk_create, walk_delete, walk_exists_inner, walk_expression,
     walk_filter_expression, walk_foreach, walk_in_query_call, walk_list_comprehension,
     walk_map_comprehension, walk_match, walk_merge, walk_node_pattern, walk_pattern_comprehension,
-    walk_reduce_expression, walk_relationship_detail, walk_relationship_pattern,
+    walk_reduce_expression, walk_relationship_detail, walk_relationship_pattern, walk_single_query,
     walk_standalone_call, walk_unwind,
 };
 use crate::error::{Span, ValueTypes, VariableKind};
@@ -573,25 +573,57 @@ impl<'ast> Visit<'ast> for TypeChecker<'_> {
             self.next_start.clear();
             match stmt {
                 QueryBody::SingleQuery(sq) => self.visit_single_query(sq),
-                QueryBody::Regular(rq) => self.visit_regular_query(rq),
+                QueryBody::Composite(ns) => self.visit_next_statement(ns),
                 QueryBody::Standalone(call) => self.visit_standalone_call(call),
                 _ => {}
             }
         }
     }
 
-    fn visit_regular_query(&mut self, node: &'ast RegularQuery) {
+    fn visit_next_statement(&mut self, node: &'ast NextStatement) {
         let start = std::mem::take(&mut self.next_start);
-        let outer = std::mem::replace(&mut self.vars, start.clone());
-        self.visit_single_query(&node.single_query);
-        // The columns of the first branch, for `CALL { … }`.
-        let columns = std::mem::take(&mut self.vars);
-        for union in &node.unions {
-            self.vars = start.clone();
-            self.visit_single_query(&union.single_query);
+        let outer = std::mem::replace(&mut self.vars, start);
+        for (i, part) in node.parts.iter().enumerate() {
+            // `NEXT` passes on the columns of a `RETURN`, else nothing.
+            if i > 0 && node.parts[i - 1].final_return().is_none() {
+                self.vars.clear();
+            }
+            self.visit_regular_query(part);
         }
-        self.vars = outer;
-        self.next_start = columns;
+        // The final columns, for `CALL { … }` and braced queries.
+        self.next_start = std::mem::replace(&mut self.vars, outer);
+    }
+
+    fn visit_regular_query(&mut self, node: &'ast RegularQuery) {
+        // Every branch starts from the same variables; the columns of the
+        // first one remain.
+        let start = self.vars.clone();
+        if let RegularQuery::When(when) = node {
+            for branch in &when.branches {
+                self.expect_predicate(&branch.condition, "WHEN");
+                self.visit_expression(&branch.condition);
+            }
+        }
+        let mut columns = None;
+        for branch in node.branches() {
+            self.vars = start.clone();
+            self.visit_single_query(branch);
+            columns.get_or_insert_with(|| std::mem::take(&mut self.vars));
+        }
+        self.vars = columns.unwrap_or_default();
+    }
+
+    fn visit_single_query(&mut self, node: &'ast SingleQuery) {
+        match &node.kind {
+            // A braced query starts from the incoming variables and leaves
+            // its columns.
+            SingleQueryKind::Block(block) => {
+                self.next_start = self.vars.clone();
+                self.visit_next_statement(block);
+                self.vars = std::mem::take(&mut self.next_start);
+            }
+            _ => walk_single_query(self, node),
+        }
     }
 
     fn visit_node_pattern(&mut self, node: &'ast NodePattern) {
@@ -706,7 +738,7 @@ impl<'ast> Visit<'ast> for TypeChecker<'_> {
         self.next_start = Vars::new();
         walk_call_subquery(self, node);
         let columns = std::mem::take(&mut self.next_start);
-        if returns(&node.query) {
+        if node.query.final_return().is_some() {
             self.vars.extend(columns);
         }
     }
@@ -715,7 +747,7 @@ impl<'ast> Visit<'ast> for TypeChecker<'_> {
         self.nested(|this| {
             match node {
                 ExistsInner::Pattern(pattern, _) => this.bind_pattern(pattern),
-                ExistsInner::RegularQuery(_) => this.next_start = this.vars.clone(),
+                ExistsInner::Query(_) => this.next_start = this.vars.clone(),
             }
             walk_exists_inner(this, node);
         });
@@ -724,7 +756,7 @@ impl<'ast> Visit<'ast> for TypeChecker<'_> {
     fn visit_collect_subquery_expression(&mut self, node: &'ast CollectSubqueryExpression) {
         self.nested(|this| {
             this.next_start = this.vars.clone();
-            this.visit_regular_query(&node.query);
+            this.visit_next_statement(&node.query);
         });
     }
 
@@ -805,21 +837,4 @@ impl<'ast> Visit<'ast> for TypeChecker<'_> {
             walk_foreach(this, node);
         });
     }
-}
-
-/// Whether a query ends with `RETURN`, so that its columns are visible after
-/// a `CALL { … }`.
-fn returns(query: &RegularQuery) -> bool {
-    let body = match &query.single_query.kind {
-        SingleQueryKind::SinglePart(sp) => &sp.body,
-        SingleQueryKind::MultiPart(mp) => &mp.final_part.body,
-    };
-    matches!(
-        body,
-        SinglePartBody::Return(_)
-            | SinglePartBody::Updating {
-                return_clause: Some(_),
-                ..
-            }
-    )
 }

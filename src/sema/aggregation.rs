@@ -69,12 +69,7 @@ pub fn check_aggregation_with(query: &Query, catalog: &Catalog, diagnostics: &mu
     for stmt in &query.statements {
         match stmt {
             QueryBody::SingleQuery(sq) => checker.check_single_query(sq),
-            QueryBody::Regular(rq) => {
-                checker.check_single_query(&rq.single_query);
-                for union in &rq.unions {
-                    checker.check_single_query(&union.single_query);
-                }
-            }
+            QueryBody::Composite(ns) => checker.check_next_statement(ns),
             QueryBody::Standalone(_)
             | QueryBody::SchemaCommand(_)
             | QueryBody::Show(_)
@@ -92,6 +87,13 @@ struct AggregationChecker<'a> {
 }
 
 impl AggregationChecker<'_> {
+    /// Check every branch of every query joined by `NEXT`.
+    fn check_next_statement(&mut self, ns: &NextStatement) {
+        for sq in ns.parts.iter().flat_map(RegularQuery::branches) {
+            self.check_single_query(sq);
+        }
+    }
+
     /// Dispatch to the appropriate checker for a single or multi-part query.
     fn check_single_query(&mut self, sq: &SingleQuery) {
         match &sq.kind {
@@ -103,6 +105,7 @@ impl AggregationChecker<'_> {
                 }
                 self.check_body(&mp.final_part.body);
             }
+            SingleQueryKind::Block(block) => self.check_next_statement(block),
         }
     }
 

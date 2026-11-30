@@ -194,7 +194,7 @@ impl<'a> Parser<'a> {
                 self.bump();
                 self.skip_trivia();
                 while self.current_len() > 0
-                    && !self.is_clause_start()
+                    && !self.is_statement_start()
                     && !self.at(SyntaxKind::SEMICOLON)
                 {
                     self.bump();
@@ -222,7 +222,7 @@ impl<'a> Parser<'a> {
                 } else {
                     self.parse_statement();
                 }
-            } else if self.is_clause_start() {
+            } else if self.is_statement_start() {
                 self.parse_statement();
             } else {
                 // Report the rest instead of silently dropping it
@@ -250,40 +250,29 @@ impl<'a> Parser<'a> {
         self.builder.finish_node();
     }
 
-    /// Parse a single statement (`STATEMENT` node) including any trailing
-    /// `UNION [ALL] …` branches.
+    /// Parse a single statement (`STATEMENT` node): queries joined by
+    /// `UNION`, `NEXT` and `WHEN`.
     fn parse_statement(&mut self) {
         self.builder
             .start_node(CypherLang::kind_to_raw(SyntaxKind::STATEMENT));
-
-        // Parse the first query body (clauses until RETURN/WITH end the single query)
-        self.parse_query_body();
-
-        // Optional UNION [ALL] followed by another query body
-        while self.at(SyntaxKind::KW_UNION) {
-            self.builder
-                .start_node(CypherLang::kind_to_raw(SyntaxKind::UNION));
-            self.bump(); // UNION
-            self.skip_trivia();
-            // `UNION DISTINCT` (GQL) spells out the default `UNION`.
-            if !self.eat(SyntaxKind::KW_ALL) {
-                self.eat(SyntaxKind::KW_DISTINCT);
-            }
-            self.skip_trivia();
-            self.parse_query_body();
-            self.builder.finish_node();
+        grammar::expr::parse_next_statement(self, |p| p.parse_query_body());
+        // A `WHEN` after a whole query would start a statement of its own,
+        // but statements are separated by `;`.
+        if self.at(SyntaxKind::KW_WHEN) {
+            self.error_here(&[Expected::Symbol(Cow::Borrowed(";"))]);
         }
-
         self.builder.finish_node();
     }
 
-    /// Parse the clause sequence that forms one query body.
-    fn parse_query_body(&mut self) {
+    /// Parse the clause sequence that forms one query body, returning
+    /// whether there was any clause.
+    fn parse_query_body(&mut self) -> bool {
+        let mut saw_clause = false;
         // Parse clauses: reading clauses followed by updating clauses and/or RETURN
         loop {
             self.skip_trivia();
             if self.at(SyntaxKind::SEMICOLON)
-                || self.at(SyntaxKind::KW_UNION)
+                || grammar::expr::at_query_end(self)
                 || self.current_len() == 0
             {
                 break;
@@ -294,6 +283,7 @@ impl<'a> Parser<'a> {
             }
             if self.is_clause_start() {
                 grammar::expr::parse_clause(self);
+                saw_clause = true;
             } else {
                 // Unexpected token — emit diagnostic then eat it for recovery
                 self.error_here(&[Expected::Category(Cow::Borrowed("clause"))]);
@@ -304,6 +294,7 @@ impl<'a> Parser<'a> {
         }
 
         // Semicolon is trivia-level, just eat it (but not at statement level)
+        saw_clause
     }
 
     /// Skip whitespace and comment tokens without emitting them.
@@ -313,6 +304,12 @@ impl<'a> Parser<'a> {
         {
             self.bump();
         }
+    }
+
+    /// Returns true if the current token starts a statement: a clause, a
+    /// braced query or a `WHEN` query.
+    fn is_statement_start(&self) -> bool {
+        self.is_clause_start() || self.at(SyntaxKind::L_BRACE) || self.at(SyntaxKind::KW_WHEN)
     }
 
     /// Returns true if the current token starts a clause.

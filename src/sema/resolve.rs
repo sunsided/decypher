@@ -233,7 +233,7 @@ impl<'ast> Visit<'ast> for NameResolver<'_> {
                     }
                 }
             }
-            SingleQueryKind::SinglePart(_) => {
+            SingleQueryKind::SinglePart(_) | SingleQueryKind::Block(_) => {
                 // Single-part queries don't have WITH boundaries — delegate to default walker
                 walk_single_query(self, node);
             }
@@ -468,7 +468,7 @@ impl<'ast> Visit<'ast> for NameResolver<'_> {
             }
             self.scopes = scope;
         }
-        self.visit_regular_query(&node.query);
+        self.visit_next_statement(&node.query);
         self.scopes = outer;
         for (name, span) in node.query.returned_columns() {
             if let Err(first_span) = self.scopes.bind(&name, SymbolKind::ReturnAlias, span) {
@@ -509,18 +509,34 @@ impl<'ast> Visit<'ast> for NameResolver<'_> {
         }
     }
 
-    fn visit_regular_query(&mut self, node: &'ast RegularQuery) {
+    fn visit_next_statement(&mut self, node: &'ast NextStatement) {
         // A subquery body does not refer to the columns of an enclosing
         // projection by repeating its expressions.
         let outer_projected = std::mem::take(&mut self.projected);
-        // Every UNION branch starts from the scope the query was entered with.
-        let entry = self.scopes.clone();
-        self.visit_single_query(&node.single_query);
-        for union in &node.unions {
-            self.scopes = entry.clone();
-            self.visit_single_query(&union.single_query);
+        for (i, part) in node.parts.iter().enumerate() {
+            // After `NEXT`, only the columns of the previous `RETURN` are in
+            // scope, which visiting it left; without one, nothing is.
+            if i > 0 && node.parts[i - 1].final_return().is_none() {
+                self.scopes = ScopeStack::new();
+            }
+            self.visit_regular_query(part);
         }
         self.projected = outer_projected;
+    }
+
+    fn visit_regular_query(&mut self, node: &'ast RegularQuery) {
+        // Every UNION or WHEN branch, and every WHEN condition, starts from
+        // the scope the query was entered with.
+        let entry = self.scopes.clone();
+        if let RegularQuery::When(when) = node {
+            for branch in &when.branches {
+                self.visit_expression(&branch.condition);
+            }
+        }
+        for branch in node.branches() {
+            self.scopes = entry.clone();
+            self.visit_single_query(branch);
+        }
     }
 
     fn visit_exists_inner(&mut self, node: &'ast ExistsInner) {
@@ -542,7 +558,7 @@ impl<'ast> Visit<'ast> for NameResolver<'_> {
                     self.visit_expression(w);
                 }
             }
-            ExistsInner::RegularQuery(rq) => self.visit_regular_query(rq),
+            ExistsInner::Query(q) => self.visit_next_statement(q),
         }
         self.scopes = outer;
     }
@@ -553,7 +569,7 @@ impl<'ast> Visit<'ast> for NameResolver<'_> {
 
     fn visit_collect_subquery_expression(&mut self, node: &'ast CollectSubqueryExpression) {
         let outer = self.scopes.clone();
-        self.visit_regular_query(&node.query);
+        self.visit_next_statement(&node.query);
         self.scopes = outer;
     }
 

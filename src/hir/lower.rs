@@ -29,9 +29,9 @@ use crate::ast::pattern::{
 };
 use crate::ast::procedure::{InQueryCall, ProcedureInvocation, YieldSpec};
 use crate::ast::query::{
-    CallSubquery, DisjointBy, MultiPartQuery, OnErrorBehavior, Query, QueryBody, ReadingClause,
-    RegularQuery, SinglePartBody, SinglePartQuery, SingleQuery, SingleQueryKind, SubqueryScope,
-    UpdatingClause,
+    CallSubquery, DisjointBy, MultiPartQuery, NextStatement, OnErrorBehavior, Query, QueryBody,
+    ReadingClause, RegularQuery, SinglePartBody, SinglePartQuery, SingleQuery, SingleQueryKind,
+    SubqueryScope, UpdatingClause,
 };
 use crate::ast::visit::Visit;
 use crate::error::{Diagnostics, Span};
@@ -159,6 +159,9 @@ struct LoweringContext<'cfg> {
     path_variables: Vec<BindingId>,
     /// Whether the pattern being lowered belongs to `CREATE` or `MERGE`.
     creating: bool,
+    /// Whether a `NEXT` follows the query being lowered, so that its final
+    /// `RETURN` feeds the next query like a `WITH`.
+    feeds_next: bool,
 }
 
 /// Tracks variable bindings in a stack of scope frames during lowering.
@@ -202,6 +205,21 @@ impl LoweringScopeStack {
         self.scopes.truncate(mark.depth);
         self.bindings_by_name.truncate(mark.depth);
         self.barrier = mark.barrier;
+    }
+
+    /// Pushes the existing `scope` as the innermost frame and hides every
+    /// frame below it, as the columns of a `WITH` do.
+    fn enter(&mut self, arenas: &HirArenas, scope: ScopeId) {
+        let names = arenas
+            .scopes
+            .get(scope)
+            .bindings
+            .iter()
+            .map(|&id| (arenas.bindings.get(id).name.clone(), id))
+            .collect();
+        self.scopes.push(scope);
+        self.bindings_by_name.push(names);
+        self.hide_outer();
     }
 
     /// Hides every frame below the innermost one.
@@ -323,6 +341,7 @@ impl<'cfg> LoweringContext<'cfg> {
             local_names: Vec::new(),
             path_variables: Vec::new(),
             creating: false,
+            feeds_next: false,
         }
     }
 
@@ -333,8 +352,8 @@ impl<'cfg> LoweringContext<'cfg> {
             QueryBody::SingleQuery(sq) => {
                 parts.extend(self.lower_single_query(sq));
             }
-            QueryBody::Regular(rq) => {
-                parts.extend(self.lower_regular_query(rq));
+            QueryBody::Composite(ns) => {
+                parts.extend(self.lower_next_statement(ns));
             }
             QueryBody::Standalone(call) => {
                 let scope = self.scope_stack.push_scope(&mut self.arenas);
@@ -356,38 +375,92 @@ impl<'cfg> LoweringContext<'cfg> {
         parts
     }
 
+    /// Lowers queries joined by `NEXT`. Each query after the first starts
+    /// from the output scope of the one before, as the next part of a query
+    /// starts from a `WITH`: the columns of its final `RETURN`, lowered as a
+    /// `WITH`, or nothing if it ends without one.
+    fn lower_next_statement(&mut self, ns: &NextStatement) -> Vec<QueryPart> {
+        let mark = self.scope_stack.mark();
+        // A braced query followed by `NEXT` feeds it with its last query.
+        let feeds_next = std::mem::take(&mut self.feeds_next);
+        let mut parts: Vec<QueryPart> = Vec::new();
+        for (i, query) in ns.parts.iter().enumerate() {
+            if let Some(previous) = parts.last() {
+                let columns = previous.output_scope;
+                self.scope_stack.reset(mark);
+                self.scope_stack.enter(&self.arenas, columns);
+            }
+            self.feeds_next = feeds_next || i + 1 < ns.parts.len();
+            parts.extend(self.lower_regular_query(query));
+        }
+        self.feeds_next = false;
+        self.scope_stack.reset(mark);
+        parts
+    }
+
     fn lower_regular_query(&mut self, rq: &RegularQuery) -> Vec<QueryPart> {
-        if rq.unions.is_empty() {
-            return self.lower_single_query(&rq.single_query);
+        let union = match rq {
+            RegularQuery::Union(union) => union,
+            RegularQuery::When(when) => {
+                // shortcut: the HIR has no conditional operation, so WHEN is
+                // reported rather than lowered; add one to lower it.
+                self.diagnostics.push(HirDiagnostic::UnsupportedFeature {
+                    feature: "conditional queries (WHEN … THEN … ELSE)".to_string(),
+                    span: when.span,
+                });
+                return vec![self.columns_part(rq, Vec::new())];
+            }
+        };
+        if union.unions.is_empty() {
+            return self.lower_single_query(&union.single_query);
         }
         // Each branch is a query of its own over the scope the union starts
         // from, so it gets its own arenas like a subquery.
-        let branches = std::iter::once(&rq.single_query)
-            .chain(rq.unions.iter().map(|u| &u.single_query))
+        let branches = rq
+            .branches()
+            .into_iter()
             .map(|branch| {
                 let (mut inner, _) = self.subquery_context(None);
                 let parts = inner.lower_single_query(branch);
                 self.finish_subquery(inner, parts)
             })
             .collect();
-        let scope = self.scope_stack.push_scope(&mut self.arenas);
+        let operation = Operation::Union(UnionOp {
+            branches,
+            // Mixing `UNION` and `UNION ALL` is reported by the structural
+            // checks; the first one decides.
+            distinct: !union.unions[0].all,
+        });
+        vec![self.columns_part(rq, vec![operation])]
+    }
+
+    /// A part running `operations` whose output scope binds the columns `rq`
+    /// returns, for a query whose branches are lowered on their own (or not
+    /// at all), so that a following `NEXT` sees them.
+    fn columns_part(&mut self, rq: &RegularQuery, operations: Vec<Operation>) -> QueryPart {
+        // shortcut: `RETURN *` is not expanded here (sema expands it), so a
+        // `NEXT` after a `UNION` or `WHEN` of `RETURN *` sees no columns;
+        // expand it from the branches' scopes if that matters.
+        let input_scope = self.scope_stack.push_scope(&mut self.arenas);
+        let output_scope = self.scope_stack.push_scope(&mut self.arenas);
+        for (name, span) in rq.returned_columns() {
+            self.scope_stack
+                .bind(&mut self.arenas, &name, BindingKind::Value, span);
+        }
         self.scope_stack.pop_scope();
-        vec![QueryPart {
-            input_scope: scope,
-            operations: vec![Operation::Union(UnionOp {
-                branches,
-                // Mixing `UNION` and `UNION ALL` is reported by the structural
-                // checks; the first one decides.
-                distinct: !rq.unions[0].all,
-            })],
-            output_scope: scope,
-        }]
+        self.scope_stack.pop_scope();
+        QueryPart {
+            input_scope,
+            operations,
+            output_scope,
+        }
     }
 
     fn lower_single_query(&mut self, sq: &SingleQuery) -> Vec<QueryPart> {
         match &sq.kind {
             SingleQueryKind::SinglePart(sp) => self.lower_single_part_query(sp),
             SingleQueryKind::MultiPart(mp) => self.lower_multi_part_query(mp),
+            SingleQueryKind::Block(block) => self.lower_next_statement(block),
         }
     }
 
@@ -448,6 +521,7 @@ impl<'cfg> LoweringContext<'cfg> {
     /// Lowers the updating clauses and `RETURN` ending a query, returning the
     /// scope of its result columns.
     fn lower_single_part_body(&mut self, body: &SinglePartBody) -> ScopeId {
+        let feeds_next = std::mem::take(&mut self.feeds_next);
         let ret = match body {
             SinglePartBody::Return(ret) => Some(ret),
             SinglePartBody::Updating {
@@ -467,6 +541,18 @@ impl<'cfg> LoweringContext<'cfg> {
             }
         };
         match ret {
+            // `RETURN … NEXT` passes its columns on like a `WITH`.
+            Some(ret) if feeds_next => self.lower_with(&With {
+                group_by: ret.group_by.clone(),
+                distinct: ret.distinct,
+                star: ret.star,
+                items: ret.items.clone(),
+                order: ret.order.clone(),
+                skip: ret.skip.clone(),
+                limit: ret.limit.clone(),
+                where_clause: None,
+                span: ret.span,
+            }),
             Some(ret) => self.lower_return(ret),
             None => {
                 self.current_part_ops.push(Operation::Finish);
@@ -672,11 +758,11 @@ impl<'cfg> LoweringContext<'cfg> {
     /// lowered subquery and the outer bindings visible to it.
     fn lower_subquery(
         &mut self,
-        query: &RegularQuery,
+        query: &NextStatement,
         only: Option<&[Variable]>,
     ) -> (HirQuery, Vec<BindingId>) {
         let (mut inner, imported) = self.subquery_context(only);
-        let parts = inner.lower_regular_query(query);
+        let parts = inner.lower_next_statement(query);
         (self.finish_subquery(inner, parts), imported)
     }
 
@@ -1841,7 +1927,7 @@ impl<'cfg> LoweringContext<'cfg> {
                     imported_bindings: imported,
                 }
             }
-            ExistsInner::RegularQuery(rq) => {
+            ExistsInner::Query(rq) => {
                 let (query, imported) = self.lower_subquery(rq, None);
                 ExistsSubquery {
                     query: Box::new(query),
@@ -1863,7 +1949,7 @@ impl<'cfg> LoweringContext<'cfg> {
         }
     }
 
-    fn lower_collect_subquery(&mut self, query: &RegularQuery) -> CollectSubquery {
+    fn lower_collect_subquery(&mut self, query: &NextStatement) -> CollectSubquery {
         let (q, imported) = self.lower_subquery(query, None);
         CollectSubquery {
             query: Box::new(q),

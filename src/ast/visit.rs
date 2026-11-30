@@ -50,11 +50,32 @@ pub trait Visit<'ast> {
     {
         walk_single_query(self, node)
     }
+    /// Visits the queries joined by `NEXT`, in order.
+    fn visit_next_statement(&mut self, node: &'ast NextStatement)
+    where
+        Self: Sized,
+    {
+        walk_next_statement(self, node)
+    }
     fn visit_regular_query(&mut self, node: &'ast RegularQuery)
     where
         Self: Sized,
     {
         walk_regular_query(self, node)
+    }
+    /// Visits a single query and its `UNION` branches.
+    fn visit_union_query(&mut self, node: &'ast UnionQuery)
+    where
+        Self: Sized,
+    {
+        walk_union_query(self, node)
+    }
+    /// Visits each `WHEN` condition and branch query, then the `ELSE` query.
+    fn visit_when(&mut self, node: &'ast When)
+    where
+        Self: Sized,
+    {
+        walk_when(self, node)
     }
     fn visit_union(&mut self, node: &'ast Union)
     where
@@ -534,11 +555,33 @@ pub trait VisitMut {
     {
         walk_single_query_mut(self, node)
     }
+    /// Visits the queries joined by `NEXT`, in order (mutable).
+    fn visit_next_statement(&mut self, node: &mut NextStatement)
+    where
+        Self: Sized,
+    {
+        walk_next_statement_mut(self, node)
+    }
     fn visit_regular_query(&mut self, node: &mut RegularQuery)
     where
         Self: Sized,
     {
         walk_regular_query_mut(self, node)
+    }
+    /// Visits a single query and its `UNION` branches (mutable).
+    fn visit_union_query(&mut self, node: &mut UnionQuery)
+    where
+        Self: Sized,
+    {
+        walk_union_query_mut(self, node)
+    }
+    /// Visits each `WHEN` condition and branch query, then the `ELSE` query
+    /// (mutable).
+    fn visit_when(&mut self, node: &mut When)
+    where
+        Self: Sized,
+    {
+        walk_when_mut(self, node)
     }
     fn visit_union(&mut self, node: &mut Union)
     where
@@ -996,7 +1039,7 @@ pub fn walk_query<'ast, V: Visit<'ast>>(v: &mut V, node: &'ast Query) {
     for stmt in &node.statements {
         match stmt {
             QueryBody::SingleQuery(sq) => v.visit_single_query(sq),
-            QueryBody::Regular(rq) => v.visit_regular_query(rq),
+            QueryBody::Composite(ns) => v.visit_next_statement(ns),
             QueryBody::Standalone(sc) => v.visit_standalone_call(sc),
             QueryBody::SchemaCommand(sc) => v.visit_schema_command(sc),
             QueryBody::Show(s) => v.visit_show(s),
@@ -1136,13 +1179,41 @@ pub fn walk_single_query<'ast, V: Visit<'ast>>(v: &mut V, node: &'ast SingleQuer
                 }
             }
         }
+        SingleQueryKind::Block(block) => v.visit_next_statement(block),
     }
 }
 
+/// Visits each query of a [`NextStatement`], in order.
+pub fn walk_next_statement<'ast, V: Visit<'ast>>(v: &mut V, node: &'ast NextStatement) {
+    for part in &node.parts {
+        v.visit_regular_query(part);
+    }
+}
+
+/// Visits the `UNION` or `WHEN` query a [`RegularQuery`] holds.
 pub fn walk_regular_query<'ast, V: Visit<'ast>>(v: &mut V, node: &'ast RegularQuery) {
+    match node {
+        RegularQuery::Union(u) => v.visit_union_query(u),
+        RegularQuery::When(w) => v.visit_when(w),
+    }
+}
+
+/// Visits the first query of a [`UnionQuery`], then its `UNION` branches.
+pub fn walk_union_query<'ast, V: Visit<'ast>>(v: &mut V, node: &'ast UnionQuery) {
     v.visit_single_query(&node.single_query);
     for u in &node.unions {
         v.visit_union(u);
+    }
+}
+
+/// Visits each condition and query of a [`When`], then its `ELSE` query.
+pub fn walk_when<'ast, V: Visit<'ast>>(v: &mut V, node: &'ast When) {
+    for branch in &node.branches {
+        v.visit_expression(&branch.condition);
+        v.visit_single_query(&branch.query);
+    }
+    if let Some(else_branch) = &node.else_branch {
+        v.visit_single_query(else_branch);
     }
 }
 
@@ -1740,7 +1811,7 @@ pub fn walk_collect_subquery_expression<'ast, V: Visit<'ast>>(
     v: &mut V,
     node: &'ast CollectSubqueryExpression,
 ) {
-    v.visit_regular_query(&node.query);
+    v.visit_next_statement(&node.query);
 }
 
 pub fn walk_exists_inner<'ast, V: Visit<'ast>>(v: &mut V, node: &'ast ExistsInner) {
@@ -1751,7 +1822,7 @@ pub fn walk_exists_inner<'ast, V: Visit<'ast>>(v: &mut V, node: &'ast ExistsInne
                 v.visit_expression(w);
             }
         }
-        ExistsInner::RegularQuery(rq) => v.visit_regular_query(rq),
+        ExistsInner::Query(q) => v.visit_next_statement(q),
     }
 }
 
@@ -1782,7 +1853,7 @@ pub fn walk_query_mut<V: VisitMut>(v: &mut V, node: &mut Query) {
     for stmt in &mut node.statements {
         match stmt {
             QueryBody::SingleQuery(sq) => v.visit_single_query(sq),
-            QueryBody::Regular(rq) => v.visit_regular_query(rq),
+            QueryBody::Composite(ns) => v.visit_next_statement(ns),
             QueryBody::Standalone(sc) => v.visit_standalone_call(sc),
             QueryBody::SchemaCommand(sc) => v.visit_schema_command_mut(sc),
             QueryBody::Show(s) => v.visit_show_mut(s),
@@ -1861,13 +1932,43 @@ pub fn walk_single_query_mut<V: VisitMut>(v: &mut V, node: &mut SingleQuery) {
             };
             v.visit_single_query(&mut final_sp);
         }
+        SingleQueryKind::Block(block) => v.visit_next_statement(block),
     }
 }
 
+/// Visits each query of a [`NextStatement`], in order (mutable).
+pub fn walk_next_statement_mut<V: VisitMut>(v: &mut V, node: &mut NextStatement) {
+    for part in &mut node.parts {
+        v.visit_regular_query(part);
+    }
+}
+
+/// Visits the `UNION` or `WHEN` query a [`RegularQuery`] holds (mutable).
 pub fn walk_regular_query_mut<V: VisitMut>(v: &mut V, node: &mut RegularQuery) {
+    match node {
+        RegularQuery::Union(u) => v.visit_union_query(u),
+        RegularQuery::When(w) => v.visit_when(w),
+    }
+}
+
+/// Visits the first query of a [`UnionQuery`], then its `UNION` branches
+/// (mutable).
+pub fn walk_union_query_mut<V: VisitMut>(v: &mut V, node: &mut UnionQuery) {
     v.visit_single_query(&mut node.single_query);
     for u in &mut node.unions {
         v.visit_union(u);
+    }
+}
+
+/// Visits each condition and query of a [`When`], then its `ELSE` query
+/// (mutable).
+pub fn walk_when_mut<V: VisitMut>(v: &mut V, node: &mut When) {
+    for branch in &mut node.branches {
+        v.visit_expression(&mut branch.condition);
+        v.visit_single_query(&mut branch.query);
+    }
+    if let Some(else_branch) = &mut node.else_branch {
+        v.visit_single_query(else_branch);
     }
 }
 
@@ -2438,7 +2539,7 @@ pub fn walk_collect_subquery_expression_mut<V: VisitMut>(
     v: &mut V,
     node: &mut CollectSubqueryExpression,
 ) {
-    v.visit_regular_query(&mut node.query);
+    v.visit_next_statement(&mut node.query);
 }
 
 pub fn walk_exists_inner_mut<V: VisitMut>(v: &mut V, node: &mut ExistsInner) {
@@ -2449,7 +2550,7 @@ pub fn walk_exists_inner_mut<V: VisitMut>(v: &mut V, node: &mut ExistsInner) {
                 v.visit_expression(w);
             }
         }
-        ExistsInner::RegularQuery(rq) => v.visit_regular_query(rq),
+        ExistsInner::Query(q) => v.visit_next_statement(q),
     }
 }
 
@@ -2501,7 +2602,7 @@ pub fn walk_call_subquery<'ast, V: Visit<'ast>>(v: &mut V, node: &'ast CallSubqu
             v.visit_variable(var);
         }
     }
-    v.visit_regular_query(&node.query);
+    v.visit_next_statement(&node.query);
     if let Some(it) = &node.in_transactions {
         v.visit_in_transactions(it);
     }
@@ -2716,7 +2817,7 @@ pub fn walk_call_subquery_mut<V: VisitMut>(v: &mut V, node: &mut CallSubquery) {
             v.visit_variable(var);
         }
     }
-    v.visit_regular_query(&mut node.query);
+    v.visit_next_statement(&mut node.query);
     if let Some(it) = &mut node.in_transactions {
         v.visit_in_transactions_mut(it);
     }

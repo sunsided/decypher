@@ -620,7 +620,7 @@ pub struct CountSubqueryExpression {
 #[cfg_attr(feature = "serde", derive(serde::Serialize))]
 pub struct CollectSubqueryExpression {
     /// The inner subquery.
-    pub query: Box<super::query::RegularQuery>,
+    pub query: Box<super::query::NextStatement>,
     /// Byte-offset span of the `COLLECT { … }` expression.
     pub span: Span,
 }
@@ -632,7 +632,7 @@ pub enum ExistsInner {
     /// A graph pattern with an optional `WHERE` predicate.
     Pattern(super::pattern::Pattern, Option<Box<Expression>>),
     /// A full subquery.
-    RegularQuery(Box<super::query::RegularQuery>),
+    Query(Box<super::query::NextStatement>),
 }
 
 /// `variable { item, … }` map projection expression.

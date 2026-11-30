@@ -8,7 +8,7 @@
 //!
 //! | Sub-module | Contents |
 //! |---|---|
-//! | [`query`] | Top-level query types (`Query`, `RegularQuery`, `Union`, …) |
+//! | [`query`] | Top-level query types (`Query`, `NextStatement`, `RegularQuery`, `Union`, …) |
 //! | [`clause`] | Clause types (`Match`, `Return`, `With`, `Create`, …) |
 //! | [`expr`] | Expression types (`Expression`, `Literal`, operators, …) |
 //! | [`names`] | Identifiers (`Variable`, `SymbolicName`, `LabelName`, …) |
@@ -31,4 +31,6 @@ pub mod visit;
 
 pub use crate::ast::expr::Expression;
 pub use crate::ast::print::ToCypher;
-pub use crate::ast::query::{Query, QueryBody, RegularQuery, SingleQuery, Union};
+pub use crate::ast::query::{
+    NextStatement, Query, QueryBody, RegularQuery, SingleQuery, Union, UnionQuery, When, WhenBranch,
+};
