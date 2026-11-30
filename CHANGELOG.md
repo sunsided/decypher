@@ -67,6 +67,9 @@ are marked **Breaking** below.
 - `SHOW TRANSACTIONS`, `SETTINGS`, `USERS`, `ROLES`, `SERVERS` and other
   `SHOW` commands without an AST are `Unsupported`; they used to parse as
   `SHOW INDEXES` (#164).
+- A list slice without bounds (`l[..]`) is the whole list; it was an
+  internal error, "missing rhs". An empty index (`l[]`) is a syntax error
+  (#213).
 
 - The removed parameter syntax `{name}` is a syntax error (expected `:`)
   with a hint to write `$name`; it was an internal error, "missing value".

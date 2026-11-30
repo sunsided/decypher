@@ -2244,3 +2244,32 @@ fn rt_administration_commands() {
     // `START`/`STOP` start a command only before `DATABASE`.
     check!(decypher::parse("START foo").is_err());
 }
+
+/// A list slice may omit both bounds (`l[..]`, the whole list), as
+/// openCypher's `'[' Expression? '..' Expression? ']'` allows (#213).
+///
+/// Unit: `ToCypher::to_cypher` / `parse`
+/// Precondition: `[..]`, `[1..]`, `[..2]`, `[0..1 + 1]` and an index; and an
+///               empty index `l[]`.
+/// Expectation: Each slice prints as written and round-trips; `l[]` is a
+///              syntax error, not an internal one.
+#[test]
+fn rt_open_list_slice() {
+    for query in [
+        "RETURN [1, 2, 3][..] AS x;",
+        "WITH [1, 2] AS l RETURN l[..] AS x;",
+        "RETURN [1, 2, 3][1..] AS x;",
+        "RETURN [1, 2, 3][..2] AS x;",
+        "RETURN [1, 2, 3][0..1 + 1] AS x;",
+        "RETURN [1, 2, 3][1] AS x;",
+    ] {
+        let emitted = decypher::parse(query).unwrap().to_cypher();
+        check!(emitted == query, "query: {query}");
+        roundtrip(query);
+    }
+    let err = decypher::parse("WITH [1] AS l RETURN l[] AS x").unwrap_err();
+    check!(matches!(
+        err.kind,
+        decypher::ErrorKind::UnexpectedToken { .. }
+    ));
+}
