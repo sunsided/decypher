@@ -2819,8 +2819,9 @@ fn rt_query_composition() {
 /// Precondition: Functions with typed, defaulted and namespaced parameters,
 ///               expression and query bodies; a procedure with output
 ///               fields; several definitions; definitions in `CALL`,
-///               `EXISTS`, `COUNT` and braced queries; the bare and `TYPED`
-///               type forms; `define` as a variable.
+///               `EXISTS`, `COUNT`, `COLLECT` and braced queries; a
+///               parenthesised body before a braced query; the bare and
+///               `TYPED` type forms; `define` as a variable.
 /// Expectation: Each prints as the expected text, which round-trips; the
 ///              bare and `TYPED` forms print as `::`; a query without
 ///              `DEFINE` stays a plain single query.
@@ -2862,6 +2863,16 @@ fn rt_local_definitions() {
         (
             "{ DEFINE PROCEDURE p() { RETURN 1 AS one } CALL p() YIELD one RETURN one } NEXT RETURN one",
             "{ DEFINE PROCEDURE p() { RETURN 1 AS one } CALL p() YIELD one RETURN one } NEXT RETURN one;",
+        ),
+        (
+            "RETURN COLLECT { DEFINE FUNCTION f() = 1 RETURN f() AS x } AS c",
+            "RETURN COLLECT { DEFINE FUNCTION f() = 1 RETURN f() AS x } AS c;",
+        ),
+        // A variable body before a braced query keeps its parentheses, as
+        // `x { … }` would be a map projection.
+        (
+            "DEFINE FUNCTION f(x) = (x) { RETURN f(1) AS y }",
+            "DEFINE FUNCTION f(x) = (x) { RETURN f(1) AS y };",
         ),
         (
             "WITH 1 AS define RETURN define",

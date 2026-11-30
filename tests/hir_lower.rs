@@ -1198,7 +1198,8 @@ fn analyze_query_composition() {
 /// Precondition: Each example definition, including one in `CALL { … }`;
 ///               a parameter used after its definition; an unknown variable
 ///               in an expression and in a query body; a default reading an
-///               outer variable; a strict catalog, with a call of an
+///               outer variable in a subquery, and an unknown one at the top
+///               level; a strict catalog, with a call of an
 ///               undefined function and of a definition out of its scope.
 /// Expectation: `analyze` reports `Unsupported` naming `DEFINE`; analysis
 ///              passes with a strict catalog, so local names are known and
@@ -1284,6 +1285,8 @@ fn analyze_local_definitions() {
             "DEFINE PROCEDURE p() { RETURN q AS r } CALL p() YIELD r RETURN r",
             "q",
         ),
+        // A top-level default is resolved where the definition stands.
+        ("DEFINE FUNCTION f(x = y) = x RETURN f() AS z", "y"),
     ] {
         check!(
             lower_errors(query).contains(&unresolved(name)),
