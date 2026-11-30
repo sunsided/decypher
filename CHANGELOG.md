@@ -32,22 +32,22 @@ are marked **Breaking** below.
 
 - A nested `FOREACH` is lowered into the `FOREACH` around it instead of
   ahead of it, and a `MERGE` inside `FOREACH` keeps its `ON CREATE` and
-  `ON MATCH` actions.
+  `ON MATCH` actions (#231).
 - The variable of a `FOREACH`, and the variables its updates bind, are no
-  longer visible after it (`FOREACH (x IN l | …) RETURN x` is an error).
+  longer visible after it (`FOREACH (x IN l | …) RETURN x` is an error) (#231).
 - An aggregating item built from a grouping key (`RETURN n.a, n.a + count(*)`)
-  reads the key's column instead of a variable gone after aggregation.
+  reads the key's column instead of a variable gone after aggregation (#231).
 - A standalone `CALL proc() YIELD x [WHERE …]` lowers its yields and its
-  filter; unknown variables in that `WHERE` are reported.
+  filter; unknown variables in that `WHERE` are reported (#231).
 - `+=` on a property (`SET n.p += {…}`, `SET n[$k] += {…}`) is a syntax
   error: it takes a variable only. The HIR no longer emits a placeholder
-  binding for it.
+  binding for it (#231).
 - The variables of a quantified path pattern are typed as lists outside the
-  group, so `((x)-->(y))+ RETURN x.name` or a later `MATCH (x)` is an error.
-- `sema::analyze` binds the row variable of `LOAD CSV`.
-- `count(DISTINCT *)` is a syntax error instead of being read as `count(*)`.
+  group, so `((x)-->(y))+ RETURN x.name` or a later `MATCH (x)` is an error (#231).
+- `sema::analyze` binds the row variable of `LOAD CSV` (#231).
+- `count(DISTINCT *)` is a syntax error instead of being read as `count(*)` (#231).
 - `SKIP` and `LIMIT` reject string, boolean and `null` literals
-  (`LIMIT 'a'`), as they already rejected floats.
+  (`LIMIT 'a'`), as they already rejected floats (#231).
 - **Breaking:** a local function or procedure name may be defined only once
   per query, as in Neo4j: a second `DEFINE FUNCTION` or `DEFINE PROCEDURE`
   of the same name is a `DuplicateLocalDefinition` error, also in a nested
