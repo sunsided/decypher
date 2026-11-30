@@ -462,7 +462,12 @@ pub trait Visit<'ast> {
     {
         walk_show(self, node)
     }
-    fn visit_show_kind(&mut self, _node: &'ast ShowKind) {}
+    fn visit_show_kind(&mut self, node: &'ast ShowKind)
+    where
+        Self: Sized,
+    {
+        walk_show_kind(self, node)
+    }
     fn visit_return_body(&mut self, node: &'ast ReturnBody)
     where
         Self: Sized,
@@ -2439,7 +2444,7 @@ pub fn walk_create_index<'ast, V: Visit<'ast>>(v: &mut V, node: &'ast CreateInde
         v.visit_index_kind(kind);
     }
     if let Some(name) = &node.name {
-        v.visit_symbolic_name(name);
+        walk_command_name(v, name);
     }
     walk_schema_pattern(v, &node.pattern);
     for property in &node.properties {
@@ -2447,6 +2452,15 @@ pub fn walk_create_index<'ast, V: Visit<'ast>>(v: &mut V, node: &'ast CreateInde
     }
     if let Some(opts) = &node.options {
         v.visit_expression(opts);
+    }
+}
+
+/// Visits the name of an index or constraint: the symbolic name, or the
+/// parameter that holds it.
+fn walk_command_name<'ast, V: Visit<'ast>>(v: &mut V, name: &'ast CommandName) {
+    match name {
+        CommandName::Name(name) => v.visit_symbolic_name(name),
+        CommandName::Parameter(param) => v.visit_parameter(param),
     }
 }
 
@@ -2460,12 +2474,12 @@ fn walk_schema_pattern<'ast, V: Visit<'ast>>(v: &mut V, pattern: &'ast SchemaPat
 }
 
 pub fn walk_drop_index<'ast, V: Visit<'ast>>(v: &mut V, node: &'ast DropIndex) {
-    v.visit_symbolic_name(&node.name);
+    walk_command_name(v, &node.name);
 }
 
 pub fn walk_create_constraint<'ast, V: Visit<'ast>>(v: &mut V, node: &'ast CreateConstraint) {
     if let Some(name) = &node.name {
-        v.visit_symbolic_name(name);
+        walk_command_name(v, name);
     }
     walk_schema_pattern(v, &node.pattern);
     for property in &node.properties {
@@ -2478,7 +2492,14 @@ pub fn walk_create_constraint<'ast, V: Visit<'ast>>(v: &mut V, node: &'ast Creat
 }
 
 pub fn walk_drop_constraint<'ast, V: Visit<'ast>>(v: &mut V, node: &'ast DropConstraint) {
-    v.visit_symbolic_name(&node.name);
+    walk_command_name(v, &node.name);
+}
+
+/// Visits the database name of `SHOW DATABASE name`, if one is written.
+pub fn walk_show_kind<'ast, V: Visit<'ast>>(v: &mut V, node: &'ast ShowKind) {
+    if let ShowKind::Database(Some(name)) = node {
+        walk_command_name(v, name);
+    }
 }
 
 pub fn walk_show<'ast, V: Visit<'ast>>(v: &mut V, node: &'ast Show) {
@@ -2634,7 +2655,7 @@ pub fn walk_schema_command_mut<V: VisitMut>(v: &mut V, node: &mut SchemaCommand)
 
 pub fn walk_create_index_mut<V: VisitMut>(v: &mut V, node: &mut CreateIndex) {
     if let Some(name) = &mut node.name {
-        v.visit_symbolic_name(name);
+        walk_command_name_mut(v, name);
     }
     walk_schema_pattern_mut(v, &mut node.pattern);
     for property in &mut node.properties {
@@ -2642,6 +2663,15 @@ pub fn walk_create_index_mut<V: VisitMut>(v: &mut V, node: &mut CreateIndex) {
     }
     if let Some(opts) = &mut node.options {
         v.visit_expression(opts);
+    }
+}
+
+/// Visits the name of an index or constraint: the symbolic name, or the
+/// parameter that holds it (mutable).
+fn walk_command_name_mut<V: VisitMut>(v: &mut V, name: &mut CommandName) {
+    match name {
+        CommandName::Name(name) => v.visit_symbolic_name(name),
+        CommandName::Parameter(param) => v.visit_parameter(param),
     }
 }
 
@@ -2655,12 +2685,12 @@ fn walk_schema_pattern_mut<V: VisitMut>(v: &mut V, pattern: &mut SchemaPattern) 
 }
 
 pub fn walk_drop_index_mut<V: VisitMut>(v: &mut V, node: &mut DropIndex) {
-    v.visit_symbolic_name(&mut node.name);
+    walk_command_name_mut(v, &mut node.name);
 }
 
 pub fn walk_create_constraint_mut<V: VisitMut>(v: &mut V, node: &mut CreateConstraint) {
     if let Some(name) = &mut node.name {
-        v.visit_symbolic_name(name);
+        walk_command_name_mut(v, name);
     }
     walk_schema_pattern_mut(v, &mut node.pattern);
     for property in &mut node.properties {
@@ -2672,10 +2702,13 @@ pub fn walk_create_constraint_mut<V: VisitMut>(v: &mut V, node: &mut CreateConst
 }
 
 pub fn walk_drop_constraint_mut<V: VisitMut>(v: &mut V, node: &mut DropConstraint) {
-    v.visit_symbolic_name(&mut node.name);
+    walk_command_name_mut(v, &mut node.name);
 }
 
 pub fn walk_show_mut<V: VisitMut>(v: &mut V, node: &mut Show) {
+    if let ShowKind::Database(Some(name)) = &mut node.kind {
+        walk_command_name_mut(v, name);
+    }
     if let Some(ys) = &mut node.yield_items {
         v.visit_show_yield_spec_mut(ys);
     }

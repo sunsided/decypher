@@ -1876,10 +1876,19 @@ impl ToCypher for CreateIndex {
     }
 }
 
+impl ToCypher for CommandName {
+    fn write_cypher(&self, w: &mut dyn fmt::Write) -> fmt::Result {
+        match self {
+            CommandName::Name(name) => name.write_cypher(w),
+            CommandName::Parameter(param) => param.write_cypher(w),
+        }
+    }
+}
+
 /// `name IF NOT EXISTS ` before `FOR`, each part only if present.
 fn write_schema_name(
     w: &mut dyn fmt::Write,
-    name: Option<&SymbolicName>,
+    name: Option<&CommandName>,
     if_not_exists: bool,
 ) -> fmt::Result {
     if let Some(name) = name {
@@ -2049,7 +2058,8 @@ impl ToCypher for ShowKind {
             ShowKind::Functions => write!(w, "FUNCTIONS"),
             ShowKind::Procedures => write!(w, "PROCEDURES"),
             ShowKind::Databases => write!(w, "DATABASES"),
-            ShowKind::Database(name) => {
+            ShowKind::Database(None) => write!(w, "DATABASE"),
+            ShowKind::Database(Some(name)) => {
                 write!(w, "DATABASE ")?;
                 name.write_cypher(w)
             }

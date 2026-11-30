@@ -29,6 +29,26 @@ are marked **Breaking** below.
     read as variables (#182).
 ### Fixed
 
+- **Breaking:** an index, constraint or database name in a command may be a
+  keyword or a parameter, as Neo4j's `commandNameExpression` allows:
+  `DROP INDEX node`, `DROP CONSTRAINT $c IF EXISTS`, `CREATE INDEX $n FOR …`,
+  `CREATE CONSTRAINT $c …`. `SHOW DATABASE` takes an optional name
+  (`SHOW DATABASE`, `SHOW DATABASE neo4j`, `SHOW DATABASE $db`); without
+  one it failed with an internal error. The new `CommandName` enum
+  (`Name(SymbolicName)` or `Parameter(Parameter)`) is the type of
+  `DropIndex::name` and `DropConstraint::name`, and of `CreateIndex::name`
+  and `CreateConstraint::name` inside their `Option`. `ShowKind::Database`
+  holds an `Option<CommandName>`, which the visitors walk
+  (`walk_show_kind`). `FOREACH (node IN …)` accepts a keyword as its
+  variable.
+- Incomplete input is a syntax error, not an internal error: a `SET` item
+  without a target or operator (`SET = 1`, `SET n.x`, `SET :A`), `UNWIND …
+  AS`, `LOAD CSV … AS` and `FOREACH (IN …)` without a variable, `FOREACH`
+  without `(`, a `$` without a name, `.key` or `.*` in a map literal
+  (`{.name}`; they belong to map projections), a map projection element
+  that is not `key: expr`, `.key`, `variable` or `.*` (`p {id(p)}`), and
+  `DROP INDEX` or `DROP CONSTRAINT` without a name. The removed
+  `DROP INDEX ON :A(x)` form gets a help note.
 - **Breaking:** `FINISH` keeps the updating clauses before it. Before,
   `MATCH (n) SET n.x = 1 FINISH` printed as `MATCH (n) FINISH`, and the HIR
   had no `Set`; the same for `CREATE`, `MERGE`, `DELETE`, `REMOVE` and

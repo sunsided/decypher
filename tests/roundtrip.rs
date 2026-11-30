@@ -2503,3 +2503,43 @@ fn rt_is_labeled_and_pattern_where() {
         roundtrip(printed);
     }
 }
+
+/// An index, constraint or database name may be a keyword or a parameter
+/// (Neo4j's `commandNameExpression`), and `SHOW DATABASE` takes an optional
+/// name. A `FOREACH` variable may be a keyword.
+///
+/// Unit: `ToCypher::to_cypher` / `parse`
+/// Precondition: `DROP INDEX` / `DROP CONSTRAINT` with a keyword or a
+///               parameter as name, with and without `IF EXISTS`;
+///               `CREATE INDEX` / `CREATE CONSTRAINT` named by a parameter;
+///               `SHOW DATABASE` with no name, a name or a parameter; and
+///               `FOREACH (node IN …)`.
+/// Expectation: Each query prints as written and round-trips.
+#[test]
+fn rt_drop_and_show_names() {
+    for query in [
+        "DROP INDEX node;",
+        "DROP INDEX index;",
+        "DROP INDEX $name;",
+        "DROP INDEX node IF EXISTS;",
+        "DROP INDEX $name IF EXISTS;",
+        "DROP CONSTRAINT constraint;",
+        "DROP CONSTRAINT $c;",
+        "DROP CONSTRAINT constraint IF EXISTS;",
+        "DROP CONSTRAINT $c IF EXISTS;",
+        "CREATE INDEX $n FOR (n:A) ON (n.x);",
+        "CREATE INDEX $n IF NOT EXISTS FOR (n:A) ON (n.x);",
+        "CREATE CONSTRAINT $c FOR (n:A) REQUIRE n.x IS UNIQUE;",
+        "SHOW DATABASE;",
+        "SHOW DATABASE YIELD name;",
+        "SHOW DATABASE neo4j;",
+        "SHOW DATABASE my_index;",
+        "SHOW DATABASE $db;",
+        "SHOW DATABASES;",
+        "FOREACH (node IN [1] | CREATE ());",
+    ] {
+        let emitted = decypher::parse(query).unwrap().to_cypher();
+        check!(emitted == query, "query: {query}");
+        roundtrip(query);
+    }
+}

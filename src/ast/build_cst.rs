@@ -23,7 +23,6 @@ mod cst_c {
     pub use crate::syntax::ast::patterns::*;
     pub use crate::syntax::ast::projection::*;
     pub use crate::syntax::ast::schema as schema_cst;
-    pub use crate::syntax::ast::top_level;
     pub use crate::syntax::ast::top_level::*;
 }
 
@@ -3479,7 +3478,7 @@ fn build_create_index(c: cst_c::schema_cst::CreateIndex) -> Result<ast_c::Create
     }
     Ok(ast_c::CreateIndex {
         kind,
-        name: schema_name(c.name()),
+        name: command_name(c.name())?,
         if_not_exists: c.if_not_exists(),
         pattern,
         properties: schema_properties(c.syntax())?,
@@ -3488,12 +3487,30 @@ fn build_create_index(c: cst_c::schema_cst::CreateIndex) -> Result<ast_c::Create
     })
 }
 
-fn schema_name(name: Option<cst_c::schema_cst::SchemaName>) -> Option<ast_c::SymbolicName> {
-    name.and_then(|n| n.symbolic_name())
-        .map(|s| ast_c::SymbolicName {
+/// The name in a `SCHEMA_NAME` node: a symbolic name or a `$parameter`.
+/// `None` when the command has no name node.
+///
+/// # Errors
+///
+/// Returns an internal error when the node holds neither form.
+fn command_name(name: Option<cst_c::schema_cst::SchemaName>) -> Result<Option<ast_c::CommandName>> {
+    let Some(name) = name else {
+        return Ok(None);
+    };
+    let sp = span_of(name.syntax());
+    if let Some(s) = name.symbolic_name() {
+        return Ok(Some(ast_c::CommandName::Name(ast_c::SymbolicName {
             name: symbolic_name_text(&s),
             span: span_of(s.syntax()),
-        })
+        })));
+    }
+    let param = name
+        .parameter()
+        .ok_or_else(|| internal("missing command name", sp))?;
+    match build_parameter(param)? {
+        ast_c::Expression::Parameter(param) => Ok(Some(ast_c::CommandName::Parameter(param))),
+        _ => Err(internal("expected a parameter name", sp)),
+    }
 }
 
 /// The expressions in the `PROPERTIES` node of an index or constraint.
@@ -3575,14 +3592,7 @@ fn build_schema_pattern(
 fn build_drop_index(d: cst_c::schema_cst::DropIndex) -> Result<ast_c::DropIndex> {
     let sp = span_of(d.syntax());
     let if_exists = d.if_exists();
-    let name = d
-        .name()
-        .and_then(|n| n.symbolic_name())
-        .map(|s| ast_c::SymbolicName {
-            name: symbolic_name_text(&s),
-            span: span_of(s.syntax()),
-        })
-        .ok_or_else(|| internal("missing index name", sp))?;
+    let name = command_name(d.name())?.ok_or_else(|| internal("missing index name", sp))?;
     Ok(ast_c::DropIndex {
         if_exists,
         name,
@@ -3630,7 +3640,7 @@ fn build_create_constraint(
         }
     };
     Ok(ast_c::CreateConstraint {
-        name: schema_name(c.name()),
+        name: command_name(c.name())?,
         if_not_exists: c.if_not_exists(),
         pattern: build_schema_pattern(c.syntax(), sp)?,
         properties: schema_properties(c.syntax())?,
@@ -3643,14 +3653,7 @@ fn build_create_constraint(
 fn build_drop_constraint(d: cst_c::schema_cst::DropConstraint) -> Result<ast_c::DropConstraint> {
     let sp = span_of(d.syntax());
     let if_exists = d.if_exists();
-    let name = d
-        .name()
-        .and_then(|n| n.symbolic_name())
-        .map(|s| ast_c::SymbolicName {
-            name: symbolic_name_text(&s),
-            span: span_of(s.syntax()),
-        })
-        .ok_or_else(|| internal("missing constraint name", sp))?;
+    let name = command_name(d.name())?.ok_or_else(|| internal("missing constraint name", sp))?;
     Ok(ast_c::DropConstraint {
         if_exists,
         name,
@@ -3712,30 +3715,29 @@ fn build_show(c: ShowClause) -> Result<ast_c::Show> {
 
 fn build_show_kind(k: ShowKind) -> Result<ast_c::ShowKind> {
     let text = k.syntax().text().to_string().to_uppercase();
-    if text.contains("INDEX") {
+    // The first token picks the kind; a name after it (`SHOW DATABASE
+    // my_index`) must not.
+    let first = k
+        .syntax()
+        .first_token()
+        .map(|t| t.text().to_uppercase())
+        .unwrap_or_default();
+    if first.starts_with("INDEX") {
         Ok(ast_c::ShowKind::Indexes)
-    } else if text.contains("CONSTRAINT") {
+    } else if first.starts_with("CONSTRAINT") {
         Ok(ast_c::ShowKind::Constraints)
-    } else if text.contains("FUNCTION") {
+    } else if first.starts_with("FUNCTION") {
         Ok(ast_c::ShowKind::Functions)
-    } else if text.contains("PROCEDURE") {
+    } else if first.starts_with("PROCEDURE") {
         Ok(ast_c::ShowKind::Procedures)
-    } else if text.contains("DATABASE") {
-        if text == "DATABASES" || text.ends_with("ES") {
-            Ok(ast_c::ShowKind::Databases)
-        } else {
-            let name = k
-                .syntax()
-                .children()
-                .filter_map(top_level::SymbolicName::cast)
-                .next()
-                .map(|s| ast_c::SymbolicName {
-                    name: symbolic_name_text(&s),
-                    span: span_of(s.syntax()),
-                })
-                .ok_or_else(|| internal("missing db name", span_of(k.syntax())))?;
-            Ok(ast_c::ShowKind::Database(name))
-        }
+    } else if first == "DATABASES" {
+        Ok(ast_c::ShowKind::Databases)
+    } else if first == "DATABASE" {
+        let name = k
+            .syntax()
+            .children()
+            .find_map(cst_c::schema_cst::SchemaName::cast);
+        Ok(ast_c::ShowKind::Database(command_name(name)?))
     } else {
         // `SHOW TRANSACTIONS`, `SETTINGS`, `USERS`, … have no AST yet; they
         // used to become `SHOW INDEXES`.
