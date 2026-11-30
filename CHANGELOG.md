@@ -29,6 +29,10 @@ are marked **Breaking** below.
     read as variables (#182).
 ### Fixed
 
+- **Breaking:** `RETURN *` after `SHOW … YIELD` keeps its star; it was
+  dropped, so `RETURN *, name AS n` printed as `RETURN name AS n`.
+  `schema::ReturnBody` gains `star: bool` (#204).
+
 - The removed parameter syntax `{name}` is a syntax error (expected `:`)
   with a hint to write `$name`; it was an internal error, "missing value".
   A map entry without `:` is the same syntax error (#184).
