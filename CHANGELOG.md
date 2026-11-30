@@ -10,6 +10,11 @@ are marked **Breaking** below.
 
 ### Added
 
+- **Breaking:** Cypher 25's `FILTER [WHERE] e`, `LET x = e, …`,
+  `FOR x IN list`, `RETURN ALL`/`WITH ALL` and `GROUP BY ()`/`ALL`/`e, …`.
+  `FILTER` and `LET` become a `With` with `star` set (they keep every
+  variable), `FOR` an `Unwind`; `With` and `Return` gain
+  `group_by: Option<GroupBy>` (#183).
 - **Breaking:** extended `WHEN` in a simple `CASE` (Neo4j's
   `extendedCaseAlternative`): `CASE x WHEN > 0 THEN …`, `WHEN 1, 2`,
   `WHEN IS [NOT] NULL`, `WHEN STARTS WITH 'a'`, `WHEN :: INTEGER`,

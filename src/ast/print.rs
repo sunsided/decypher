@@ -493,6 +493,24 @@ impl ToCypher for RemoveItem {
     }
 }
 
+/// Writes ` GROUP BY …` (Cypher 25).
+fn write_group_by(w: &mut dyn fmt::Write, group_by: &GroupBy) -> fmt::Result {
+    match group_by {
+        GroupBy::All => write!(w, " GROUP BY ALL"),
+        GroupBy::Keys(keys) if keys.is_empty() => write!(w, " GROUP BY ()"),
+        GroupBy::Keys(keys) => {
+            write!(w, " GROUP BY ")?;
+            for (i, key) in keys.iter().enumerate() {
+                if i > 0 {
+                    write!(w, ", ")?;
+                }
+                key.write_cypher(w)?;
+            }
+            Ok(())
+        }
+    }
+}
+
 impl ToCypher for With {
     fn write_cypher(&self, w: &mut dyn fmt::Write) -> fmt::Result {
         write!(w, "WITH ")?;
@@ -510,6 +528,9 @@ impl ToCypher for With {
             }
             item.write_cypher(w)?;
             needs_comma = true;
+        }
+        if let Some(group_by) = &self.group_by {
+            write_group_by(w, group_by)?;
         }
         if let Some(order) = &self.order {
             write!(w, " ")?;
@@ -548,6 +569,9 @@ impl ToCypher for Return {
             }
             item.write_cypher(w)?;
             needs_comma = true;
+        }
+        if let Some(group_by) = &self.group_by {
+            write_group_by(w, group_by)?;
         }
         if let Some(order) = &self.order {
             write!(w, " ")?;

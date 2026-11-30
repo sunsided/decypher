@@ -321,9 +321,14 @@ impl<'a> Parser<'a> {
 
     /// Returns true if the current token starts a clause.
     fn is_clause_start(&self) -> bool {
+        // Cypher 25's `LET name = …`; `FILTER` and `FOR` are keywords.
+        if grammar::expr::at_let_clause(self) || grammar::expr::at_for_clause(self) {
+            return true;
+        }
         matches!(
             self.current_kind,
-            SyntaxKind::KW_MATCH
+            SyntaxKind::KW_FILTER
+                | SyntaxKind::KW_MATCH
                 | SyntaxKind::KW_RETURN
                 | SyntaxKind::KW_WITH
                 | SyntaxKind::KW_UNWIND

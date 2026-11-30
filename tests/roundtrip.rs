@@ -1794,3 +1794,64 @@ fn rt_parenthesized_path_where() {
         roundtrip(printed);
     }
 }
+
+/// Cypher 25's `FILTER`, `LET`, `FOR`, `RETURN ALL` and `GROUP BY` parse
+/// and print in their Cypher 5 form (#183).
+///
+/// Unit: `ToCypher::to_cypher` / `parse`
+/// Precondition: Each clause, plus names (`let`, `all`, `filter`, `for`)
+///               that must stay names, and `RETRY FOR 2 SECONDS`.
+/// Expectation: `FILTER` prints as `WITH * WHERE`, `LET` as `WITH *, … AS`,
+///              `FOR` as `UNWIND`; `ALL` is dropped; `GROUP BY` prints as
+///              written; the names round-trip.
+#[test]
+fn rt_gql_clauses() {
+    for (query, printed) in [
+        (
+            "MATCH (n) FILTER n.x > 1 RETURN n;",
+            "MATCH (n) WITH * WHERE n.x > 1 RETURN n;",
+        ),
+        (
+            "MATCH (n) FILTER WHERE n.x > 1 RETURN n;",
+            "MATCH (n) WITH * WHERE n.x > 1 RETURN n;",
+        ),
+        (
+            "MATCH (n) LET x = n.a, y = 2 RETURN x, y;",
+            "MATCH (n) WITH *, n.a AS x, 2 AS y RETURN x, y;",
+        ),
+        ("FOR x IN [1, 2] RETURN x;", "UNWIND [1, 2] AS x RETURN x;"),
+        ("MATCH (n) RETURN ALL n;", "MATCH (n) RETURN n;"),
+        (
+            "MATCH (n) RETURN n.a AS a, count(*) AS c GROUP BY a;",
+            "MATCH (n) RETURN n.a AS a, COUNT(*) AS c GROUP BY a;",
+        ),
+        (
+            "MATCH (n) RETURN count(*) AS c GROUP BY ();",
+            "MATCH (n) RETURN COUNT(*) AS c GROUP BY ();",
+        ),
+        (
+            "MATCH (n) WITH n.a AS a, count(*) AS c GROUP BY ALL RETURN a;",
+            "MATCH (n) WITH n.a AS a, COUNT(*) AS c GROUP BY ALL RETURN a;",
+        ),
+        (
+            "MATCH (n) WITH n AS let LET y = 1 RETURN y;",
+            "MATCH (n) WITH n AS let WITH *, 1 AS y RETURN y;",
+        ),
+        (
+            "WITH 1 AS all RETURN all + 1 AS y;",
+            "WITH 1 AS `all` RETURN `all` + 1 AS y;",
+        ),
+        (
+            "WITH 1 AS filter RETURN filter;",
+            "WITH 1 AS filter RETURN filter;",
+        ),
+        (
+            "WITH [1] AS for UNWIND for AS x RETURN x;",
+            "WITH [1] AS for UNWIND for AS x RETURN x;",
+        ),
+    ] {
+        let emitted = decypher::parse(query).unwrap().to_cypher();
+        check!(emitted == printed, "query: {query}");
+        roundtrip(printed);
+    }
+}

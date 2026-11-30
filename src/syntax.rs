@@ -309,6 +309,8 @@ pub enum SyntaxKind {
     PROCEDURE_NAME,
     CASE_EXPR,
     CASE_ALTERNATIVE,
+    // `GROUP BY …` of a projection (Cypher 25).
+    GROUP_BY,
     // The empty operand of an extended `WHEN` (`CASE x WHEN > 0 …`): the
     // `CASE` operand the predicate after it tests.
     CASE_OPERAND,

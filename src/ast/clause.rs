@@ -22,6 +22,16 @@ pub struct Match {
     pub span: Span,
 }
 
+/// The `GROUP BY` of a projection (Cypher 25).
+#[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize))]
+pub enum GroupBy {
+    /// `GROUP BY ALL`: by every item that aggregates nothing.
+    All,
+    /// `GROUP BY ()` (no keys) or `GROUP BY e, …`.
+    Keys(Vec<Expression>),
+}
+
 /// `CREATE pattern`
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize))]
@@ -173,6 +183,9 @@ pub enum RemoveItem {
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize))]
 pub struct With {
+    /// `GROUP BY …` (Cypher 25), if written. The grouping keys are also
+    /// those of the items that aggregate nothing, so the result is the same.
+    pub group_by: Option<GroupBy>,
     /// `true` when `WITH DISTINCT`.
     pub distinct: bool,
     /// `true` when `WITH *` (include all current bindings).
@@ -195,6 +208,9 @@ pub struct With {
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize))]
 pub struct Return {
+    /// `GROUP BY …` (Cypher 25), if written. The grouping keys are also
+    /// those of the items that aggregate nothing, so the result is the same.
+    pub group_by: Option<GroupBy>,
     /// `true` when `RETURN DISTINCT`.
     pub distinct: bool,
     /// `true` when `RETURN *` (return all current bindings).
