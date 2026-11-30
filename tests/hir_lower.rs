@@ -592,6 +592,34 @@ fn analyze_updates_before_finish() {
     }
 }
 
+/// `CALL (n) { … }` imports only the listed variables; `CALL () { … }` none,
+/// `CALL (*) { … }` all of them (#167).
+///
+/// Unit: `analyze()`
+/// Precondition: Two variables in scope; each scope form; a body using an
+///               unlisted variable; an unknown variable in the scope.
+/// Expectation: 1, 0 and 2 imported bindings; the other two fail with an
+///              unknown variable.
+#[test]
+fn analyze_call_subquery_scope() {
+    let imported = |query: &str| {
+        let hir = analyze(query).unwrap();
+        hir.parts[0]
+            .operations
+            .iter()
+            .find_map(|op| match op {
+                Operation::CallSubquery(c) => Some(c.imported_bindings.len()),
+                _ => None,
+            })
+            .expect("a CALL subquery")
+    };
+    check!(imported("MATCH (n), (m) CALL (n) { RETURN 1 AS x } RETURN x") == 1);
+    check!(imported("MATCH (n), (m) CALL () { RETURN 1 AS x } RETURN x") == 0);
+    check!(imported("MATCH (n), (m) CALL (*) { RETURN 1 AS x } RETURN x") == 2);
+    check!(analyze("MATCH (n), (m) CALL (n) { RETURN m.x AS x } RETURN x").is_err());
+    check!(analyze("MATCH (n) CALL (q) { RETURN 1 AS x } RETURN x").is_err());
+}
+
 /// `MATCH (n) SET n[$key] = $value RETURN n` lowers to a SetDynamicProperty item.
 ///
 /// Unit: `analyze()`

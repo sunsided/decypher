@@ -1586,7 +1586,22 @@ impl ToCypher for ForeachUpdate {
 
 impl ToCypher for CallSubquery {
     fn write_cypher(&self, w: &mut dyn fmt::Write) -> fmt::Result {
-        write!(w, "CALL {{ ")?;
+        write!(w, "CALL ")?;
+        match &self.scope {
+            None => {}
+            Some(SubqueryScope::All) => write!(w, "(*) ")?,
+            Some(SubqueryScope::Variables(vars)) => {
+                write!(w, "(")?;
+                for (i, v) in vars.iter().enumerate() {
+                    if i > 0 {
+                        write!(w, ", ")?;
+                    }
+                    v.write_cypher(w)?;
+                }
+                write!(w, ") ")?;
+            }
+        }
+        write!(w, "{{ ")?;
         self.query.write_cypher(w)?;
         write!(w, " }}")?;
         if let Some(it) = &self.in_transactions {

@@ -309,6 +309,8 @@ pub enum SyntaxKind {
     PROCEDURE_NAME,
     CASE_EXPR,
     CASE_ALTERNATIVE,
+    // `(a, b)`, `(*)` or `()` after `CALL`: the variables a subquery imports.
+    SUBQUERY_SCOPE,
     LIST_COMPREHENSION,
     PATTERN_COMPREHENSION,
     FILTER_EXPRESSION,

@@ -10,6 +10,7 @@ use crate::ast::clause::{
     Create, Delete, Finish, Foreach, LoadCsv, Match, Merge, Remove, Return, Set, Unwind, With,
 };
 use crate::ast::expr::Expression;
+use crate::ast::names::Variable;
 use crate::ast::procedure::{InQueryCall, StandaloneCall};
 use crate::ast::schema::{SchemaCommand, Show, Use};
 use crate::error::Span;
@@ -143,12 +144,25 @@ pub enum ReadingClause {
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize))]
 pub struct CallSubquery {
+    /// The variables the subquery imports (`CALL (a, b) { … }`), or `None`
+    /// for `CALL { … }`, which sees every variable in scope.
+    pub scope: Option<SubqueryScope>,
     /// The inner query body.
     pub query: RegularQuery,
     /// Optional `IN TRANSACTIONS` modifier.
     pub in_transactions: Option<InTransactions>,
     /// Byte-offset span of the whole `CALL { … }` construct.
     pub span: Span,
+}
+
+/// The `(…)` after `CALL`: which outer variables a subquery imports.
+#[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize))]
+pub enum SubqueryScope {
+    /// `CALL (*) { … }`: every variable in scope.
+    All,
+    /// `CALL (a, b) { … }`: only these; `CALL () { … }` imports none.
+    Variables(Vec<Variable>),
 }
 
 /// `IN TRANSACTIONS [OF n ROWS] [ON ERROR {CONTINUE|BREAK|FAIL}]`

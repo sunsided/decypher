@@ -2341,6 +2341,11 @@ pub fn walk_foreach_update<'ast, V: Visit<'ast>>(v: &mut V, node: &'ast ForeachU
 }
 
 pub fn walk_call_subquery<'ast, V: Visit<'ast>>(v: &mut V, node: &'ast CallSubquery) {
+    if let Some(SubqueryScope::Variables(vars)) = &node.scope {
+        for var in vars {
+            v.visit_variable(var);
+        }
+    }
     v.visit_regular_query(&node.query);
     if let Some(it) = &node.in_transactions {
         v.visit_in_transactions(it);
@@ -2519,6 +2524,11 @@ pub fn walk_foreach_update_mut<V: VisitMut>(v: &mut V, node: &mut ForeachUpdate)
 }
 
 pub fn walk_call_subquery_mut<V: VisitMut>(v: &mut V, node: &mut CallSubquery) {
+    if let Some(SubqueryScope::Variables(vars)) = &mut node.scope {
+        for var in vars {
+            v.visit_variable(var);
+        }
+    }
     v.visit_regular_query(&mut node.query);
     if let Some(it) = &mut node.in_transactions {
         v.visit_in_transactions_mut(it);

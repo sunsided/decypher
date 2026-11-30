@@ -8,6 +8,15 @@ are marked **Breaking** below.
 
 ## [Unreleased]
 
+### Added
+
+- **Breaking:** the subquery scope `CALL (a, b) { … }`, `CALL (*) { … }`
+  and `CALL () { … }` (Neo4j's `subqueryScope`), also inside `EXISTS`,
+  `COUNT` and `COLLECT`. `CallSubquery` has a new `scope:
+  Option<SubqueryScope>`; name resolution and the HIR import only the
+  listed variables (all for `*`, none for `()`), and an unknown one is an
+  unresolved variable (#167).
+
 ### Fixed
 
 - **Breaking:** `FINISH` keeps the updating clauses before it. Before,

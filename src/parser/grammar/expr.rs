@@ -2910,7 +2910,8 @@ fn parse_call_clause(p: &mut Parser) {
     p.skip_trivia();
     // Check if this is CALL { ... } (subquery) or CALL proc() (procedure)
     let next = p.peek_next_non_trivia();
-    if next == Some(SyntaxKind::L_BRACE) {
+    // A procedure always has a name, so `CALL (` starts a subquery scope.
+    if next == Some(SyntaxKind::L_BRACE) || next == Some(SyntaxKind::L_PAREN) {
         parse_call_subquery(p);
     } else {
         parse_procedure_call(p);
@@ -3036,6 +3037,25 @@ fn parse_call_subquery(p: &mut Parser) {
     p.start_node(SyntaxKind::CALL_SUBQUERY_CLAUSE);
     p.bump(); // CALL
     p.skip_trivia();
+    // `(a, b)`, `(*)` or `()`: Neo4j's `subqueryScope`.
+    if p.at(SyntaxKind::L_PAREN) {
+        p.start_node(SyntaxKind::SUBQUERY_SCOPE);
+        p.bump();
+        p.skip_trivia();
+        if !p.eat(SyntaxKind::STAR) && !p.at(SyntaxKind::R_PAREN) {
+            loop {
+                parse_schema_variable(p);
+                if !p.eat(SyntaxKind::COMMA) {
+                    break;
+                }
+                p.skip_trivia();
+            }
+        }
+        p.skip_trivia();
+        p.expect(SyntaxKind::R_PAREN);
+        p.builder.finish_node();
+        p.skip_trivia();
+    }
     // { subquery }
     if p.at(SyntaxKind::L_BRACE) {
         p.bump();
@@ -3043,6 +3063,8 @@ fn parse_call_subquery(p: &mut Parser) {
         // Parse inner query as RegularQuery (supports nested UNION)
         parse_regular_query_body(p);
         p.expect(SyntaxKind::R_BRACE);
+    } else {
+        p.error_here(&[Expected::Symbol(Cow::Borrowed("{"))]);
     }
     p.skip_trivia();
     // Optional IN TRANSACTIONS
