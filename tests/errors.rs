@@ -684,6 +684,46 @@ fn test_legacy_parameter_syntax() {
     check!(matches!(err.kind, ErrorKind::UnexpectedToken { .. }));
 }
 
+/// `filter(…)` and `extract(…)`, removed in Neo4j 5, are syntax errors with
+/// a hint to the list comprehension; they printed as a call that had lost
+/// its arguments.
+///
+/// Unit: `parse()`
+/// Precondition: `filter(x IN [1] WHERE x)` and `extract(x IN [1] | x)`, in
+///               any case; and a user function named `filter`, escaped or in
+///               a namespace.
+/// Expectation: `UnexpectedToken` at the name with a help note naming the
+///              list comprehension; the user functions parse.
+#[test]
+fn test_removed_filter_and_extract() {
+    for query in [
+        "RETURN filter(x IN [1] WHERE x) AS l",
+        "RETURN extract(x IN [1] | x) AS l",
+        "RETURN FILTER(x IN [1] WHERE x) AS l",
+    ] {
+        let err = parse(query).unwrap_err();
+        check!(
+            matches!(err.kind, ErrorKind::UnexpectedToken { .. }),
+            "query: {query}, error: {err}"
+        );
+        check!(err.span.start == 7, "query: {query}");
+        check!(
+            err.notes
+                .iter()
+                .any(|n| n.message.contains("removed in Neo4j 5")
+                    && n.message.contains("list comprehension")),
+            "query: {query}"
+        );
+    }
+    for query in [
+        "RETURN `filter`(1) AS l",
+        "RETURN my.filter(1) AS l",
+        "WITH 1 AS filter RETURN filter AS l",
+    ] {
+        check!(parse(query).is_ok(), "query: {query}");
+    }
+}
+
 /// `CREATE` and `MERGE` reject the `WHERE` of a parenthesized path, as they
 /// reject inline `WHERE` on nodes and relationships (#171).
 ///

@@ -38,6 +38,10 @@ are marked **Breaking** below.
   exactly as before.
 - `CASE x WHEN IS A THEN …` prints its label check as `WHEN IS A`; it
   printed `WHEN :A`, which does not parse.
+- `filter(x IN list WHERE …)` and `extract(x IN list | …)`, removed in
+  Neo4j 5, are syntax errors with a hint to the list comprehension. They
+  parsed into a call that had lost its arguments (``` `filter`(x) ```). A
+  user function named `filter`, escaped or in a namespace, still parses.
 - **Breaking:** a local function or procedure name may be defined only once
   per query, as in Neo4j: a second `DEFINE FUNCTION` or `DEFINE PROCEDURE`
   of the same name is a `DuplicateLocalDefinition` error, also in a nested

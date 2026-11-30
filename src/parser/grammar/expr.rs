@@ -1676,6 +1676,14 @@ fn parse_atom(p: &mut Parser) {
                         | SyntaxKind::KW_NONE
                         | SyntaxKind::KW_SINGLE
                 );
+                if !is_quantifier {
+                    // Still parsed below, so the tree keeps the whole call.
+                    p.error_here_with_help(
+                        &[Expected::Category(Cow::Borrowed("expression"))],
+                        "`filter(…)` and `extract(…)` were removed in Neo4j 5; use a list \
+                         comprehension, `[x IN list WHERE predicate | projection]`",
+                    );
+                }
                 p.start_node(SyntaxKind::FUNCTION_INVOCATION);
                 p.start_node(SyntaxKind::FUNCTION_NAME);
                 p.start_node(SyntaxKind::SYMBOLIC_NAME);
