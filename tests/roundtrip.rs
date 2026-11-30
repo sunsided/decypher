@@ -1834,3 +1834,54 @@ fn rt_query_hints() {
         decypher::parse("MATCH (a)-[r]->(b) USING EXPAND INTO ALL FROM a TO b RETURN a").is_err()
     );
 }
+
+/// Round-trip `rt offset and order by clause`: `OFFSET` is `SKIP`, and
+/// `ORDER BY` / `SKIP` / `LIMIT` make a clause of their own (#173).
+///
+/// Unit: `ToCypher::to_cypher` / `parse`
+/// Precondition: `OFFSET` in a `RETURN` and as a clause; `ORDER BY`,
+///               `SKIP` and `LIMIT` as clauses; a variable named `offset`.
+/// Expectation: `OFFSET` prints as `SKIP`, a clause of its own as
+///              `WITH * …`; each round-trips.
+#[test]
+fn rt_offset_and_order_by_clause() {
+    for (query, printed) in [
+        ("MATCH (n) RETURN n OFFSET 1;", "MATCH (n) RETURN n SKIP 1;"),
+        (
+            "MATCH (n) RETURN n ORDER BY n.x OFFSET 1 LIMIT 2;",
+            "MATCH (n) RETURN n ORDER BY n.x SKIP 1 LIMIT 2;",
+        ),
+        (
+            "MATCH (n) ORDER BY n.x LIMIT 5 RETURN n;",
+            "MATCH (n) WITH * ORDER BY n.x LIMIT 5 RETURN n;",
+        ),
+        (
+            "MATCH (n) LIMIT 3 RETURN n;",
+            "MATCH (n) WITH * LIMIT 3 RETURN n;",
+        ),
+        (
+            "MATCH (n) OFFSET 1 LIMIT 2 RETURN n;",
+            "MATCH (n) WITH * SKIP 1 LIMIT 2 RETURN n;",
+        ),
+        (
+            "WITH 1 AS offset RETURN offset;",
+            "WITH 1 AS offset RETURN offset;",
+        ),
+    ] {
+        let emitted = decypher::parse(query).unwrap().to_cypher();
+        check!(emitted == printed, "query: {query}");
+        roundtrip(printed);
+    }
+    // The clause is `WITH *` with no items: `OFFSET` there is the keyword.
+    use decypher::ast::{QueryBody, query::SingleQueryKind};
+    let parsed = decypher::parse("MATCH (n) OFFSET 1 LIMIT 2 RETURN n").unwrap();
+    let QueryBody::SingleQuery(single) = &parsed.statements[0] else {
+        panic!("expected a single query");
+    };
+    let SingleQueryKind::MultiPart(mp) = &single.kind else {
+        panic!("expected a multi-part query");
+    };
+    let with = &mp.parts[0].with;
+    check!(with.star && with.items.is_empty());
+    check!(with.skip.is_some() && with.limit.is_some());
+}

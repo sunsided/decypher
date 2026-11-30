@@ -892,9 +892,15 @@ fn build_with(c: WithClause) -> Result<ast_c::With> {
         .and_then(|w| w.expr())
         .map(build_expression)
         .transpose()?;
+    // A clause of its own `ORDER BY` / `SKIP` / `LIMIT` has no `WITH` and
+    // means `WITH *` (see `parse_order_skip_limit_clause`).
+    let implicit_star = !c
+        .syntax()
+        .children_with_tokens()
+        .any(|t| t.kind() == SyntaxKind::KW_WITH);
     Ok(ast_c::With {
         distinct: proj.distinct,
-        star: proj.star,
+        star: proj.star || implicit_star,
         items: proj.items,
         order: proj.order,
         skip: proj.skip,

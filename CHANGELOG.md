@@ -15,6 +15,11 @@ are marked **Breaking** below.
   `USING JOIN ON n, …`, `USING SCAN n:A` and `USING EXPAND …`. `Match`
   gains `hints: Vec<Hint>`; the HIR leaves them out, as they do not change
   the result, but reports a hint on an unknown variable (#172).
+- `OFFSET` as Cypher 25's spelling of `SKIP` (printed as `SKIP`), and
+  `ORDER BY` / `SKIP` / `LIMIT` as a clause of their own (Neo4j's
+  `orderBySkipLimitClause`): `MATCH (n) ORDER BY n.x LIMIT 5 RETURN n`. Such
+  a clause is a `With` with `star` set, printed as `WITH * ORDER BY …`
+  (#173).
 - **Breaking:** extended `WHEN` in a simple `CASE` (Neo4j's
   `extendedCaseAlternative`): `CASE x WHEN > 0 THEN …`, `WHEN 1, 2`,
   `WHEN IS [NOT] NULL`, `WHEN STARTS WITH 'a'`, `WHEN :: INTEGER`,

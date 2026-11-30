@@ -2076,6 +2076,10 @@ pub fn parse_clause(p: &mut Parser) {
         }
         SyntaxKind::KW_MATCH | SyntaxKind::KW_OPTIONAL => parse_match_clause(p),
         SyntaxKind::KW_RETURN => parse_return_clause(p),
+        SyntaxKind::KW_ORDER | SyntaxKind::KW_SKIP | SyntaxKind::KW_LIMIT => {
+            parse_order_skip_limit_clause(p)
+        }
+        SyntaxKind::IDENT if p.at_bare_word("OFFSET") => parse_order_skip_limit_clause(p),
         SyntaxKind::KW_WITH => parse_with_clause(p),
         SyntaxKind::KW_UNWIND => parse_unwind_clause(p),
         SyntaxKind::KW_CREATE => parse_create_clause(p),
@@ -2221,6 +2225,18 @@ fn parse_return_clause(p: &mut Parser) {
     p.start_node(SyntaxKind::RETURN_CLAUSE);
     p.bump();
     parse_projection_body(p);
+    p.builder.finish_node();
+}
+
+/// `ORDER BY … [SKIP …] [LIMIT …]` (also `OFFSET` for `SKIP`) as a clause of
+/// its own (Neo4j's `orderBySkipLimitClause`). It means `WITH * ORDER BY …`,
+/// so it is a `WITH_CLAUSE` without the `WITH` and the `*`.
+fn parse_order_skip_limit_clause(p: &mut Parser) {
+    p.start_node(SyntaxKind::WITH_CLAUSE);
+    // No items: `OFFSET` here is the keyword, not a variable named offset.
+    p.start_node(SyntaxKind::PROJECTION_BODY);
+    parse_order_skip_limit(p);
+    p.builder.finish_node();
     p.builder.finish_node();
 }
 
@@ -2929,6 +2945,12 @@ fn parse_projection_body(p: &mut Parser) {
     p.skip_trivia();
     parse_projection_items(p);
     p.skip_trivia();
+    parse_order_skip_limit(p);
+    p.builder.finish_node();
+}
+
+/// The `ORDER BY`, `SKIP` (or `OFFSET`) and `LIMIT` of a projection body.
+fn parse_order_skip_limit(p: &mut Parser) {
     if p.at(SyntaxKind::KW_ORDER) {
         p.start_node(SyntaxKind::ORDER_BY);
         p.bump();
@@ -2943,7 +2965,8 @@ fn parse_projection_body(p: &mut Parser) {
         p.builder.finish_node();
         p.skip_trivia();
     }
-    if p.at(SyntaxKind::KW_SKIP) {
+    // `OFFSET` is Cypher 25's and GQL's spelling of `SKIP`.
+    if p.at(SyntaxKind::KW_SKIP) || p.at_bare_word("OFFSET") {
         p.start_node(SyntaxKind::SKIP_CLAUSE);
         p.bump();
         p.skip_trivia();
@@ -2959,7 +2982,6 @@ fn parse_projection_body(p: &mut Parser) {
         p.builder.finish_node();
         p.skip_trivia();
     }
-    p.builder.finish_node();
 }
 
 fn parse_projection_items(p: &mut Parser) {
@@ -3487,24 +3509,28 @@ fn skip_stray_token(p: &mut Parser, reported: &mut bool) {
 }
 
 fn is_clause_start_for_subquery(p: &Parser) -> bool {
-    matches!(
-        p.current_kind(),
-        SyntaxKind::KW_MATCH
-            | SyntaxKind::KW_RETURN
-            | SyntaxKind::KW_WITH
-            | SyntaxKind::KW_UNWIND
-            | SyntaxKind::KW_CREATE
-            | SyntaxKind::KW_MERGE
-            | SyntaxKind::KW_DELETE
-            | SyntaxKind::KW_SET
-            | SyntaxKind::KW_REMOVE
-            | SyntaxKind::KW_CALL
-            | SyntaxKind::KW_FOREACH
-            | SyntaxKind::KW_OPTIONAL
-            | SyntaxKind::KW_DETACH
-            | SyntaxKind::KW_USE
-            | SyntaxKind::KW_FINISH
-    )
+    p.at_bare_word("OFFSET")
+        || matches!(
+            p.current_kind(),
+            SyntaxKind::KW_MATCH
+                | SyntaxKind::KW_RETURN
+                | SyntaxKind::KW_WITH
+                | SyntaxKind::KW_UNWIND
+                | SyntaxKind::KW_CREATE
+                | SyntaxKind::KW_MERGE
+                | SyntaxKind::KW_DELETE
+                | SyntaxKind::KW_SET
+                | SyntaxKind::KW_REMOVE
+                | SyntaxKind::KW_CALL
+                | SyntaxKind::KW_FOREACH
+                | SyntaxKind::KW_OPTIONAL
+                | SyntaxKind::KW_DETACH
+                | SyntaxKind::KW_USE
+                | SyntaxKind::KW_ORDER
+                | SyntaxKind::KW_SKIP
+                | SyntaxKind::KW_LIMIT
+                | SyntaxKind::KW_FINISH
+        )
 }
 
 // ── Schema commands ─────────────────────────────────────────────
