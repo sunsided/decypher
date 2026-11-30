@@ -1133,8 +1133,26 @@ pub fn walk_union<'ast, V: Visit<'ast>>(v: &mut V, node: &'ast Union) {
 
 pub fn walk_match<'ast, V: Visit<'ast>>(v: &mut V, node: &'ast Match) {
     v.visit_pattern(&node.pattern);
+    for hint in &node.hints {
+        for variable in hint_variables(hint) {
+            v.visit_variable(variable);
+        }
+    }
     if let Some(expr) = &node.where_clause {
         v.visit_expression(expr);
+    }
+}
+
+/// The variables a planner hint names.
+fn hint_variables(hint: &Hint) -> Vec<&Variable> {
+    match hint {
+        Hint::Index { variable, .. } | Hint::Scan { variable, .. } => vec![variable],
+        Hint::Join { variables } => variables.iter().collect(),
+        Hint::Expand { steps } => steps
+            .iter()
+            .flat_map(|s| [&s.from, &s.to, &s.via])
+            .flatten()
+            .collect(),
     }
 }
 
@@ -1352,8 +1370,14 @@ pub fn walk_pattern_element<'ast, V: Visit<'ast>>(v: &mut V, node: &'ast Pattern
                 v.visit_pattern_element_chain(c);
             }
         }
-        PatternElement::Parenthesized(inner) => {
-            v.visit_pattern_element(inner);
+        PatternElement::Parenthesized {
+            element,
+            where_clause,
+        } => {
+            v.visit_pattern_element(element);
+            if let Some(predicate) = where_clause {
+                v.visit_expression(predicate);
+            }
         }
         PatternElement::Quantified {
             element,
@@ -1792,6 +1816,24 @@ pub fn walk_union_mut<V: VisitMut>(v: &mut V, node: &mut Union) {
 
 pub fn walk_match_mut<V: VisitMut>(v: &mut V, node: &mut Match) {
     v.visit_pattern(&mut node.pattern);
+    for hint in &mut node.hints {
+        match hint {
+            Hint::Index { variable, .. } | Hint::Scan { variable, .. } => {
+                v.visit_variable(variable)
+            }
+            Hint::Join { variables } => variables.iter_mut().for_each(|var| v.visit_variable(var)),
+            Hint::Expand { steps } => {
+                for step in steps {
+                    for var in [&mut step.from, &mut step.to, &mut step.via]
+                        .into_iter()
+                        .flatten()
+                    {
+                        v.visit_variable(var);
+                    }
+                }
+            }
+        }
+    }
     if let Some(expr) = &mut node.where_clause {
         v.visit_expression(expr);
     }
@@ -1998,8 +2040,14 @@ pub fn walk_pattern_element_mut<V: VisitMut>(v: &mut V, node: &mut PatternElemen
                 v.visit_pattern_element_chain(c);
             }
         }
-        PatternElement::Parenthesized(inner) => {
-            v.visit_pattern_element(inner);
+        PatternElement::Parenthesized {
+            element,
+            where_clause,
+        } => {
+            v.visit_pattern_element(element);
+            if let Some(predicate) = where_clause {
+                v.visit_expression(predicate);
+            }
         }
         PatternElement::Quantified {
             element,
@@ -2353,8 +2401,22 @@ pub fn walk_call_subquery<'ast, V: Visit<'ast>>(v: &mut V, node: &'ast CallSubqu
 }
 
 pub fn walk_in_transactions<'ast, V: Visit<'ast>>(v: &mut V, node: &'ast InTransactions) {
+    if let Some(Some(n)) = &node.concurrency {
+        v.visit_expression(n);
+    }
     if let Some(of_rows) = &node.of_rows {
         v.visit_expression(of_rows);
+    }
+    if let Some(Some(duration)) = &node.retry {
+        v.visit_expression(duration);
+    }
+    if let Some(DisjointBy::Expressions(exprs)) = &node.disjoint_by {
+        for e in exprs {
+            v.visit_expression(e);
+        }
+    }
+    if let Some(status) = &node.report_status {
+        v.visit_variable(status);
     }
     if let Some(on_err) = &node.on_error {
         v.visit_on_error_behavior(on_err);
@@ -2536,8 +2598,22 @@ pub fn walk_call_subquery_mut<V: VisitMut>(v: &mut V, node: &mut CallSubquery) {
 }
 
 pub fn walk_in_transactions_mut<V: VisitMut>(v: &mut V, node: &mut InTransactions) {
+    if let Some(Some(n)) = &mut node.concurrency {
+        v.visit_expression(n);
+    }
     if let Some(of_rows) = &mut node.of_rows {
         v.visit_expression(of_rows);
+    }
+    if let Some(Some(duration)) = &mut node.retry {
+        v.visit_expression(duration);
+    }
+    if let Some(DisjointBy::Expressions(exprs)) = &mut node.disjoint_by {
+        for e in exprs {
+            v.visit_expression(e);
+        }
+    }
+    if let Some(status) = &mut node.report_status {
+        v.visit_variable(status);
     }
     if let Some(on_err) = &mut node.on_error {
         v.visit_on_error_behavior_mut(on_err);
