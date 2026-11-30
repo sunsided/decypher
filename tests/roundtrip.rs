@@ -1835,6 +1835,567 @@ fn rt_query_hints() {
     );
 }
 
+/// Round-trip `rt offset and order by clause`: `OFFSET` is `SKIP`, and
+/// `ORDER BY` / `SKIP` / `LIMIT` make a clause of their own (#173).
+///
+/// Unit: `ToCypher::to_cypher` / `parse`
+/// Precondition: `OFFSET` in a `RETURN` and as a clause; `ORDER BY`,
+///               `SKIP` and `LIMIT` as clauses; a variable named `offset`.
+/// Expectation: `OFFSET` prints as `SKIP`, a clause of its own as
+///              `WITH * …`; each round-trips.
+#[test]
+fn rt_offset_and_order_by_clause() {
+    for (query, printed) in [
+        ("MATCH (n) RETURN n OFFSET 1;", "MATCH (n) RETURN n SKIP 1;"),
+        (
+            "MATCH (n) RETURN n ORDER BY n.x OFFSET 1 LIMIT 2;",
+            "MATCH (n) RETURN n ORDER BY n.x SKIP 1 LIMIT 2;",
+        ),
+        (
+            "MATCH (n) ORDER BY n.x LIMIT 5 RETURN n;",
+            "MATCH (n) WITH * ORDER BY n.x LIMIT 5 RETURN n;",
+        ),
+        (
+            "MATCH (n) LIMIT 3 RETURN n;",
+            "MATCH (n) WITH * LIMIT 3 RETURN n;",
+        ),
+        (
+            "MATCH (n) OFFSET 1 LIMIT 2 RETURN n;",
+            "MATCH (n) WITH * SKIP 1 LIMIT 2 RETURN n;",
+        ),
+        (
+            "WITH 1 AS offset RETURN offset;",
+            "WITH 1 AS offset RETURN offset;",
+        ),
+    ] {
+        let emitted = decypher::parse(query).unwrap().to_cypher();
+        check!(emitted == printed, "query: {query}");
+        roundtrip(printed);
+    }
+    // The clause is `WITH *` with no items: `OFFSET` there is the keyword.
+    use decypher::ast::{QueryBody, query::SingleQueryKind};
+    let parsed = decypher::parse("MATCH (n) OFFSET 1 LIMIT 2 RETURN n").unwrap();
+    let QueryBody::SingleQuery(single) = &parsed.statements[0] else {
+        panic!("expected a single query");
+    };
+    let SingleQueryKind::MultiPart(mp) = &single.kind else {
+        panic!("expected a multi-part query");
+    };
+    let with = &mp.parts[0].with;
+    check!(with.star && with.items.is_empty());
+    check!(with.skip.is_some() && with.limit.is_some());
+}
+
+/// Round-trip `rt type syntax`: Cypher 25's `TIMESTAMP` types, `TIMEZONE`,
+/// `UUID` and `VECTOR` (#174).
+///
+/// Unit: `ToCypher::to_cypher` / `parse`
+/// Precondition: Each form of Neo4j's `typeName` that was rejected.
+/// Expectation: Each prints as written, round-trips and analyzes.
+#[test]
+fn rt_type_syntax() {
+    for ty in [
+        "TIMESTAMP WITH TIMEZONE",
+        "TIMESTAMP WITHOUT TIMEZONE",
+        "TIMESTAMP WITH TIME ZONE",
+        "TIME WITH TIMEZONE",
+        "UUID",
+        "VECTOR",
+        "VECTOR(3)",
+        "VECTOR<INT8>(3)",
+        "VECTOR(3, INT8)",
+        "VECTOR<FLOAT32 NOT NULL>(1024)",
+    ] {
+        let query = format!("RETURN 1 IS :: {ty} AS x;");
+        let emitted = decypher::parse(query.as_str()).unwrap().to_cypher();
+        check!(emitted == query, "type: {ty}");
+        roundtrip(&query);
+        #[cfg(feature = "hir")]
+        check!(decypher::analyze(query.as_str()).is_ok(), "type: {ty}");
+    }
+}
+
+/// Round-trip `rt match and path modes`: match modes, path modes, `PATH
+/// GROUP` and parameter counts in path selectors (#175).
+///
+/// Unit: `ToCypher::to_cypher` / `parse`
+/// Precondition: Neo4j's `matchMode` and `pathPatternPrefix` forms that were
+///               rejected; variables named like the new words.
+/// Expectation: Each prints in its canonical form (`PATH`/`PATHS` dropped,
+///              `ELEMENT BINDINGS` as `ELEMENTS`) and round-trips.
+#[test]
+fn rt_match_and_path_modes() {
+    for (query, printed) in [
+        (
+            "MATCH p = SHORTEST 1 PATH GROUP (a)-[:R]->(b) RETURN p;",
+            "MATCH p = SHORTEST 1 GROUPS (a)-[:R]->(b) RETURN p;",
+        ),
+        (
+            "MATCH REPEATABLE ELEMENTS (n)-->(m) RETURN n;",
+            "MATCH REPEATABLE ELEMENTS (n)-->(m) RETURN n;",
+        ),
+        (
+            "MATCH REPEATABLE ELEMENT BINDINGS (n)-->(m) RETURN n;",
+            "MATCH REPEATABLE ELEMENTS (n)-->(m) RETURN n;",
+        ),
+        (
+            "MATCH DIFFERENT RELATIONSHIPS (n)-->(m) RETURN n;",
+            "MATCH DIFFERENT RELATIONSHIPS (n)-->(m) RETURN n;",
+        ),
+        (
+            "MATCH p = ANY SHORTEST TRAIL PATHS (a)-[:R]->(b) RETURN p;",
+            "MATCH p = ANY SHORTEST TRAIL (a)-[:R]->(b) RETURN p;",
+        ),
+        (
+            "MATCH p = ACYCLIC PATH (a)-->(b) RETURN p;",
+            "MATCH p = ACYCLIC (a)-->(b) RETURN p;",
+        ),
+        (
+            "MATCH p = SHORTEST $k (a)-->(b) RETURN p;",
+            "MATCH p = SHORTEST $k (a)-->(b) RETURN p;",
+        ),
+        (
+            "MATCH p = SHORTEST 2 WALK GROUPS (a)-->(b) RETURN p;",
+            "MATCH p = SHORTEST 2 WALK GROUPS (a)-->(b) RETURN p;",
+        ),
+        (
+            "MATCH (n) WHERE EXISTS { MATCH REPEATABLE ELEMENTS (n)-->(m) } RETURN n;",
+            "MATCH (n) WHERE EXISTS { MATCH REPEATABLE ELEMENTS (n)-->(m) } RETURN n;",
+        ),
+        (
+            "MATCH trail = (a)-->(b) RETURN trail;",
+            "MATCH trail = (a)-->(b) RETURN trail;",
+        ),
+        (
+            "MATCH (repeatable) RETURN repeatable;",
+            "MATCH (repeatable) RETURN repeatable;",
+        ),
+    ] {
+        let emitted = decypher::parse(query).unwrap().to_cypher();
+        check!(emitted == printed, "query: {query}");
+        roundtrip(printed);
+    }
+}
+
+/// Round-trip `rt dynamic any all`: `$any(…)` and `$all(…)` labels and types
+/// (#176).
+///
+/// Unit: `ToCypher::to_cypher` / `parse`
+/// Precondition: Each form on nodes, relationships and in a label
+///               predicate, next to `$(…)` and a variable named `any`.
+/// Expectation: Each prints as written and round-trips.
+#[test]
+fn rt_dynamic_any_all() {
+    for query in [
+        "MATCH (a:$any(['A', 'B'])) RETURN a;",
+        "MATCH (a:$all(['A', 'B'])) RETURN a;",
+        "MATCH (a:$(['A'])) RETURN a;",
+        "MATCH ()-[r:$any(['R', 'S'])]->() RETURN r;",
+        "MATCH (a) WHERE a:$any(['A']) RETURN a;",
+        "MATCH (a:$any(['A'])|B) RETURN a;",
+        "WITH 'A' AS any MATCH (a:$(any)) RETURN a;",
+    ] {
+        roundtrip(query);
+        let emitted = decypher::parse(query).unwrap().to_cypher();
+        check!(emitted == query, "query: {query}");
+    }
+}
+
+/// Round-trip `rt set remove is`: `SET n IS A` and `REMOVE n IS A` mean
+/// `SET n:A` and `REMOVE n:A` (#177).
+///
+/// Unit: `ToCypher::to_cypher` / `parse`
+/// Precondition: Neo4j's `SetLabelsIs` / `RemoveLabelsIs`, with more labels
+///               after the first and a dynamic one.
+/// Expectation: Each prints with `:` and round-trips; `IS` only replaces
+///              the first `:`.
+#[test]
+fn rt_set_remove_is() {
+    for (query, printed) in [
+        ("MATCH (n) SET n IS A;", "MATCH (n) SET n:A;"),
+        ("MATCH (n) SET n IS A:B;", "MATCH (n) SET n:A:B;"),
+        ("MATCH (n) SET n IS $('A');", "MATCH (n) SET n:$('A');"),
+        ("MATCH (n) REMOVE n IS A;", "MATCH (n) REMOVE n:A;"),
+        ("MATCH (n) REMOVE n IS A:B;", "MATCH (n) REMOVE n:A:B;"),
+    ] {
+        let emitted = decypher::parse(query).unwrap().to_cypher();
+        check!(emitted == printed, "query: {query}");
+        roundtrip(printed);
+    }
+    // `SET n IS NULL` sets the label `NULL` (any keyword names a label
+    // there, as in Neo4j's `nodeLabelsIs`).
+    check!(
+        decypher::parse("MATCH (n) SET n IS NULL")
+            .unwrap()
+            .to_cypher()
+            == "MATCH (n) SET n:`NULL`;"
+    );
+    // Other `IS` predicates are no labels: each of these is a syntax error.
+    for query in [
+        "MATCH (n) SET n IS A IS B",
+        "MATCH (n) SET n IS NOT NULL",
+        "MATCH (n) SET n IS :: INTEGER",
+        "MATCH (n) REMOVE n IS A IS B",
+        "MATCH (n) REMOVE n IS",
+    ] {
+        check!(decypher::parse(query).is_err(), "query: {query}");
+    }
+}
+
+/// Round-trip `rt use graph`: `USE GRAPH name` is `USE name` (#178).
+///
+/// Unit: `ToCypher::to_cypher` / `parse`
+/// Precondition: `USE GRAPH` with a plain, qualified and escaped name, in a
+///               query and a subquery, next to `graph.byName(…)` and a graph
+///               named `graph`.
+/// Expectation: `GRAPH` is dropped; the other forms print as written.
+#[test]
+fn rt_use_graph() {
+    for (query, printed) in [
+        (
+            "USE GRAPH neo4j MATCH (n) RETURN n;",
+            "USE neo4j MATCH (n) RETURN n;",
+        ),
+        (
+            "USE GRAPH composite.part MATCH (n) RETURN n;",
+            "USE composite.part MATCH (n) RETURN n;",
+        ),
+        (
+            "USE GRAPH `my db` MATCH (n) RETURN n;",
+            "USE `my db` MATCH (n) RETURN n;",
+        ),
+        (
+            "MATCH (n) CALL { USE GRAPH other MATCH (m) RETURN m } RETURN n, m;",
+            "MATCH (n) CALL { USE other MATCH (m) RETURN m } RETURN n, m;",
+        ),
+        (
+            "USE graph.byName('x') MATCH (n) RETURN n;",
+            "USE graph.byName('x') MATCH (n) RETURN n;",
+        ),
+        (
+            "USE graph MATCH (n) RETURN n;",
+            "USE graph MATCH (n) RETURN n;",
+        ),
+        // A keyword names a graph too, unless it starts the next clause.
+        (
+            "USE GRAPH index MATCH (n) RETURN n;",
+            "USE index MATCH (n) RETURN n;",
+        ),
+        (
+            "USE GRAPH graph MATCH (n) RETURN n;",
+            "USE graph MATCH (n) RETURN n;",
+        ),
+    ] {
+        let emitted = decypher::parse(query).unwrap().to_cypher();
+        check!(emitted == printed, "query: {query}");
+        roundtrip(printed);
+    }
+}
+
+/// Round-trip `rt digit separators`: `_` between digits in number literals
+/// (#179).
+///
+/// Unit: `ToCypher::to_cypher` / `parse`
+/// Precondition: Decimal, float, hexadecimal, octal and exponent forms; a
+///               trailing or doubled `_`; names starting with `_`.
+/// Expectation: The values print without separators; a `_` that separates
+///              no two digits is no part of the number.
+#[test]
+fn rt_digit_separators() {
+    let emitted = decypher::parse("RETURN 1_000 AS a, 1_000.5 AS b, 0xFF_FF AS c, 0o7_7 AS d;")
+        .unwrap()
+        .to_cypher();
+    check!(emitted == "RETURN 1000 AS a, 1000.5 AS b, 65535 AS c, 63 AS d;");
+    roundtrip(&emitted);
+    for query in ["RETURN 1_ AS x", "RETURN 1__0 AS x"] {
+        check!(decypher::parse(query).is_err(), "query: {query}");
+    }
+    roundtrip("WITH 1 AS _x RETURN _x;");
+}
+
+/// Round-trip `rt keyword names`: keywords, `TRUE`, `FALSE` and `NULL`
+/// included, as property keys, labels and relationship types (#180).
+///
+/// Unit: `ToCypher::to_cypher` / `parse`
+/// Precondition: Such names after `.`, after `:` in patterns, label
+///               predicates and `SET`/`REMOVE`.
+/// Expectation: They parse as names and print escaped; `WHERE` after a
+///              label still starts a predicate.
+#[test]
+fn rt_keyword_names() {
+    for (query, printed) in [
+        (
+            "MATCH (n) RETURN n.true AS a, n.null AS b, n.where AS c;",
+            "MATCH (n) RETURN n.`true` AS a, n.`null` AS b, n.`where` AS c;",
+        ),
+        ("MATCH (n:Null) RETURN n;", "MATCH (n:`Null`) RETURN n;"),
+        ("MATCH (n:Where) RETURN n;", "MATCH (n:`Where`) RETURN n;"),
+        (
+            "MATCH (n:TRUE:FALSE) RETURN n;",
+            "MATCH (n:`TRUE`:`FALSE`) RETURN n;",
+        ),
+        (
+            "MATCH ()-[r:NULL]->() RETURN r;",
+            "MATCH ()-[r:`NULL`]->() RETURN r;",
+        ),
+        (
+            "MATCH (n) WHERE n:Null RETURN n;",
+            "MATCH (n) WHERE n:`Null` RETURN n;",
+        ),
+        (
+            "MATCH (n) SET n:Null RETURN n;",
+            "MATCH (n) SET n:`Null` RETURN n;",
+        ),
+        (
+            "MATCH (n:A WHERE n.x > 1) RETURN n;",
+            "MATCH (n:A WHERE n.x > 1) RETURN n;",
+        ),
+    ] {
+        let emitted = decypher::parse(query).unwrap().to_cypher();
+        check!(emitted == printed, "query: {query}");
+        roundtrip(printed);
+    }
+}
+
+/// Round-trip `rt insert and nodetach`: GQL's `INSERT` and `NODETACH
+/// DELETE` (#181).
+///
+/// Unit: `ToCypher::to_cypher` / `parse`
+/// Precondition: `INSERT` at the top level, after a clause and in a
+///               subquery, with `&` labels; `NODETACH DELETE`; a variable
+///               named `insert`.
+/// Expectation: `INSERT` prints as written, `NODETACH DELETE` as `DELETE`;
+///              each round-trips.
+#[test]
+fn rt_insert_and_nodetach() {
+    for (query, printed) in [
+        (
+            "INSERT (a:A {x: 1})-[:R]->(b:B);",
+            "INSERT (a:A {x: 1})-[:R]->(b:B);",
+        ),
+        ("INSERT (a:A&B);", "INSERT (a:A&B);"),
+        (
+            "UNWIND [1] AS x INSERT (:A {x: x}) RETURN x;",
+            "UNWIND [1] AS x INSERT (:A {x: x}) RETURN x;",
+        ),
+        (
+            "MATCH (n) CALL { WITH n INSERT (:A) } RETURN n;",
+            "MATCH (n) CALL { WITH n INSERT (:A) } RETURN n;",
+        ),
+        ("MATCH (n) NODETACH DELETE n;", "MATCH (n) DELETE n;"),
+        (
+            "WITH 1 AS insert RETURN insert;",
+            "WITH 1 AS insert RETURN insert;",
+        ),
+        // An alias named `insert` in front of a pattern stays an alias.
+        (
+            "MATCH (n) WITH n AS insert MATCH (insert)--(m) RETURN m;",
+            "MATCH (n) WITH n AS insert MATCH (insert)--(m) RETURN m;",
+        ),
+        ("INSERT p = (a:A)-[:R]->(b);", "INSERT p = (a:A)-[:R]->(b);"),
+    ] {
+        let emitted = decypher::parse(query).unwrap().to_cypher();
+        check!(emitted == printed, "query: {query}");
+        roundtrip(printed);
+    }
+}
+
+/// Round-trip `rt administration commands`: commands without an AST are kept
+/// as written instead of being misread or refused (#188).
+///
+/// Unit: `ToCypher::to_cypher` / `parse`
+/// Precondition: `SHOW` kinds and filters, `TERMINATE`, database, user,
+///               role, privilege and alias commands, next to a query.
+/// Expectation: Each prints as written; the modelled commands keep their
+///              AST; an unparsed tail after a schema command is an error.
+#[test]
+fn rt_administration_commands() {
+    use decypher::ast::QueryBody;
+    use decypher::ast::schema::SchemaCommand;
+    for query in [
+        "SHOW TRANSACTIONS;",
+        "SHOW SETTINGS YIELD name;",
+        "SHOW RANGE INDEXES;",
+        "SHOW UNIQUE CONSTRAINTS;",
+        "TERMINATE TRANSACTIONS 'neo4j-transaction-1';",
+        "CREATE DATABASE foo IF NOT EXISTS;",
+        "DROP DATABASE foo IF EXISTS;",
+        "CREATE USER bob SET PASSWORD 'x';",
+        "GRANT ROLE admin TO bob;",
+        "ALTER DATABASE foo SET ACCESS READ ONLY;",
+        "START DATABASE foo;",
+        "STOP DATABASE foo;",
+        "DRYRUN REALLOCATE DATABASES;",
+        "CREATE ALIAS a FOR DATABASE foo;",
+    ] {
+        let parsed = decypher::parse(query).unwrap();
+        check!(
+            matches!(
+                parsed.statements.as_slice(),
+                [QueryBody::SchemaCommand(SchemaCommand::Administration(_))]
+            ),
+            "query: {query}"
+        );
+        check!(parsed.to_cypher() == query, "query: {query}");
+    }
+    roundtrip("SHOW INDEXES;");
+    roundtrip("DROP INDEX idx IF EXISTS;");
+    check!(decypher::parse("DROP INDEX idx garbage").is_err());
+    // `START`/`STOP` start a command only before `DATABASE`.
+    check!(decypher::parse("START foo").is_err());
+}
+
+/// A list slice may omit both bounds (`l[..]`, the whole list), as
+/// openCypher's `'[' Expression? '..' Expression? ']'` allows (#213).
+///
+/// Unit: `ToCypher::to_cypher` / `parse`
+/// Precondition: `[..]`, `[1..]`, `[..2]`, `[0..1 + 1]` and an index; and an
+///               empty index `l[]`.
+/// Expectation: Each slice prints as written and round-trips; `l[]` is a
+///              syntax error, not an internal one.
+#[test]
+fn rt_open_list_slice() {
+    for query in [
+        "RETURN [1, 2, 3][..] AS x;",
+        "WITH [1, 2] AS l RETURN l[..] AS x;",
+        "RETURN [1, 2, 3][1..] AS x;",
+        "RETURN [1, 2, 3][..2] AS x;",
+        "RETURN [1, 2, 3][0..1 + 1] AS x;",
+        "RETURN [1, 2, 3][1] AS x;",
+    ] {
+        let emitted = decypher::parse(query).unwrap().to_cypher();
+        check!(emitted == query, "query: {query}");
+        roundtrip(query);
+    }
+    let err = decypher::parse("WITH [1] AS l RETURN l[] AS x").unwrap_err();
+    check!(matches!(
+        err.kind,
+        decypher::ErrorKind::UnexpectedToken { .. }
+    ));
+}
+
+/// `RETURN *` after `SHOW … YIELD` keeps its star, alone and before items
+/// (#204).
+///
+/// Unit: `ToCypher::to_cypher` / `parse`
+/// Precondition: `SHOW INDEXES … YIELD … RETURN *`, `SHOW CONSTRAINTS …`,
+///               `RETURN *, name AS n` and `RETURN DISTINCT * ORDER BY …`.
+/// Expectation: Each prints as written and round-trips; the `ReturnBody`
+///              has `star` set.
+#[test]
+fn rt_show_return_star() {
+    for query in [
+        "SHOW INDEXES YIELD name, type, labelsOrTypes, properties RETURN *;",
+        "SHOW CONSTRAINTS YIELD name RETURN *;",
+        "SHOW INDEXES YIELD name RETURN *, name AS n;",
+        "SHOW INDEXES YIELD name RETURN DISTINCT * ORDER BY name LIMIT 2;",
+    ] {
+        let parsed = decypher::parse(query).unwrap();
+        check!(parsed.to_cypher() == query, "query: {query}");
+        roundtrip(query);
+        let star = match parsed.statements.as_slice() {
+            [decypher::ast::QueryBody::Show(show)] => {
+                show.return_clause.as_ref().is_some_and(|r| r.star)
+            }
+            _ => false,
+        };
+        check!(star, "query: {query}");
+    }
+}
+
+/// Cypher 25's `FILTER`, `LET`, `FOR`, `RETURN ALL` and `GROUP BY` parse
+/// and print in their Cypher 5 form (#183).
+///
+/// Unit: `ToCypher::to_cypher` / `parse`
+/// Precondition: Each clause, plus names (`let`, `all`, `filter`, `for`)
+///               that must stay names, and `RETRY FOR 2 SECONDS`.
+/// Expectation: `FILTER` prints as `WITH * WHERE`, `LET` as `WITH *, … AS`,
+///              `FOR` as `UNWIND`; `ALL` is dropped; `GROUP BY` prints as
+///              written; the names round-trip.
+#[test]
+fn rt_gql_clauses() {
+    for (query, printed) in [
+        (
+            "MATCH (n) FILTER n.x > 1 RETURN n;",
+            "MATCH (n) WITH * WHERE n.x > 1 RETURN n;",
+        ),
+        (
+            "MATCH (n) FILTER WHERE n.x > 1 RETURN n;",
+            "MATCH (n) WITH * WHERE n.x > 1 RETURN n;",
+        ),
+        (
+            "MATCH (n) LET x = n.a, y = 2 RETURN x, y;",
+            "MATCH (n) WITH *, n.a AS x, 2 AS y RETURN x, y;",
+        ),
+        ("FOR x IN [1, 2] RETURN x;", "UNWIND [1, 2] AS x RETURN x;"),
+        (
+            "LET count = 1 RETURN count;",
+            "WITH *, 1 AS `count` RETURN `count`;",
+        ),
+        ("MATCH (n) RETURN ALL n;", "MATCH (n) RETURN n;"),
+        (
+            "MATCH (n) RETURN n.a AS a, count(*) AS c GROUP BY a;",
+            "MATCH (n) RETURN n.a AS a, COUNT(*) AS c GROUP BY a;",
+        ),
+        (
+            "MATCH (n) RETURN count(*) AS c GROUP BY ();",
+            "MATCH (n) RETURN COUNT(*) AS c GROUP BY ();",
+        ),
+        (
+            "MATCH (n) WITH n.a AS a, count(*) AS c GROUP BY ALL RETURN a;",
+            "MATCH (n) WITH n.a AS a, COUNT(*) AS c GROUP BY ALL RETURN a;",
+        ),
+        (
+            "MATCH (n) WITH n AS let LET y = 1 RETURN y;",
+            "MATCH (n) WITH n AS let WITH *, 1 AS y RETURN y;",
+        ),
+        (
+            "WITH 1 AS all RETURN all + 1 AS y;",
+            "WITH 1 AS `all` RETURN `all` + 1 AS y;",
+        ),
+        (
+            "WITH 1 AS filter RETURN filter;",
+            "WITH 1 AS filter RETURN filter;",
+        ),
+        (
+            "WITH 1 AS all RETURN all ORDER BY all;",
+            "WITH 1 AS `all` RETURN `all` ORDER BY `all`;",
+        ),
+        (
+            "WITH 1 AS all RETURN all OFFSET 1;",
+            "WITH 1 AS `all` RETURN `all` SKIP 1;",
+        ),
+        (
+            "WITH 1 AS all WITH all WHERE all > 0 RETURN all UNION RETURN 2 AS all;",
+            "WITH 1 AS `all` WITH `all` WHERE `all` > 0 RETURN `all` UNION RETURN 2 AS `all`;",
+        ),
+        (
+            "MATCH (n) RETURN ALL NOT n.x AS a;",
+            "MATCH (n) RETURN NOT n.x AS a;",
+        ),
+        (
+            "RETURN ALL all(x IN [1] WHERE x > 0) AS a;",
+            "RETURN ALL(x IN [1] WHERE x > 0) AS a;",
+        ),
+        (
+            "MATCH (n) WITH n.a AS a, n.x = 1 AS eq RETURN eq;",
+            "MATCH (n) WITH n.a AS a, n.x = 1 AS eq RETURN eq;",
+        ),
+        (
+            "UNWIND [1] AS x CALL { WITH x CREATE (:A) } IN TRANSACTIONS ON ERROR RETRY FOR 2 SECONDS THEN FAIL RETURN 1 AS y;",
+            "UNWIND [1] AS x CALL { WITH x CREATE (:A) } IN TRANSACTIONS ON ERROR RETRY FOR 2 SECONDS THEN FAIL RETURN 1 AS y;",
+        ),
+        (
+            "WITH [1] AS for UNWIND for AS x RETURN x;",
+            "WITH [1] AS for UNWIND for AS x RETURN x;",
+        ),
+    ] {
+        let emitted = decypher::parse(query).unwrap().to_cypher();
+        check!(emitted == printed, "query: {query}");
+        roundtrip(printed);
+    }
+}
+
 /// Cypher 25's `IS [NOT] [LABELED]` label predicate prints as `n:A` or
 /// `NOT n:A`, and a pattern may start with `WHERE` (#183).
 ///

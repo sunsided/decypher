@@ -322,6 +322,11 @@ impl ToCypher for Match {
         } else {
             write!(w, "MATCH ")?;
         }
+        match self.mode {
+            None => {}
+            Some(MatchMode::RepeatableElements) => write!(w, "REPEATABLE ELEMENTS ")?,
+            Some(MatchMode::DifferentRelationships) => write!(w, "DIFFERENT RELATIONSHIPS ")?,
+        }
         self.pattern.write_cypher(w)?;
         for hint in &self.hints {
             write!(w, " ")?;
@@ -409,7 +414,7 @@ impl ToCypher for Hint {
 
 impl ToCypher for Create {
     fn write_cypher(&self, w: &mut dyn fmt::Write) -> fmt::Result {
-        write!(w, "CREATE ")?;
+        write!(w, "{} ", if self.insert { "INSERT" } else { "CREATE" })?;
         self.pattern.write_cypher(w)
     }
 }
@@ -569,6 +574,24 @@ impl ToCypher for RemoveItem {
     }
 }
 
+/// Writes ` GROUP BY …` (Cypher 25).
+fn write_group_by(w: &mut dyn fmt::Write, group_by: &GroupBy) -> fmt::Result {
+    match group_by {
+        GroupBy::All => write!(w, " GROUP BY ALL"),
+        GroupBy::Keys(keys) if keys.is_empty() => write!(w, " GROUP BY ()"),
+        GroupBy::Keys(keys) => {
+            write!(w, " GROUP BY ")?;
+            for (i, key) in keys.iter().enumerate() {
+                if i > 0 {
+                    write!(w, ", ")?;
+                }
+                key.write_cypher(w)?;
+            }
+            Ok(())
+        }
+    }
+}
+
 impl ToCypher for With {
     fn write_cypher(&self, w: &mut dyn fmt::Write) -> fmt::Result {
         write!(w, "WITH ")?;
@@ -586,6 +609,9 @@ impl ToCypher for With {
             }
             item.write_cypher(w)?;
             needs_comma = true;
+        }
+        if let Some(group_by) = &self.group_by {
+            write_group_by(w, group_by)?;
         }
         if let Some(order) = &self.order {
             write!(w, " ")?;
@@ -624,6 +650,9 @@ impl ToCypher for Return {
             }
             item.write_cypher(w)?;
             needs_comma = true;
+        }
+        if let Some(group_by) = &self.group_by {
+            write_group_by(w, group_by)?;
         }
         if let Some(order) = &self.order {
             write!(w, " ")?;
@@ -718,8 +747,8 @@ impl ToCypher for PatternPart {
         let function = match selector.kind {
             PathSelectorKind::ShortestPathFunction => "shortestPath",
             PathSelectorKind::AllShortestPathsFunction => "allShortestPaths",
-            kind => {
-                write_selector_prefix(w, kind)?;
+            _ => {
+                write_selector_prefix(w, selector)?;
                 return self.anonymous.write_cypher(w);
             }
         };
@@ -733,19 +762,38 @@ impl ToCypher for PatternPart {
 ///
 /// The function forms (`shortestPath(…)`) are written by the caller, which
 /// wraps the path in them.
-fn write_selector_prefix(w: &mut dyn fmt::Write, kind: PathSelectorKind) -> fmt::Result {
-    match kind {
+fn write_selector_prefix(w: &mut dyn fmt::Write, selector: &PathSelector) -> fmt::Result {
+    // The path mode follows the selector and comes before `GROUPS`.
+    let mode = match selector.mode {
+        None => "",
+        Some(PathMode::Walk) => "WALK ",
+        Some(PathMode::Trail) => "TRAIL ",
+        Some(PathMode::Acyclic) => "ACYCLIC ",
+    };
+    match &selector.kind {
         PathSelectorKind::ShortestPathFunction | PathSelectorKind::AllShortestPathsFunction => {
             Ok(())
         }
-        PathSelectorKind::All => write!(w, "ALL "),
-        PathSelectorKind::Any { count: None } => write!(w, "ANY "),
-        PathSelectorKind::Any { count: Some(k) } => write!(w, "ANY {k} "),
-        PathSelectorKind::AnyShortest => write!(w, "ANY SHORTEST "),
-        PathSelectorKind::AllShortest => write!(w, "ALL SHORTEST "),
-        PathSelectorKind::Shortest { count } => write!(w, "SHORTEST {count} "),
-        PathSelectorKind::ShortestGroups { count: None } => write!(w, "SHORTEST GROUPS "),
-        PathSelectorKind::ShortestGroups { count: Some(k) } => write!(w, "SHORTEST {k} GROUPS "),
+        PathSelectorKind::Unspecified => write!(w, "{mode}"),
+        PathSelectorKind::All => write!(w, "ALL {mode}"),
+        PathSelectorKind::Any { count: None } => write!(w, "ANY {mode}"),
+        PathSelectorKind::Any { count: Some(k) } => write!(w, "ANY {k} {mode}"),
+        PathSelectorKind::AnyShortest => write!(w, "ANY SHORTEST {mode}"),
+        PathSelectorKind::AllShortest => write!(w, "ALL SHORTEST {mode}"),
+        PathSelectorKind::Shortest { count } => write!(w, "SHORTEST {count} {mode}"),
+        PathSelectorKind::ShortestGroups { count: None } => write!(w, "SHORTEST {mode}GROUPS "),
+        PathSelectorKind::ShortestGroups { count: Some(k) } => {
+            write!(w, "SHORTEST {k} {mode}GROUPS ")
+        }
+    }
+}
+
+impl fmt::Display for SelectorCount {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            SelectorCount::Literal(k) => write!(f, "{k}"),
+            SelectorCount::Parameter(p) => write!(f, "{}", p.to_cypher()),
+        }
     }
 }
 
@@ -1369,8 +1417,16 @@ impl ToCypher for LabelExpression {
         match self {
             LabelExpression::Static(sym) => sym.write_cypher(w),
             LabelExpression::Wildcard { .. } => write!(w, "%"),
-            LabelExpression::Dynamic { expression, .. } => {
-                write!(w, "$(")?;
+            LabelExpression::Dynamic {
+                quantifier,
+                expression,
+                ..
+            } => {
+                match quantifier {
+                    None => write!(w, "$(")?,
+                    Some(DynamicQuantifier::All) => write!(w, "$all(")?,
+                    Some(DynamicQuantifier::Any) => write!(w, "$any(")?,
+                }
                 expression.write_cypher(w)?;
                 write!(w, ")")
             }
@@ -1784,6 +1840,7 @@ impl ToCypher for SchemaCommand {
             SchemaCommand::DropIndex(di) => di.write_cypher(w),
             SchemaCommand::CreateConstraint(cc) => cc.write_cypher(w),
             SchemaCommand::DropConstraint(dc) => dc.write_cypher(w),
+            SchemaCommand::Administration(a) => write!(w, "{}", a.text),
         }
     }
 }
@@ -2006,8 +2063,11 @@ impl ToCypher for ReturnBody {
         if self.distinct {
             write!(w, "DISTINCT ")?;
         }
+        if self.star {
+            write!(w, "*")?;
+        }
         for (i, item) in self.items.iter().enumerate() {
-            if i > 0 {
+            if i > 0 || self.star {
                 write!(w, ", ")?;
             }
             item.write_cypher(w)?;

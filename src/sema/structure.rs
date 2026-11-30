@@ -419,7 +419,7 @@ impl<'ast> Visit<'ast> for StructureChecker<'_> {
 
     fn visit_pattern_part(&mut self, node: &'ast PatternPart) {
         if let Some(selector) = &node.selector
-            && !has_valid_path_count(selector.kind)
+            && !has_valid_path_count(&selector.kind)
         {
             self.errors.push(StructuralError::InvalidPattern {
                 reason: "a path count must be a positive integer of at most 4294967295",
@@ -708,13 +708,19 @@ fn is_single_type(types: &LabelExpression) -> bool {
 /// The relationship patterns of a pattern element, in order.
 /// Whether the path count of a selector, if it has one, is in
 /// `1..=u32::MAX`, the range the HIR keeps.
-fn has_valid_path_count(kind: PathSelectorKind) -> bool {
+fn has_valid_path_count(kind: &PathSelectorKind) -> bool {
     let count = match kind {
-        PathSelectorKind::Any { count } | PathSelectorKind::ShortestGroups { count } => count,
+        PathSelectorKind::Any { count } | PathSelectorKind::ShortestGroups { count } => {
+            count.as_ref()
+        }
         PathSelectorKind::Shortest { count } => Some(count),
         _ => None,
     };
-    count.is_none_or(|k| (1..=i64::from(u32::MAX)).contains(&k))
+    // A parameter is checked when the query runs.
+    match count {
+        Some(SelectorCount::Literal(k)) => (1..=i64::from(u32::MAX)).contains(k),
+        Some(SelectorCount::Parameter(_)) | None => true,
+    }
 }
 
 /// Whether `element` is a quantified path pattern.

@@ -15,6 +15,8 @@ pub enum SchemaCommand {
     DropIndex(DropIndex),
     CreateConstraint(CreateConstraint),
     DropConstraint(DropConstraint),
+    /// An administration command kept as written (`SCHEMA_COMMAND`).
+    Administration(SyntaxNode),
 }
 
 impl AstNode for SchemaCommand {
@@ -23,6 +25,7 @@ impl AstNode for SchemaCommand {
             || DropIndex::can_cast(kind)
             || CreateConstraint::can_cast(kind)
             || DropConstraint::can_cast(kind)
+            || kind == SyntaxKind::SCHEMA_COMMAND
     }
 
     fn cast(syntax: SyntaxNode) -> Option<Self> {
@@ -38,6 +41,9 @@ impl AstNode for SchemaCommand {
         if DropConstraint::can_cast(syntax.kind()) {
             return DropConstraint::cast(syntax).map(SchemaCommand::DropConstraint);
         }
+        if syntax.kind() == SyntaxKind::SCHEMA_COMMAND {
+            return Some(SchemaCommand::Administration(syntax));
+        }
         None
     }
 
@@ -47,6 +53,7 @@ impl AstNode for SchemaCommand {
             SchemaCommand::DropIndex(it) => it.syntax(),
             SchemaCommand::CreateConstraint(it) => it.syntax(),
             SchemaCommand::DropConstraint(it) => it.syntax(),
+            SchemaCommand::Administration(it) => it,
         }
     }
 }

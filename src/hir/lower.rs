@@ -13,8 +13,8 @@ use std::num::NonZeroU32;
 
 use crate::ast::ToCypher;
 use crate::ast::clause::{
-    Create, Delete, Foreach, ForeachUpdate, Hint, LoadCsv, Match, Merge, Order, Remove, RemoveItem,
-    Return, Set, SetItem, SetOperator, Unwind, With,
+    Create, Delete, Foreach, ForeachUpdate, GroupBy, Hint, LoadCsv, Match, Merge, Order, Remove,
+    RemoveItem, Return, Set, SetItem, SetOperator, Unwind, With,
 };
 use crate::ast::expr::{
     BinaryOperator, CaseExpression, ComparisonOperator, ExistsInner, Expression, FilterExpression,
@@ -48,15 +48,16 @@ use super::expr::{
 use super::ops::{
     AggregateItem, AggregateOp, CallProcedureOp, CallSubqueryOp, CreateOp, DeleteOp,
     DisjointBy as HirDisjointBy, FilterOp, ForeachOp, InTransactions as HirInTransactions, LimitOp,
-    LoadCsvOp, MatchOp, MergeOp, OnErrorBehavior as HirOnErrorBehavior, Operation, ProcedureYield,
-    ProjectOp, ProjectionItem, RemoveItem as HirRemoveItem, RemoveOp, ReturnOp,
+    LoadCsvOp, MatchMode, MatchOp, MergeOp, OnErrorBehavior as HirOnErrorBehavior, Operation,
+    ProcedureYield, ProjectOp, ProjectionItem, RemoveItem as HirRemoveItem, RemoveOp, ReturnOp,
     SetItem as HirSetItem, SetOp, SkipOp, SortDirection, SortItem, SortOp, UnionOp, UnwindOp,
 };
 use super::pattern::{
     GraphPattern, GroupVariable, LabelExpr as HirLabelExpr, NodeIndex,
-    NodePattern as HirNodePattern, PathPattern, PathSelector as HirPathSelector, QuantifiedIndex,
-    QuantifiedPattern, RelIndex, RelationshipDirection as HirRelationshipDirection,
-    RelationshipLength, RelationshipPattern as HirRelationshipPattern,
+    NodePattern as HirNodePattern, PathCount as HirPathCount, PathMode as HirPathMode, PathPattern,
+    PathSelector as HirPathSelector, QuantifiedIndex, QuantifiedPattern, RelIndex,
+    RelationshipDirection as HirRelationshipDirection, RelationshipLength,
+    RelationshipPattern as HirRelationshipPattern,
 };
 use super::{HirArenas, HirDiagnostic, HirQuery, QueryPart};
 
@@ -493,7 +494,49 @@ impl<'cfg> LoweringContext<'cfg> {
         }
     }
 
+    /// The selector of a pattern part. A count outside `1..=u32::MAX` is
+    /// reported by the structural checks, so the query fails; it lowers to 1
+    /// here only to give the lowering a value.
+    fn lower_path_selector(
+        &mut self,
+        selector: Option<&crate::ast::pattern::PathSelector>,
+    ) -> HirPathSelector {
+        use crate::ast::pattern::{PathSelectorKind as K, SelectorCount};
+
+        let one = HirPathCount::Fixed(NonZeroU32::MIN);
+        let mut count = |k: Option<&SelectorCount>| match k {
+            None => one,
+            Some(SelectorCount::Literal(k)) => u32::try_from(*k)
+                .ok()
+                .and_then(NonZeroU32::new)
+                .map_or(one, HirPathCount::Fixed),
+            Some(SelectorCount::Parameter(p)) => {
+                HirPathCount::Parameter(self.arenas.parameters.intern(&p.name.name, Id))
+            }
+        };
+        match selector.map(|s| &s.kind) {
+            None | Some(K::All | K::Unspecified) => HirPathSelector::All,
+            Some(K::Any { count: k }) => HirPathSelector::Any(count(k.as_ref())),
+            Some(K::ShortestPathFunction | K::AnyShortest) => HirPathSelector::Shortest(one),
+            Some(K::Shortest { count: k }) => HirPathSelector::Shortest(count(Some(k))),
+            Some(K::AllShortestPathsFunction | K::AllShortest) => {
+                HirPathSelector::ShortestGroups(one)
+            }
+            Some(K::ShortestGroups { count: k }) => {
+                HirPathSelector::ShortestGroups(count(k.as_ref()))
+            }
+        }
+    }
+
     fn lower_match(&mut self, m: &Match) {
+        let mode = match m.mode {
+            Some(crate::ast::pattern::MatchMode::RepeatableElements) => {
+                MatchMode::RepeatableElements
+            }
+            Some(crate::ast::pattern::MatchMode::DifferentRelationships) | None => {
+                MatchMode::DifferentRelationships
+            }
+        };
         let mut pattern = self.lower_pattern(&m.pattern);
         // A planner hint does not change the result, so it is not lowered,
         // but the variables it names must exist.
@@ -523,11 +566,13 @@ impl<'cfg> LoweringContext<'cfg> {
         }
         let op = if m.optional {
             Operation::OptionalMatch(MatchOp {
+                mode,
                 pattern,
                 predicates,
             })
         } else {
             Operation::Match(MatchOp {
+                mode,
                 pattern,
                 predicates,
             })
@@ -896,6 +941,9 @@ impl<'cfg> LoweringContext<'cfg> {
     /// `WITH` did not project. Its own `WHERE` and `ORDER BY` still can (see
     /// [`Self::lower_after_projection`]).
     fn lower_with(&mut self, w: &With) -> ScopeId {
+        self.check_group_by(&w.items, w.star, w.group_by.as_ref(), w.span);
+        // `GROUP BY` without an aggregate keeps one row per key: `DISTINCT`.
+        let distinct = w.distinct || (w.group_by.is_some() && !self.has_any_aggregate(&w.items));
         let passed_through = if w.star {
             self.scope_stack.visible()
         } else {
@@ -904,14 +952,14 @@ impl<'cfg> LoweringContext<'cfg> {
         let outer = self.scope_stack.mark();
         let scope = self.scope_stack.push_scope(&mut self.arenas);
         let columns =
-            self.lower_projection(passed_through, &w.items, w.distinct, BindingKind::WithAlias);
+            self.lower_projection(passed_through, &w.items, distinct, BindingKind::WithAlias);
         self.scope_stack.hide_outer();
 
         self.lower_order_skip_limit(
             &w.items,
             &columns,
             w.star,
-            w.distinct,
+            distinct,
             w.order.as_ref(),
             w.skip.as_ref(),
             w.limit.as_ref(),
@@ -946,6 +994,9 @@ impl<'cfg> LoweringContext<'cfg> {
 
     /// Lowers a `RETURN`, returning the scope of its columns.
     fn lower_return(&mut self, r: &Return) -> ScopeId {
+        self.check_group_by(&r.items, r.star, r.group_by.as_ref(), r.span);
+        // `GROUP BY` without an aggregate keeps one row per key: `DISTINCT`.
+        let distinct = r.distinct || (r.group_by.is_some() && !self.has_any_aggregate(&r.items));
         let visible = if r.star {
             self.visible_for_star(r.items.is_empty(), r.span)
         } else {
@@ -955,15 +1006,14 @@ impl<'cfg> LoweringContext<'cfg> {
         let mut result_columns: Vec<BindingId> = visible.iter().map(|&(_, id)| id).collect();
         let outer = self.scope_stack.mark();
         let scope = self.scope_stack.push_scope(&mut self.arenas);
-        let columns =
-            self.lower_projection(visible, &r.items, r.distinct, BindingKind::ReturnAlias);
+        let columns = self.lower_projection(visible, &r.items, distinct, BindingKind::ReturnAlias);
         self.scope_stack.hide_outer();
 
         self.lower_order_skip_limit(
             &r.items,
             &columns,
             r.star,
-            r.distinct,
+            distinct,
             r.order.as_ref(),
             r.skip.as_ref(),
             r.limit.as_ref(),
@@ -973,7 +1023,7 @@ impl<'cfg> LoweringContext<'cfg> {
         result_columns.extend(columns);
         self.current_part_ops.push(Operation::Return(ReturnOp {
             columns: result_columns,
-            distinct: r.distinct,
+            distinct,
         }));
         scope
     }
@@ -1724,6 +1774,7 @@ impl<'cfg> LoweringContext<'cfg> {
                 let scope = inner.scope_stack.push_scope(&mut inner.arenas);
                 let pattern = inner.lower_pattern(pat);
                 let mut ops = vec![Operation::Match(MatchOp {
+                    mode: MatchMode::default(),
                     pattern,
                     predicates: Vec::new(),
                 })];
@@ -1793,8 +1844,17 @@ impl<'cfg> LoweringContext<'cfg> {
             });
             let mark = builder.mark();
             self.lower_element_into(&part.anonymous.element, &mut builder);
-            let path =
-                builder.path_since(mark, binding, lower_path_selector(part.selector.as_ref()));
+            let selector = self.lower_path_selector(part.selector.as_ref());
+            let mut path = builder.path_since(mark, binding, selector);
+            path.mode = part
+                .selector
+                .as_ref()
+                .and_then(|s| s.mode)
+                .map(|m| match m {
+                    crate::ast::pattern::PathMode::Walk => HirPathMode::Walk,
+                    crate::ast::pattern::PathMode::Trail => HirPathMode::Trail,
+                    crate::ast::pattern::PathMode::Acyclic => HirPathMode::Acyclic,
+                });
             builder.pattern.paths.push(path);
         }
 
@@ -2139,6 +2199,11 @@ impl<'cfg> LoweringContext<'cfg> {
                 self.arenas.labels.intern(&sym.name, Id)
             }),
             LabelExpression::Wildcard { .. } => HirLabelExpr::Wildcard,
+            LabelExpression::Dynamic {
+                quantifier: Some(crate::ast::pattern::DynamicQuantifier::Any),
+                expression,
+                ..
+            } => HirLabelExpr::DynamicAny(self.lower_expr(expression)),
             LabelExpression::Dynamic { expression, .. } => {
                 HirLabelExpr::Dynamic(self.lower_expr(expression))
             }
@@ -2559,6 +2624,95 @@ impl<'cfg> LoweringContext<'cfg> {
         aliases
     }
 
+    /// Checks a projection's `GROUP BY` (Cypher 25) against its items. The
+    /// HIR groups by the non-aggregating items, as Cypher does without
+    /// `GROUP BY`, so keys that name exactly those items (by alias or as the
+    /// same expression) mean the same. A non-aggregating item that is no key
+    /// is an error, as in Neo4j; a key that is not projected cannot be
+    /// lowered and is reported as unsupported.
+    fn check_group_by(
+        &mut self,
+        items: &[crate::ast::clause::ProjectionItem],
+        star: bool,
+        group_by: Option<&GroupBy>,
+        span: Span,
+    ) {
+        let Some(GroupBy::Keys(keys)) = group_by else {
+            return;
+        };
+        let keys: Vec<String> = keys.iter().map(ToCypher::to_cypher).collect();
+        let is_key = |item: &crate::ast::clause::ProjectionItem| {
+            let text = item.expression.to_cypher();
+            let alias = item.alias.as_ref().map(ToCypher::to_cypher);
+            keys.iter()
+                .any(|key| *key == text || alias.as_ref() == Some(key))
+        };
+        let grouping: Vec<_> = items
+            .iter()
+            .filter(|item| !self.has_aggregate(&item.expression))
+            .collect();
+        // An item built from keys (`n.a + 1` with `GROUP BY n.a`) is valid in
+        // Neo4j, but the HIR would group by the whole item, which can group
+        // differently, so it is unsupported rather than invalid.
+        let built_from_key = |item: &&&crate::ast::clause::ProjectionItem| {
+            /// Finds a sub-expression that prints as one of `keys`.
+            struct Finder<'k> {
+                keys: &'k [String],
+                found: bool,
+            }
+            impl<'ast> Visit<'ast> for Finder<'_> {
+                fn visit_expression(&mut self, node: &'ast Expression) {
+                    if self.keys.contains(&node.to_cypher()) {
+                        self.found = true;
+                    } else {
+                        crate::ast::visit::walk_expression(self, node);
+                    }
+                }
+            }
+            let mut finder = Finder {
+                keys: &keys,
+                found: false,
+            };
+            finder.visit_expression(&item.expression);
+            finder.found
+        };
+        let (derived, non_grouping): (
+            Vec<&&crate::ast::clause::ProjectionItem>,
+            Vec<&&crate::ast::clause::ProjectionItem>,
+        ) = grouping
+            .iter()
+            .filter(|item| !is_key(item))
+            .partition(built_from_key);
+        if !non_grouping.is_empty() {
+            self.diagnostics.push(HirDiagnostic::InvalidAggregation {
+                non_grouping: non_grouping
+                    .iter()
+                    .map(|item| item.expression.to_cypher())
+                    .collect(),
+                span,
+            });
+        }
+        if !derived.is_empty() {
+            self.diagnostics.push(HirDiagnostic::UnsupportedFeature {
+                feature: "GROUP BY with items computed from the keys".to_owned(),
+                span,
+            });
+        }
+        let unprojected = star
+            || keys.iter().any(|key| {
+                !grouping.iter().any(|item| {
+                    *key == item.expression.to_cypher()
+                        || item.alias.as_ref().map(ToCypher::to_cypher).as_ref() == Some(key)
+                })
+            });
+        if unprojected {
+            self.diagnostics.push(HirDiagnostic::UnsupportedFeature {
+                feature: "GROUP BY with keys other than the non-aggregating items".to_owned(),
+                span,
+            });
+        }
+    }
+
     fn has_any_aggregate(&self, items: &[crate::ast::clause::ProjectionItem]) -> bool {
         items.iter().any(|pi| self.has_aggregate(&pi.expression))
     }
@@ -2645,32 +2799,6 @@ impl<'cfg> LoweringContext<'cfg> {
 
 fn expr_span(expr: &Expression) -> Span {
     expr.span()
-}
-
-/// Lowers the path selector of a pattern part to its meaning; see
-/// [`HirPathSelector`] for which spellings are the same.
-///
-/// A count that is not in `1..=u32::MAX` is reported by the structural
-/// checks, so the query fails. Such a count lowers to 1 here only to give the
-/// lowering a value.
-fn lower_path_selector(selector: Option<&crate::ast::pattern::PathSelector>) -> HirPathSelector {
-    use crate::ast::pattern::PathSelectorKind as K;
-
-    let one = NonZeroU32::MIN;
-    let count = |k: Option<i64>| {
-        k.map_or(Some(one), |k| {
-            u32::try_from(k).ok().and_then(NonZeroU32::new)
-        })
-        .unwrap_or(one)
-    };
-    match selector.map(|s| s.kind) {
-        None | Some(K::All) => HirPathSelector::All,
-        Some(K::Any { count: k }) => HirPathSelector::Any(count(k)),
-        Some(K::ShortestPathFunction | K::AnyShortest) => HirPathSelector::Shortest(one),
-        Some(K::Shortest { count: k }) => HirPathSelector::Shortest(count(Some(k))),
-        Some(K::AllShortestPathsFunction | K::AllShortest) => HirPathSelector::ShortestGroups(one),
-        Some(K::ShortestGroups { count: k }) => HirPathSelector::ShortestGroups(count(k)),
-    }
 }
 
 /// A [`GraphPattern`] under construction, with the inline predicates that
@@ -2766,6 +2894,7 @@ impl<'ast> PatternBuilder<'ast> {
         PathPattern {
             binding,
             selector,
+            mode: None,
             nodes: (mark.nodes..self.pattern.nodes.len()).collect(),
             relationships: (mark.relationships..self.pattern.relationships.len()).collect(),
             quantified: (mark.quantified..self.pattern.quantified.len()).collect(),
