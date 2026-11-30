@@ -1362,3 +1362,26 @@ fn rt_dynamic_labels_and_keys_in_set_and_remove() {
         check!(emitted == query, "emitted: {emitted}");
     }
 }
+
+/// Round-trip `rt finish keeps updates`: the updating clauses before `FINISH`
+/// stay in the AST and the printed query (#163).
+///
+/// Unit: `ToCypher::to_cypher` / `parse`
+/// Precondition: `SET`, `CREATE`, `MERGE` and `DELETE` before `FINISH`, in a
+///               single-part and a multi-part query.
+/// Expectation: Each prints with its updates and round-trips.
+#[test]
+fn rt_finish_keeps_updates() {
+    for query in [
+        "MATCH (n) SET n.x = 1 FINISH;",
+        "CREATE (n:A) FINISH;",
+        "MERGE (n:A {x: 1}) ON CREATE SET n.y = 2 FINISH;",
+        "MATCH (n) DETACH DELETE n FINISH;",
+        "MATCH (n) WITH n SET n.x = 1 REMOVE n.y FINISH;",
+        "MATCH (n) FINISH;",
+    ] {
+        roundtrip(query);
+        let emitted = decypher::parse(query).unwrap().to_cypher();
+        check!(emitted == query, "query: {query}, emitted: {emitted}");
+    }
+}

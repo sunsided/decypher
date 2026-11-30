@@ -206,7 +206,13 @@ impl ToCypher for SinglePartBody {
                 }
                 Ok(())
             }
-            SinglePartBody::Finish(f) => f.write_cypher(w),
+            SinglePartBody::Finish { updating, finish } => {
+                for uc in updating {
+                    uc.write_cypher(w)?;
+                    write!(w, " ")?;
+                }
+                finish.write_cypher(w)
+            }
         }
     }
 }

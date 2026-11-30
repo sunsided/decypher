@@ -611,3 +611,25 @@ fn test_incomplete_clauses_are_rejected() {
         check!(parse(input).is_ok(), "input: {input}");
     }
 }
+
+/// A clause after `FINISH` is reported instead of being dropped (#163).
+///
+/// Unit: `parse()`
+/// Precondition: `RETURN` or `SET` follows `FINISH`, in a single-part and a
+///               multi-part query.
+/// Expectation: `InvalidClauseComposition`, pointing at the clause after it.
+#[test]
+fn test_clause_after_finish() {
+    for (query, clause) in [
+        ("MATCH (n) FINISH RETURN n", "RETURN n"),
+        ("MATCH (n) FINISH SET n.x = 1", "SET n.x = 1"),
+        ("MATCH (n) WITH n FINISH RETURN n", "RETURN n"),
+    ] {
+        let err = parse(query).unwrap_err();
+        check!(
+            matches!(err.kind, ErrorKind::InvalidClauseComposition { .. }),
+            "query: {query}, error: {err}"
+        );
+        check!(&query[err.span.start..err.span.end] == clause);
+    }
+}

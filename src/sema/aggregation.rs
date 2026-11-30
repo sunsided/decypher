@@ -111,7 +111,7 @@ impl AggregationChecker<'_> {
         let ret = match body {
             SinglePartBody::Return(ret) => Some(ret),
             SinglePartBody::Updating { return_clause, .. } => return_clause.as_ref(),
-            SinglePartBody::Finish(_) => None,
+            SinglePartBody::Finish { .. } => None,
         };
         if let Some(ret) = ret {
             self.check_projection(&ret.items, ret.star, ret.order.as_ref(), ret.span);
