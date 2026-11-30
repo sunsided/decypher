@@ -656,16 +656,22 @@ fn is_label_check_follow(p: &Parser) -> bool {
 /// or the type predicate `IS :: <type>` / `IS TYPED <type>`.
 fn is_label_predicate_after_is(p: &Parser) -> bool {
     let mut lx = p.lexer.clone();
-    let next = loop {
+    let mut next = || loop {
         match lx.advance() {
             Some(tok) if matches!(tok.kind, SyntaxKind::WHITESPACE | SyntaxKind::COMMENT) => {}
-            other => break other,
+            other => break other.map(|tok| (tok, lx.position())),
         }
     };
-    let Some(tok) = next else {
+    let Some((mut tok, mut end)) = next() else {
         return false;
     };
-    let end = lx.position();
+    // `IS NOT A` (Cypher 25) negates the label predicate.
+    if tok.kind == SyntaxKind::KW_NOT {
+        let Some(after_not) = next() else {
+            return false;
+        };
+        (tok, end) = after_not;
+    }
     let text = p.input.get(end - tok.text_len..end).unwrap_or_default();
     match tok.kind {
         SyntaxKind::NULL_KW | SyntaxKind::KW_NOT | SyntaxKind::COLON => false,
@@ -685,12 +691,35 @@ fn is_label_predicate_after_is(p: &Parser) -> bool {
     }
 }
 
-/// `n IS Person` (GQL): a label predicate, equivalent to `n:Person`.
+/// `n IS [NOT] [LABELED] Person` (GQL): a label predicate, equivalent to
+/// `n:Person`, or to `NOT n:Person` with `NOT`. `IS` and `NOT` stay in the
+/// `PROPERTY_OR_LABELS_EXPR`, before its `NODE_LABELS`.
 fn parse_is_label(p: &mut Parser) {
     p.start_node(SyntaxKind::PROPERTY_OR_LABELS_EXPR);
-    p.start_node(SyntaxKind::NODE_LABELS);
     p.bump(); // IS
     p.skip_trivia();
+    p.eat(SyntaxKind::KW_NOT);
+    p.skip_trivia();
+    p.start_node(SyntaxKind::NODE_LABELS);
+    // `LABELED` is the optional keyword when a label follows; alone, it is
+    // the label. A keyword after it is the next clause (`n IS LABELED
+    // RETURN n`), so a label named like a keyword needs backticks here.
+    if p.at_bare_word("LABELED")
+        && matches!(
+            p.peek_next_non_trivia(),
+            Some(
+                SyntaxKind::IDENT
+                    | SyntaxKind::ESCAPED_IDENT
+                    | SyntaxKind::L_PAREN
+                    | SyntaxKind::BANG
+                    | SyntaxKind::DOLLAR
+                    | SyntaxKind::PERCENT
+            )
+        )
+    {
+        p.bump();
+        p.skip_trivia();
+    }
     parse_label_expression(
         p,
         SyntaxKind::NODE_LABEL,
@@ -1661,7 +1690,7 @@ fn parse_node_pattern_for_atom(p: &mut Parser) {
     p.start_node(SyntaxKind::NODE_PATTERN);
     p.bump(); // (
     p.skip_trivia();
-    if p.at(SyntaxKind::IDENT) || p.at(SyntaxKind::ESCAPED_IDENT) || is_keyword_as_name(p) {
+    if at_pattern_variable(p) {
         p.start_node(SyntaxKind::VARIABLE);
         p.start_node(SyntaxKind::SYMBOLIC_NAME);
         p.bump();
@@ -3038,7 +3067,7 @@ fn parse_relationship_detail(p: &mut Parser) {
     p.start_node(SyntaxKind::RELATIONSHIP_DETAIL);
     p.bump();
     p.skip_trivia();
-    if p.at(SyntaxKind::IDENT) || p.at(SyntaxKind::ESCAPED_IDENT) || is_keyword_as_name(p) {
+    if at_pattern_variable(p) {
         p.start_node(SyntaxKind::VARIABLE);
         p.start_node(SyntaxKind::SYMBOLIC_NAME);
         p.bump();
@@ -3115,11 +3144,32 @@ fn parse_relationship_detail(p: &mut Parser) {
     p.builder.finish_node();
 }
 
+/// Whether a node or relationship pattern's variable starts here. Neo4j
+/// reads `WHERE` there as the keyword (`(WHERE n.x > 1)`, also `(WHERE $p)`
+/// and `(WHERE {…}…)`), unless what follows cannot start an expression
+/// (`(where)`, `(where:A)`).
+fn at_pattern_variable(p: &Parser) -> bool {
+    if p.at(SyntaxKind::KW_WHERE) {
+        return matches!(
+            nth_significant_kind(p, 1),
+            Some(
+                SyntaxKind::R_PAREN
+                    | SyntaxKind::R_BRACKET
+                    | SyntaxKind::COLON
+                    | SyntaxKind::STAR
+                    | SyntaxKind::KW_IS
+                    | SyntaxKind::KW_WHERE
+            )
+        );
+    }
+    p.at(SyntaxKind::IDENT) || p.at(SyntaxKind::ESCAPED_IDENT) || is_keyword_as_name(p)
+}
+
 fn parse_node_pattern(p: &mut Parser) {
     p.start_node(SyntaxKind::NODE_PATTERN);
     p.bump();
     p.skip_trivia();
-    if p.at(SyntaxKind::IDENT) || p.at(SyntaxKind::ESCAPED_IDENT) || is_keyword_as_name(p) {
+    if at_pattern_variable(p) {
         p.start_node(SyntaxKind::VARIABLE);
         p.start_node(SyntaxKind::SYMBOLIC_NAME);
         p.bump();

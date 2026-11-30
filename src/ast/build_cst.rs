@@ -1901,11 +1901,23 @@ fn finish_binary_expr(
                         .ok_or_else(|| internal("missing postfix label expression", sp))
                 })
                 .collect();
-            Ok(ast_c::Expression::NodeLabels {
+            let check = ast_c::Expression::NodeLabels {
                 base: Box::new(lhs),
                 labels: labels?,
                 span: sp,
-            })
+            };
+            // `n IS NOT A` (Cypher 25) is `NOT n:A`.
+            if b.syntax()
+                .children_with_tokens()
+                .any(|t| t.kind() == SyntaxKind::KW_NOT)
+            {
+                return Ok(ast_c::Expression::UnaryOp {
+                    op: ast_c::UnaryOperator::Not,
+                    operand: Box::new(check),
+                    span: sp,
+                });
+            }
+            Ok(check)
         }
         // A slice (`[start..end]`, `[..end]`, `[start..]`, `[..]`) may have
         // no bound at all, so it is built before the right-hand side is

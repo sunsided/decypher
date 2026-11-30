@@ -80,6 +80,10 @@ are marked **Breaking** below.
 
 ### Added
 
+- Cypher 25's `n IS [NOT] [LABELED] A` (printed as `n:A` or `NOT n:A`), and
+  node and relationship patterns that start with `WHERE`: `(WHERE n.x > 1)`
+  and `-[WHERE r.w > 0]->`. A variable named `where` still works where
+  nothing but the rest of a pattern follows it (#183).
 - **Breaking:** Cypher 25's `FILTER [WHERE] e`, `LET x = e, …`,
   `FOR x IN list`, `RETURN ALL`/`WITH ALL` and `GROUP BY ()`/`ALL`/`e, …`.
   `FILTER` and `LET` become a `With` with `star` set (they keep every

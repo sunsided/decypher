@@ -866,7 +866,8 @@ impl ToCypher for NodePattern {
             write!(w, " ")?;
             props.write_cypher(w)?;
         }
-        write_inline_where(w, self.where_clause.as_deref())?;
+        let bare = self.variable.is_none() && self.labels.is_empty() && self.properties.is_none();
+        write_inline_where(w, self.where_clause.as_deref(), bare)?;
         write!(w, ")")
     }
 }
@@ -918,17 +919,26 @@ impl ToCypher for RelationshipDetail {
             write!(w, " ")?;
             props.write_cypher(w)?;
         }
-        write_inline_where(w, self.where_clause.as_deref())
+        let bare = self.variable.is_none()
+            && self.types.is_none()
+            && self.range.is_none()
+            && self.properties.is_none();
+        write_inline_where(w, self.where_clause.as_deref(), bare)
     }
 }
 
 /// Writes the inline ` WHERE predicate` of a node or relationship pattern,
-/// or nothing when there is no predicate.
-fn write_inline_where(w: &mut dyn fmt::Write, predicate: Option<&Expression>) -> fmt::Result {
+/// or nothing when there is no predicate. In a `bare` pattern, the `WHERE`
+/// directly follows the bracket: `(WHERE …)`.
+fn write_inline_where(
+    w: &mut dyn fmt::Write,
+    predicate: Option<&Expression>,
+    bare: bool,
+) -> fmt::Result {
     let Some(predicate) = predicate else {
         return Ok(());
     };
-    write!(w, " WHERE ")?;
+    write!(w, "{}WHERE ", if bare { "" } else { " " })?;
     predicate.write_cypher(w)
 }
 
