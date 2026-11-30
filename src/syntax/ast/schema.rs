@@ -353,4 +353,9 @@ impl SchemaName {
     pub fn symbolic_name(&self) -> Option<super::top_level::SymbolicName> {
         child(&self.0)
     }
+
+    /// The `$parameter` that supplies the name, if the name is one.
+    pub fn parameter(&self) -> Option<super::expressions::Parameter> {
+        child(&self.0)
+    }
 }
