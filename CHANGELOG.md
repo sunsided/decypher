@@ -80,6 +80,16 @@ are marked **Breaking** below.
 
 ### Added
 
+- **Breaking:** Cypher 25's `FILTER [WHERE] e`, `LET x = e, …`,
+  `FOR x IN list`, `RETURN ALL`/`WITH ALL` and `GROUP BY ()`/`ALL`/`e, …`.
+  `FILTER` and `LET` become a `With` with `star` set (they keep every
+  variable), `FOR` an `Unwind`; `With` and `Return` gain
+  `group_by: Option<GroupBy>`. The HIR accepts `GROUP BY` keys that are
+  the non-aggregating items (without an aggregate, the projection is
+  `DISTINCT`), reports a non-aggregating item that is no key, and reports
+  keys that are not projected, or items computed from the keys, as
+  unsupported (#183).
+
 - **Breaking:** planner hints after a `MATCH` pattern (Neo4j's `hint`):
   `USING [TEXT | RANGE | POINT | BTREE] INDEX [SEEK] n:A(x, …)`,
   `USING JOIN ON n, …`, `USING SCAN n:A` and `USING EXPAND …`. `Match`

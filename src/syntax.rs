@@ -309,6 +309,8 @@ pub enum SyntaxKind {
     PROCEDURE_NAME,
     CASE_EXPR,
     CASE_ALTERNATIVE,
+    // `GROUP BY …` of a projection (Cypher 25).
+    GROUP_BY,
     // `USING INDEX n:A(x)`, `USING SCAN n:A`, `USING JOIN ON n`, `USING
     // EXPAND …` after a `MATCH` pattern.
     HINT,
