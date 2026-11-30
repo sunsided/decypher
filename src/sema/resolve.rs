@@ -618,6 +618,31 @@ impl<'ast> Visit<'ast> for NameResolver<'_> {
         self.scopes.pop_scope();
     }
 
+    fn visit_map_comprehension(&mut self, node: &'ast MapComprehension) {
+        // The source is evaluated in the enclosing scope.
+        self.visit_expression(&node.source);
+        self.scopes.push_scope();
+        for var in node.key_variable.iter().chain([&node.variable]) {
+            if let Err(first_span) =
+                self.scopes
+                    .bind(&var.name.name, SymbolKind::ComprehensionVar, var.name.span)
+            {
+                self.emit(SemaError::RedeclaredVariable {
+                    name: var.name.name.clone(),
+                    first_span,
+                    redecl_span: var.name.span,
+                });
+            }
+        }
+
+        if let Some(filter) = &node.filter {
+            self.visit_expression(filter);
+        }
+        self.visit_expression(&node.key);
+        self.visit_expression(&node.value);
+        self.scopes.pop_scope();
+    }
+
     fn visit_pattern_comprehension(&mut self, node: &'ast PatternComprehension) {
         self.scopes.push_scope();
         if let Some(var) = &node.variable

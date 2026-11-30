@@ -13,13 +13,14 @@ use std::num::NonZeroU32;
 
 use crate::ast::ToCypher;
 use crate::ast::clause::{
-    Create, Delete, Foreach, ForeachUpdate, Hint, LoadCsv, Match, Merge, Order, Remove, RemoveItem,
-    Return, Set, SetItem, SetOperator, Unwind, With,
+    Create, Delete, Foreach, ForeachUpdate, GroupBy, Hint, LoadCsv, Match, Merge, Order, Remove,
+    RemoveItem, Return, Set, SetItem, SetOperator, Unwind, With,
 };
 use crate::ast::expr::{
     BinaryOperator, CaseExpression, ComparisonOperator, ExistsInner, Expression, FilterExpression,
-    FunctionInvocation, ListComprehension, Literal, MapProjectionItem, NumberLiteral,
-    PatternComprehension, ReduceExpression, TrimSpec, UnaryOperator,
+    FunctionInvocation, InterpolatedPart, ListComprehension, Literal, MapComprehension,
+    MapProjectionItem, NumberLiteral, PatternComprehension, ReduceExpression, TrimSpec,
+    UnaryOperator,
 };
 use crate::ast::names::Variable;
 use crate::ast::pattern::{
@@ -41,9 +42,10 @@ use super::config::LowerConfig;
 use super::expr::{
     BinaryOp, CaseAlternative as HirCaseAlternative, CaseExpr as HirCaseExpr, CollectSubquery,
     CollectionQuantifier, ComparisonOperator as HirComparisonOperator, CountSubquery,
-    ExistsSubquery, ExprKind, HirExpr, ListComprehension as HirListComprehension,
-    Literal as HirLiteral, MapProjectionItem as HirMapProjectionItem,
-    PatternComprehension as HirPatternComprehension, UnaryOp,
+    ExistsSubquery, ExprKind, HirExpr, InterpolatedPart as HirInterpolatedPart,
+    ListComprehension as HirListComprehension, Literal as HirLiteral,
+    MapProjectionItem as HirMapProjectionItem, PatternComprehension as HirPatternComprehension,
+    UnaryOp,
 };
 use super::ops::{
     AggregateItem, AggregateOp, CallProcedureOp, CallSubqueryOp, CreateOp, DeleteOp,
@@ -541,6 +543,7 @@ impl<'cfg> LoweringContext<'cfg> {
         match ret {
             // `RETURN … NEXT` passes its columns on like a `WITH`.
             Some(ret) if feeds_next => self.lower_with(&With {
+                group_by: ret.group_by.clone(),
                 distinct: ret.distinct,
                 star: ret.star,
                 items: ret.items.clone(),
@@ -622,6 +625,14 @@ impl<'cfg> LoweringContext<'cfg> {
                 MatchMode::DifferentRelationships
             }
         };
+        // `SEARCH` (Cypher 25) restricts a variable to an index's hits,
+        // which the HIR has no operation for.
+        if let Some(search) = &m.search {
+            self.diagnostics.push(HirDiagnostic::UnsupportedFeature {
+                feature: "SEARCH".to_owned(),
+                span: search.span,
+            });
+        }
         let mut pattern = self.lower_pattern(&m.pattern);
         // A planner hint does not change the result, so it is not lowered,
         // but the variables it names must exist.
@@ -1026,6 +1037,9 @@ impl<'cfg> LoweringContext<'cfg> {
     /// `WITH` did not project. Its own `WHERE` and `ORDER BY` still can (see
     /// [`Self::lower_after_projection`]).
     fn lower_with(&mut self, w: &With) -> ScopeId {
+        self.check_group_by(&w.items, w.star, w.group_by.as_ref(), w.span);
+        // `GROUP BY` without an aggregate keeps one row per key: `DISTINCT`.
+        let distinct = w.distinct || (w.group_by.is_some() && !self.has_any_aggregate(&w.items));
         let passed_through = if w.star {
             self.scope_stack.visible()
         } else {
@@ -1034,14 +1048,14 @@ impl<'cfg> LoweringContext<'cfg> {
         let outer = self.scope_stack.mark();
         let scope = self.scope_stack.push_scope(&mut self.arenas);
         let columns =
-            self.lower_projection(passed_through, &w.items, w.distinct, BindingKind::WithAlias);
+            self.lower_projection(passed_through, &w.items, distinct, BindingKind::WithAlias);
         self.scope_stack.hide_outer();
 
         self.lower_order_skip_limit(
             &w.items,
             &columns,
             w.star,
-            w.distinct,
+            distinct,
             w.order.as_ref(),
             w.skip.as_ref(),
             w.limit.as_ref(),
@@ -1076,6 +1090,9 @@ impl<'cfg> LoweringContext<'cfg> {
 
     /// Lowers a `RETURN`, returning the scope of its columns.
     fn lower_return(&mut self, r: &Return) -> ScopeId {
+        self.check_group_by(&r.items, r.star, r.group_by.as_ref(), r.span);
+        // `GROUP BY` without an aggregate keeps one row per key: `DISTINCT`.
+        let distinct = r.distinct || (r.group_by.is_some() && !self.has_any_aggregate(&r.items));
         let visible = if r.star {
             self.visible_for_star(r.items.is_empty(), r.span)
         } else {
@@ -1085,15 +1102,14 @@ impl<'cfg> LoweringContext<'cfg> {
         let mut result_columns: Vec<BindingId> = visible.iter().map(|&(_, id)| id).collect();
         let outer = self.scope_stack.mark();
         let scope = self.scope_stack.push_scope(&mut self.arenas);
-        let columns =
-            self.lower_projection(visible, &r.items, r.distinct, BindingKind::ReturnAlias);
+        let columns = self.lower_projection(visible, &r.items, distinct, BindingKind::ReturnAlias);
         self.scope_stack.hide_outer();
 
         self.lower_order_skip_limit(
             &r.items,
             &columns,
             r.star,
-            r.distinct,
+            distinct,
             r.order.as_ref(),
             r.skip.as_ref(),
             r.limit.as_ref(),
@@ -1103,7 +1119,7 @@ impl<'cfg> LoweringContext<'cfg> {
         result_columns.extend(columns);
         self.current_part_ops.push(Operation::Return(ReturnOp {
             columns: result_columns,
-            distinct: r.distinct,
+            distinct,
         }));
         scope
     }
@@ -1252,6 +1268,18 @@ impl<'cfg> LoweringContext<'cfg> {
                     if let Some(map) = &node.map {
                         v.visit_expression(map);
                     }
+                });
+            }
+            fn visit_map_comprehension(&mut self, node: &'ast MapComprehension) {
+                self.visit_expression(&node.source);
+                let bound: Vec<&Variable> =
+                    node.key_variable.iter().chain([&node.variable]).collect();
+                self.rebinding(&bound, |v| {
+                    if let Some(filter) = &node.filter {
+                        v.visit_expression(filter);
+                    }
+                    v.visit_expression(&node.key);
+                    v.visit_expression(&node.value);
                 });
             }
             fn visit_filter_expression(&mut self, node: &'ast FilterExpression) {
@@ -1611,6 +1639,7 @@ impl<'cfg> LoweringContext<'cfg> {
                     map,
                 })
             }
+            Expression::MapComprehension(mc) => self.lower_map_comprehension(mc),
             Expression::PatternComprehension(pc) => {
                 // The path variable and the pattern's variables are local to
                 // the comprehension.
@@ -1702,12 +1731,17 @@ impl<'cfg> LoweringContext<'cfg> {
                     BindingKind::ComprehensionVar,
                     r.variable.name.span,
                 );
-                let expression = self.with_local_names(
+                let (expression, predicate) = self.with_local_names(
                     [
                         r.accumulator.name.name.clone(),
                         r.variable.name.name.clone(),
                     ],
-                    |this| this.lower_expr(&r.expression),
+                    |this| {
+                        (
+                            this.lower_expr(&r.expression),
+                            r.predicate.as_deref().map(|p| this.lower_expr(p)),
+                        )
+                    },
                 );
                 self.scope_stack.pop_scope();
                 ExprKind::Reduce {
@@ -1716,6 +1750,7 @@ impl<'cfg> LoweringContext<'cfg> {
                     variable,
                     list,
                     expression,
+                    predicate,
                 }
             }
             Expression::Parenthesized {
@@ -1790,6 +1825,21 @@ impl<'cfg> LoweringContext<'cfg> {
                     })
                     .collect();
                 ExprKind::MapProjection { base, items }
+            }
+            Expression::InterpolatedString(s) => {
+                let parts = s
+                    .parts
+                    .iter()
+                    .map(|part| match part {
+                        InterpolatedPart::Text { value, .. } => {
+                            HirInterpolatedPart::Text(value.clone())
+                        }
+                        InterpolatedPart::Expression(e) => {
+                            HirInterpolatedPart::Expr(self.lower_expr(e))
+                        }
+                    })
+                    .collect();
+                ExprKind::InterpolatedString { parts }
             }
         };
 
@@ -2279,6 +2329,11 @@ impl<'cfg> LoweringContext<'cfg> {
                 self.arenas.labels.intern(&sym.name, Id)
             }),
             LabelExpression::Wildcard { .. } => HirLabelExpr::Wildcard,
+            LabelExpression::Dynamic {
+                quantifier: Some(crate::ast::pattern::DynamicQuantifier::Any),
+                expression,
+                ..
+            } => HirLabelExpr::DynamicAny(self.lower_expr(expression)),
             LabelExpression::Dynamic { expression, .. } => {
                 HirLabelExpr::Dynamic(self.lower_expr(expression))
             }
@@ -2495,6 +2550,50 @@ impl<'cfg> LoweringContext<'cfg> {
             .join("\x00")
     }
 
+    /// Lowers a map comprehension. The source is lowered in the enclosing
+    /// scope. The key and element variables are bound in a scope of their
+    /// own for the filter, the key and the value.
+    fn lower_map_comprehension(&mut self, mc: &MapComprehension) -> ExprKind {
+        let source = self.lower_expr(&mc.source);
+        let _scope = self.scope_stack.push_scope(&mut self.arenas);
+        let key_variable = mc.key_variable.as_ref().map(|v| {
+            self.scope_stack.bind(
+                &mut self.arenas,
+                &v.name.name,
+                BindingKind::ComprehensionVar,
+                v.name.span,
+            )
+        });
+        let variable = self.scope_stack.bind(
+            &mut self.arenas,
+            &mc.variable.name.name,
+            BindingKind::ComprehensionVar,
+            mc.variable.name.span,
+        );
+        let names = mc
+            .key_variable
+            .iter()
+            .chain([&mc.variable])
+            .map(|v| v.name.name.clone());
+        let (filter, key, value) = self.with_local_names(names, |this| {
+            (
+                mc.filter.as_ref().map(|f| this.lower_expr(f)),
+                this.lower_expr(&mc.key),
+                this.lower_expr(&mc.value),
+            )
+        });
+        self.scope_stack.pop_scope();
+
+        ExprKind::MapComprehension {
+            key_variable,
+            variable,
+            source,
+            filter,
+            key,
+            value,
+        }
+    }
+
     fn is_aggregate_call(&self, fc: &crate::ast::expr::FunctionInvocation) -> bool {
         self.config.catalog.is_aggregate_call(fc)
     }
@@ -2697,6 +2796,95 @@ impl<'cfg> LoweringContext<'cfg> {
             distinct,
         }));
         aliases
+    }
+
+    /// Checks a projection's `GROUP BY` (Cypher 25) against its items. The
+    /// HIR groups by the non-aggregating items, as Cypher does without
+    /// `GROUP BY`, so keys that name exactly those items (by alias or as the
+    /// same expression) mean the same. A non-aggregating item that is no key
+    /// is an error, as in Neo4j; a key that is not projected cannot be
+    /// lowered and is reported as unsupported.
+    fn check_group_by(
+        &mut self,
+        items: &[crate::ast::clause::ProjectionItem],
+        star: bool,
+        group_by: Option<&GroupBy>,
+        span: Span,
+    ) {
+        let Some(GroupBy::Keys(keys)) = group_by else {
+            return;
+        };
+        let keys: Vec<String> = keys.iter().map(ToCypher::to_cypher).collect();
+        let is_key = |item: &crate::ast::clause::ProjectionItem| {
+            let text = item.expression.to_cypher();
+            let alias = item.alias.as_ref().map(ToCypher::to_cypher);
+            keys.iter()
+                .any(|key| *key == text || alias.as_ref() == Some(key))
+        };
+        let grouping: Vec<_> = items
+            .iter()
+            .filter(|item| !self.has_aggregate(&item.expression))
+            .collect();
+        // An item built from keys (`n.a + 1` with `GROUP BY n.a`) is valid in
+        // Neo4j, but the HIR would group by the whole item, which can group
+        // differently, so it is unsupported rather than invalid.
+        let built_from_key = |item: &&&crate::ast::clause::ProjectionItem| {
+            /// Finds a sub-expression that prints as one of `keys`.
+            struct Finder<'k> {
+                keys: &'k [String],
+                found: bool,
+            }
+            impl<'ast> Visit<'ast> for Finder<'_> {
+                fn visit_expression(&mut self, node: &'ast Expression) {
+                    if self.keys.contains(&node.to_cypher()) {
+                        self.found = true;
+                    } else {
+                        crate::ast::visit::walk_expression(self, node);
+                    }
+                }
+            }
+            let mut finder = Finder {
+                keys: &keys,
+                found: false,
+            };
+            finder.visit_expression(&item.expression);
+            finder.found
+        };
+        let (derived, non_grouping): (
+            Vec<&&crate::ast::clause::ProjectionItem>,
+            Vec<&&crate::ast::clause::ProjectionItem>,
+        ) = grouping
+            .iter()
+            .filter(|item| !is_key(item))
+            .partition(built_from_key);
+        if !non_grouping.is_empty() {
+            self.diagnostics.push(HirDiagnostic::InvalidAggregation {
+                non_grouping: non_grouping
+                    .iter()
+                    .map(|item| item.expression.to_cypher())
+                    .collect(),
+                span,
+            });
+        }
+        if !derived.is_empty() {
+            self.diagnostics.push(HirDiagnostic::UnsupportedFeature {
+                feature: "GROUP BY with items computed from the keys".to_owned(),
+                span,
+            });
+        }
+        let unprojected = star
+            || keys.iter().any(|key| {
+                !grouping.iter().any(|item| {
+                    *key == item.expression.to_cypher()
+                        || item.alias.as_ref().map(ToCypher::to_cypher).as_ref() == Some(key)
+                })
+            });
+        if unprojected {
+            self.diagnostics.push(HirDiagnostic::UnsupportedFeature {
+                feature: "GROUP BY with keys other than the non-aggregating items".to_owned(),
+                span,
+            });
+        }
     }
 
     fn has_any_aggregate(&self, items: &[crate::ast::clause::ProjectionItem]) -> bool {

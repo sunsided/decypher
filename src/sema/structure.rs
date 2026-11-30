@@ -628,6 +628,15 @@ impl<'ast> Visit<'ast> for StructureChecker<'_> {
         }
     }
 
+    fn visit_map_comprehension(&mut self, node: &'ast MapComprehension) {
+        self.visit_expression(&node.source);
+        if let Some(predicate) = &node.filter {
+            self.visit_predicate(predicate);
+        }
+        self.visit_expression(&node.key);
+        self.visit_expression(&node.value);
+    }
+
     fn visit_pattern_comprehension(&mut self, node: &'ast PatternComprehension) {
         self.visit_relationships_pattern(&node.pattern);
         if let Some(predicate) = &node.where_clause {

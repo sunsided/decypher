@@ -279,8 +279,12 @@ fn builtins() -> Vec<(String, Signature)> {
         ("stDev", f(&[N]).returns(F).aggregate()),
         ("stDevP", f(&[N]).returns(F).aggregate()),
         ("sum", f(&[N | D]).returns(N | D).aggregate()),
-        ("var", f(&[N]).returns(F).aggregate()),
-        ("varP", f(&[N]).returns(F).aggregate()),
+        // Cypher 25's GQL names of the same aggregates.
+        ("collect_list", f(&[A]).returns_list_of(A).aggregate()),
+        ("percentile_cont", f(&[N, N]).returns(F).aggregate()),
+        ("percentile_disc", f(&[N, N]).returns(N).aggregate()),
+        ("stdev_samp", f(&[N]).returns(F).aggregate()),
+        ("stdev_pop", f(&[N]).returns(F).aggregate()),
         // Predicates
         ("exists", f(&[A]).returns(B)),
         ("isEmpty", f(&[L | M | S]).returns(B)),
@@ -293,7 +297,13 @@ fn builtins() -> Vec<(String, Signature)> {
         ("head", f(&[L])),
         ("id", f(&[NODE | REL]).returns(I)),
         ("last", f(&[L])),
-        ("length", f(&[PATH | S | L]).returns(I)),
+        // Only a path: strings and lists take `size()` since Neo4j 5.
+        ("length", f(&[PATH]).returns(I)),
+        ("path_length", f(&[PATH]).returns(I)),
+        ("cardinality", f(&[M | L | PATH]).returns(I)),
+        ("uuid", f(&[A, I]).optional(2)),
+        ("uuid.leastSignificantBits", f(&[A]).returns(I)),
+        ("uuid.mostSignificantBits", f(&[A]).returns(I)),
         ("nullIf", f(&[A, A])),
         ("properties", f(&[NODE | REL | M]).returns(M)),
         ("randomUUID", f(&[]).returns(S)),
@@ -317,6 +327,14 @@ fn builtins() -> Vec<(String, Signature)> {
         ("relationships", f(&[PATH]).returns_list_of(REL)),
         ("reverse", f(&[L | S]).returns(L | S)),
         ("tail", f(&[L]).returns(L)),
+        ("coll.distinct", f(&[L]).returns(L)),
+        ("coll.flatten", f(&[L, I]).optional(1).returns(L)),
+        ("coll.indexOf", f(&[L, A]).returns(I)),
+        ("coll.insert", f(&[L, I, A]).returns(L)),
+        ("coll.max", f(&[L])),
+        ("coll.min", f(&[L])),
+        ("coll.remove", f(&[L, I]).returns(L)),
+        ("coll.sort", f(&[L]).returns(L)),
         ("toBooleanList", f(&[L]).returns_list_of(B)),
         ("toFloatList", f(&[L]).returns_list_of(F)),
         ("toIntegerList", f(&[L]).returns_list_of(I)),
@@ -324,6 +342,8 @@ fn builtins() -> Vec<(String, Signature)> {
         // Numeric
         ("abs", f(&[N]).returns(N)),
         ("ceil", f(&[N]).returns(F)),
+        ("ceiling", f(&[N]).returns(F)),
+        ("ln", f(&[N]).returns(F)),
         ("floor", f(&[N]).returns(F)),
         ("isNaN", f(&[N]).returns(B)),
         ("rand", f(&[]).returns(F)),
@@ -342,6 +362,9 @@ fn builtins() -> Vec<(String, Signature)> {
         ("right", f(&[S, I]).returns(S)),
         ("rtrim", f(&[S, S]).optional(1).returns(S)),
         ("split", f(&[S, S | L]).returns_list_of(S)),
+        ("string.indexOf", f(&[S, S]).returns(I)),
+        ("string.join", f(&[L, S]).returns(S)),
+        ("string.regexReplace", f(&[S, S, S]).returns(S)),
         ("substring", f(&[S, I, I]).optional(1).returns(S)),
         ("toLower", f(&[S]).returns(S)),
         ("toString", f(&[A]).returns(S)),
@@ -352,16 +375,25 @@ fn builtins() -> Vec<(String, Signature)> {
         ("upper", f(&[S]).returns(S)),
         // Spatial
         ("point", f(&[M]).returns(P)),
-        ("distance", f(&[P, P]).returns(F)),
         ("point.distance", f(&[P, P]).returns(F)),
         ("point.withinBBox", f(&[P, P, P]).returns(B)),
         // Durations
         ("duration", f(&[A]).returns(D)),
+        ("duration_between", f(&[A, A]).returns(D)),
+        ("format", f(&[T | D, S]).optional(1).returns(S)),
         ("datetime.fromepoch", f(&[N, N]).returns(T)),
         ("datetime.fromepochmillis", f(&[N]).returns(T)),
         // Vectors
         ("vector.similarity.cosine", f(&[L, L]).returns(F)),
         ("vector.similarity.euclidean", f(&[L, L]).returns(F)),
+        // `vector(v, n, INT8)`, `vector_distance(a, b, EUCLIDEAN)` and
+        // `vector_norm(v, EUCLIDEAN)` take a keyword, read as a string.
+        ("vector", f(&[A, I, S])),
+        ("vector_distance", f(&[A, A, S]).returns(F)),
+        ("vector_norm", f(&[A, S]).returns(F)),
+        ("vector_dimension_count", f(&[A]).returns(I)),
+        // `property_exists(n, key)` takes a property key, read as a string.
+        ("property_exists", f(&[NODE | REL | M, S]).returns(B)),
         // Graphs
         ("graph.names", f(&[]).returns_list_of(S)),
         ("graph.byName", f(&[S])),
@@ -384,6 +416,15 @@ fn builtins() -> Vec<(String, Signature)> {
     for name in ["between", "inMonths", "inDays", "inSeconds"] {
         functions.push((format!("duration.{name}"), f(&[A, A]).returns(D)));
     }
+    // Cypher 25's GQL names of the temporal constructors.
+    for alias in [
+        "zoned_datetime",
+        "local_datetime",
+        "local_time",
+        "zoned_time",
+    ] {
+        functions.push((alias.to_owned(), f(&[A, S]).optional(2).returns(T)));
+    }
     for temporal in ["date", "datetime", "localdatetime", "localtime", "time"] {
         functions.push((temporal.to_owned(), f(&[A]).optional(1).returns(T)));
         for clock in ["realtime", "statement", "transaction"] {
@@ -394,7 +435,8 @@ fn builtins() -> Vec<(String, Signature)> {
         }
         functions.push((
             format!("{temporal}.truncate"),
-            f(&[S, A, M]).optional(1).returns(T),
+            // `date.truncate('day')` truncates the current date.
+            f(&[S, A, M]).optional(2).returns(T),
         ));
     }
     functions
@@ -448,6 +490,6 @@ mod tests {
         assert_eq!((coalesce.min_args(), coalesce.max_args()), (1, None));
         assert_eq!(coalesce.param(5), ValueTypes::ANY);
         let truncate = catalog.function("datetime.truncate").unwrap();
-        assert_eq!((truncate.min_args(), truncate.max_args()), (2, Some(3)));
+        assert_eq!((truncate.min_args(), truncate.max_args()), (1, Some(3)));
     }
 }

@@ -263,6 +263,9 @@ pub enum Expression {
     Case(CaseExpression),
     /// `[variable IN collection [WHERE predicate] | map]`
     ListComprehension(Box<ListComprehension>),
+    /// `{variable IN list [WHERE predicate] | key: value}` or
+    /// `{key_variable: variable IN map [WHERE predicate] | key: value}`
+    MapComprehension(Box<MapComprehension>),
     /// `[(variable)-[r]->… [WHERE predicate] | map]`
     PatternComprehension(Box<PatternComprehension>),
     /// `ALL(variable IN collection [WHERE predicate])`
@@ -292,6 +295,36 @@ pub enum Expression {
     CollectSubquery(Box<CollectSubqueryExpression>),
     /// `variable { … }` map projection expression.
     MapProjection(Box<MapProjection>),
+    /// `s'Hello {name}!'`: a Cypher 25 interpolated string.
+    InterpolatedString(InterpolatedString),
+}
+
+/// `s'text {expr} text'` or `s"…"`: a string literal with embedded
+/// expressions, each converted to a string (Cypher 25).
+#[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize))]
+pub struct InterpolatedString {
+    /// The text runs and interpolated expressions, in source order.
+    pub parts: Vec<InterpolatedPart>,
+    /// `true` for `s"…"`, `false` for `s'…'`.
+    pub double_quoted: bool,
+    /// Byte-offset span from the `s` to the closing quote.
+    pub span: Span,
+}
+
+/// One part of an [`InterpolatedString`].
+#[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize))]
+pub enum InterpolatedPart {
+    /// A run of literal text.
+    Text {
+        /// The text as written, escapes included.
+        raw: String,
+        /// The text with its escapes decoded.
+        value: String,
+    },
+    /// The expression of one `{…}`.
+    Expression(Expression),
 }
 
 /// Which end `trim(… FROM …)` trims.
@@ -478,6 +511,33 @@ pub struct ListComprehension {
     pub span: Span,
 }
 
+/// Cypher 25's map comprehension: `{variable IN list [WHERE predicate] |
+/// key: value}` or `{key_variable: variable IN map [WHERE predicate] | key:
+/// value}`.
+///
+/// Builds a map with one `key: value` entry for each element of a list, or
+/// for each entry of a map.
+#[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize))]
+pub struct MapComprehension {
+    /// The variable bound to the key of each entry in the map form
+    /// (`k` in `{k: v IN map | …}`), or `None` for the list form.
+    pub key_variable: Option<Variable>,
+    /// The variable bound to each element of the list, or to the value of
+    /// each entry of the map.
+    pub variable: Variable,
+    /// The source list or map.
+    pub source: Box<Expression>,
+    /// Optional `WHERE` filter on elements or entries.
+    pub filter: Option<Box<Expression>>,
+    /// The key of each result entry, an additive-level expression.
+    pub key: Box<Expression>,
+    /// The value of each result entry.
+    pub value: Box<Expression>,
+    /// Byte-offset span of the comprehension.
+    pub span: Span,
+}
+
 /// `[(variable)-[r]->… [WHERE predicate] | map]`
 ///
 /// Builds a list of values by matching a path pattern and mapping each match.
@@ -527,6 +587,9 @@ pub struct ReduceExpression {
     pub list: Box<Expression>,
     /// The expression computing the next accumulator value.
     pub expression: Box<Expression>,
+    /// The predicate of Cypher 25's `allReduce(…, predicate)`, which holds
+    /// for every accumulator value; `None` for `reduce(…)`.
+    pub predicate: Option<Box<Expression>>,
     /// Byte-offset span of the `reduce(…)` call.
     pub span: Span,
 }
@@ -649,6 +712,7 @@ impl Expression {
             Expression::CaseOperand { span } => *span,
             Expression::Case(case) => case.span,
             Expression::ListComprehension(lc) => lc.span,
+            Expression::MapComprehension(mc) => mc.span,
             Expression::PatternComprehension(pc) => pc.span,
             Expression::All(fe)
             | Expression::Any(fe)
@@ -661,6 +725,7 @@ impl Expression {
             Expression::CountSubquery(c) => c.span,
             Expression::CollectSubquery(c) => c.span,
             Expression::MapProjection(mp) => mp.span,
+            Expression::InterpolatedString(s) => s.span,
         }
     }
 

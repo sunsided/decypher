@@ -23,7 +23,19 @@ pub struct Match {
     /// Optional `WHERE` filter predicate.
     pub where_clause: Option<Expression>,
     /// Byte-offset span of the clause.
+    /// Cypher 25's `SEARCH` subclause, if written.
+    pub search: Option<Box<Search>>,
     pub span: Span,
+}
+
+/// The `GROUP BY` of a projection (Cypher 25).
+#[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize))]
+pub enum GroupBy {
+    /// `GROUP BY ALL`: by every item that aggregates nothing.
+    All,
+    /// `GROUP BY ()` (no keys) or `GROUP BY e, …`.
+    Keys(Vec<Expression>),
 }
 
 /// A planner hint after a `MATCH` pattern. It guides the query planner and
@@ -78,10 +90,52 @@ pub struct ExpandHintStep {
     pub via: Option<Variable>,
 }
 
+/// Cypher 25's `SEARCH x IN ((FULLTEXT | VECTOR) INDEX name FOR query
+/// [WITH ANALYZER analyzer] [WHERE predicate] [SKIP n] LIMIT m) [SCORE AS s]`
+/// in a `MATCH`, which restricts `x` to the index's best hits.
+#[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize))]
+pub struct Search {
+    /// The searched variable, bound by the `MATCH` pattern.
+    pub variable: Variable,
+    /// Whether the index is a vector index (`VECTOR`) or a full-text one.
+    pub vector: bool,
+    /// The index name, or a `$parameter` holding it.
+    pub index: SearchIndex,
+    /// The `FOR` query: a vector or a full-text query string.
+    pub query: Expression,
+    /// The `WITH ANALYZER` expression, if any.
+    pub analyzer: Option<Expression>,
+    /// The `WHERE` predicate inside the parentheses, if any.
+    pub where_clause: Option<Expression>,
+    /// The `SKIP` (or `OFFSET`) inside the parentheses, if any.
+    pub skip: Option<Expression>,
+    /// The mandatory `LIMIT`.
+    pub limit: Expression,
+    /// The `SCORE AS` variable, if any.
+    pub score: Option<Variable>,
+    /// Whether the `SEARCH` came before the `MATCH`'s `WHERE` in the source.
+    pub before_where: bool,
+    /// Byte-offset span of the subclause.
+    pub span: Span,
+}
+
+/// The index a `SEARCH` uses.
+#[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize))]
+pub enum SearchIndex {
+    /// An index name.
+    Name(SymbolicName),
+    /// A `$parameter` holding the index name.
+    Parameter(Expression),
+}
+
 /// `CREATE pattern`
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize))]
 pub struct Create {
+    /// `true` when written as GQL's `INSERT`, which creates the same way.
+    pub insert: bool,
     /// The graph pattern describing the nodes and relationships to create.
     pub pattern: Pattern,
     /// Byte-offset span of the clause.
@@ -229,6 +283,9 @@ pub enum RemoveItem {
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize))]
 pub struct With {
+    /// `GROUP BY …` (Cypher 25), if written. The grouping keys are also
+    /// those of the items that aggregate nothing, so the result is the same.
+    pub group_by: Option<GroupBy>,
     /// `true` when `WITH DISTINCT`.
     pub distinct: bool,
     /// `true` when `WITH *` (include all current bindings).
@@ -251,6 +308,9 @@ pub struct With {
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize))]
 pub struct Return {
+    /// `GROUP BY …` (Cypher 25), if written. The grouping keys are also
+    /// those of the items that aggregate nothing, so the result is the same.
+    pub group_by: Option<GroupBy>,
     /// `true` when `RETURN DISTINCT`.
     pub distinct: bool,
     /// `true` when `RETURN *` (return all current bindings).

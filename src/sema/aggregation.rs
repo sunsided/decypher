@@ -327,6 +327,13 @@ impl<'ast> Visit<'ast> for UngroupedReferences<'_> {
                     self.visit_scoped(&[&lc.variable], map);
                 }
             }
+            Expression::MapComprehension(mc) => {
+                self.visit_expression(&mc.source);
+                let bound: Vec<&Variable> = mc.key_variable.iter().chain([&mc.variable]).collect();
+                for expr in mc.filter.iter().chain([&mc.key, &mc.value]) {
+                    self.visit_scoped(&bound, expr);
+                }
+            }
             Expression::All(fe)
             | Expression::Any(fe)
             | Expression::None(fe)
@@ -340,6 +347,9 @@ impl<'ast> Visit<'ast> for UngroupedReferences<'_> {
                 self.visit_expression(&r.init);
                 self.visit_expression(&r.list);
                 self.visit_scoped(&[&r.accumulator, &r.variable], &r.expression);
+                if let Some(predicate) = &r.predicate {
+                    self.visit_scoped(&[&r.accumulator, &r.variable], predicate);
+                }
             }
             // Patterns and subqueries bind their own variables; their
             // references to the outer query are not checked.
@@ -473,6 +483,17 @@ impl<'ast> Visit<'ast> for AggregatePlacement<'_> {
         });
     }
 
+    fn visit_map_comprehension(&mut self, node: &'ast MapComprehension) {
+        self.visit_expression(&node.source);
+        self.with_allowed(false, |this| {
+            if let Some(filter) = &node.filter {
+                this.visit_expression(filter);
+            }
+            this.visit_expression(&node.key);
+            this.visit_expression(&node.value);
+        });
+    }
+
     fn visit_filter_expression(&mut self, node: &'ast FilterExpression) {
         self.visit_expression(&node.collection);
         if let Some(predicate) = &node.predicate {
@@ -483,7 +504,12 @@ impl<'ast> Visit<'ast> for AggregatePlacement<'_> {
     fn visit_reduce_expression(&mut self, node: &'ast ReduceExpression) {
         self.visit_expression(&node.init);
         self.visit_expression(&node.list);
-        self.with_allowed(false, |this| this.visit_expression(&node.expression));
+        self.with_allowed(false, |this| {
+            this.visit_expression(&node.expression);
+            if let Some(predicate) = &node.predicate {
+                this.visit_expression(predicate);
+            }
+        });
     }
 
     fn visit_pattern_comprehension(&mut self, node: &'ast PatternComprehension) {
