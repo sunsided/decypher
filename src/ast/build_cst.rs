@@ -3389,6 +3389,12 @@ fn build_schema_command(cmd: cst_c::schema_cst::SchemaCommand) -> Result<ast_c::
         cst_c::schema_cst::SchemaCommand::DropConstraint(d) => Ok(
             ast_c::SchemaCommand::DropConstraint(build_drop_constraint(d)?),
         ),
+        cst_c::schema_cst::SchemaCommand::Administration(node) => Ok(
+            ast_c::SchemaCommand::Administration(ast_c::Administration {
+                text: node.text().to_string().trim().to_owned(),
+                span: span_of(&node),
+            }),
+        ),
     }
 }
 
