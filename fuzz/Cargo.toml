@@ -21,7 +21,6 @@ path = ".."
 features = ["serde"]
 
 [features]
-serde = ["decypher/serde"]
 miette = ["decypher/miette"]
 
 [[bin]]

@@ -20,7 +20,6 @@ pub enum Clause {
     Where(WhereClause),
     Foreach(ForeachClause),
     StandaloneCall(StandaloneCall),
-    InQueryCall(InQueryCall),
     CallSubquery(CallSubqueryClause),
     Show(ShowClause),
     Use(UseClause),
@@ -42,7 +41,6 @@ impl AstNode for Clause {
             || WhereClause::can_cast(kind)
             || ForeachClause::can_cast(kind)
             || StandaloneCall::can_cast(kind)
-            || InQueryCall::can_cast(kind)
             || CallSubqueryClause::can_cast(kind)
             || ShowClause::can_cast(kind)
             || UseClause::can_cast(kind)
@@ -87,9 +85,6 @@ impl AstNode for Clause {
         if StandaloneCall::can_cast(syntax.kind()) {
             return StandaloneCall::cast(syntax).map(Clause::StandaloneCall);
         }
-        if InQueryCall::can_cast(syntax.kind()) {
-            return InQueryCall::cast(syntax).map(Clause::InQueryCall);
-        }
         if CallSubqueryClause::can_cast(syntax.kind()) {
             return CallSubqueryClause::cast(syntax).map(Clause::CallSubquery);
         }
@@ -122,7 +117,6 @@ impl AstNode for Clause {
             Clause::Where(it) => it.syntax(),
             Clause::Foreach(it) => it.syntax(),
             Clause::StandaloneCall(it) => it.syntax(),
-            Clause::InQueryCall(it) => it.syntax(),
             Clause::CallSubquery(it) => it.syntax(),
             Clause::Show(it) => it.syntax(),
             Clause::Use(it) => it.syntax(),
@@ -458,7 +452,6 @@ impl SetItem {
                     SyntaxKind::VARIABLE
                         | SyntaxKind::PROPERTY_LOOKUP
                         | SyntaxKind::PROPERTY_OR_LABELS_EXPR
-                        | SyntaxKind::PROPERTY_EXPRESSION
                 )
                 && let Some(e) = Expression::cast(node.clone())
             {
@@ -615,14 +608,7 @@ impl RemoveItem {
         //     └── PROPERTY_LOOKUP (.name)  ← this is the root
         self.0
             .children()
-            .filter(|n| {
-                matches!(
-                    n.kind(),
-                    SyntaxKind::VARIABLE
-                        | SyntaxKind::PROPERTY_LOOKUP
-                        | SyntaxKind::PROPERTY_EXPRESSION
-                )
-            })
+            .filter(|n| matches!(n.kind(), SyntaxKind::VARIABLE | SyntaxKind::PROPERTY_LOOKUP))
             .last()
             .and_then(Expression::cast)
     }
@@ -766,37 +752,6 @@ impl StandaloneCall {
         })
     }
 
-    pub fn yield_items(&self) -> Option<YieldItems> {
-        child(&self.0)
-    }
-}
-
-// ============================================================
-// InQueryCall — standalone YIELD (in-query call variant)
-// ============================================================
-
-#[derive(Clone, Debug)]
-pub struct InQueryCall(SyntaxNode);
-
-impl AstNode for InQueryCall {
-    fn can_cast(kind: SyntaxKind) -> bool {
-        kind == SyntaxKind::IN_QUERY_CALL
-    }
-
-    fn cast(syntax: SyntaxNode) -> Option<Self> {
-        if Self::can_cast(syntax.kind()) {
-            Some(InQueryCall(syntax))
-        } else {
-            None
-        }
-    }
-
-    fn syntax(&self) -> &SyntaxNode {
-        &self.0
-    }
-}
-
-impl InQueryCall {
     pub fn yield_items(&self) -> Option<YieldItems> {
         child(&self.0)
     }

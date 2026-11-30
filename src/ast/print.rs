@@ -9,8 +9,8 @@
 /// - **Keyword casing** — all keywords are emitted in uppercase, matching Cypher convention.
 /// - **Strings** — emitted in single quotes. Escape sequences are preserved as stored
 ///   by the parser (the parser strips surrounding quotes but does not unescape).
-/// - **Numbers** — integers use `Display`; floats use [`ryu`] for shortest round-trip-safe
-///   representation. NaN and Inf are emitted as `NaN` / `Infinity` / `-Infinity`
+/// - **Numbers** — integers use `Display`; floats use `Debug`, the shortest
+///   round-trip-safe representation. NaN and Inf are emitted as `NaN` / `Infinity` / `-Infinity`
 ///   (note: Cypher has no literals for these values).
 /// - **Parentheses** — emitted only for `Expression::Parenthesized` nodes.
 ///   Precedence-based parentheses are NOT added; the output relies on the parser
@@ -1334,7 +1334,9 @@ impl ToCypher for NumberLiteral {
                         write!(w, "-Infinity")
                     }
                 } else {
-                    write!(w, "{}", ryu::Buffer::new().format(*f))
+                    // Debug, unlike Display, prints the shortest form that
+                    // round-trips, with a `.0` or exponent that marks a float.
+                    write!(w, "{f:?}")
                 }
             }
         }

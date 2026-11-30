@@ -2889,3 +2889,23 @@ fn rt_local_definitions() {
         [decypher::ast::QueryBody::SingleQuery(_)]
     ));
 }
+
+/// Floats print in their shortest round-trip form, which parses back.
+///
+/// Unit: `ToCypher for NumberLiteral`
+/// Precondition: Floats that print with an exponent, very small and very
+///               large values, and plain decimals.
+/// Expectation: The printed text is the same `f64`, and a query holding it
+///              round-trips.
+#[test]
+fn rt_float_literals_shortest_form() {
+    use decypher::ast::expr::NumberLiteral;
+    for value in [1.5e-5, 1e-7, 1e16, 1e300, 5e-324, 0.1, 1.0, f64::MAX] {
+        let printed = NumberLiteral::Float(value).to_cypher();
+        check!(
+            printed.parse::<f64>().map(f64::to_bits) == Ok(value.to_bits()),
+            "printed: {printed}"
+        );
+        roundtrip(&format!("RETURN {printed} AS x;"));
+    }
+}
