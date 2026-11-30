@@ -1353,15 +1353,18 @@ impl ToCypher for NumberLiteral {
 
 impl ToCypher for StringLiteral {
     fn write_cypher(&self, w: &mut dyn fmt::Write) -> fmt::Result {
-        if let Some(raw) = &self.raw {
-            write!(w, "{}", raw)
-        } else {
-            write!(
-                w,
-                "'{}'",
-                self.value.replace('\\', "\\\\").replace('\'', "\\'")
-            )
+        // The source form, unless a rewrite changed `value` but not `raw`.
+        if let Some(raw) = &self.raw
+            && let Some(quote @ ('\'' | '"')) = raw.chars().next()
+            && raw.len() >= 2
+            && raw.ends_with(quote)
+            && raw_text_matches(&raw[1..raw.len() - 1], &[quote], &self.value)
+        {
+            return w.write_str(raw);
         }
+        w.write_char('\'')?;
+        write_escaped(&self.value, &['\''], w)?;
+        w.write_char('\'')
     }
 }
 
@@ -1371,7 +1374,19 @@ impl ToCypher for InterpolatedString {
         write!(w, "s{quote}")?;
         for part in &self.parts {
             match part {
-                InterpolatedPart::Text { raw, .. } => w.write_str(raw)?,
+                // As in the source, unless a rewrite changed `value` only.
+                InterpolatedPart::Text { raw, value }
+                    if raw_text_matches(
+                        &raw.replace("\\{", "{").replace("\\}", "}"),
+                        &[quote],
+                        value,
+                    ) && !has_bare(raw, &['{', '}']) =>
+                {
+                    w.write_str(raw)?;
+                }
+                InterpolatedPart::Text { value, .. } => {
+                    write_escaped(value, &[quote, '{', '}'], w)?;
+                }
                 InterpolatedPart::Expression(e) => {
                     w.write_char('{')?;
                     e.write_cypher(w)?;
@@ -1381,6 +1396,58 @@ impl ToCypher for InterpolatedString {
         }
         w.write_char(quote)
     }
+}
+
+/// Whether `content`, the text between the quotes of a string, stays inside
+/// them (no bare `quotes` or line break, no backslash at the end) and
+/// decodes to `value`.
+fn raw_text_matches(content: &str, quotes: &[char], value: &str) -> bool {
+    !has_bare(content, quotes)
+        && !has_bare(content, &['\n', '\r'])
+        && matches!(
+            crate::ast::build_cst::shared::decode_string_content(content, crate::error::Span::new(0, 0)),
+            (decoded, None) if decoded == value
+        )
+}
+
+/// Whether `text` has one of `chars` without a backslash before it, or ends
+/// in an unpaired backslash.
+fn has_bare(text: &str, chars: &[char]) -> bool {
+    let mut it = text.chars();
+    while let Some(c) = it.next() {
+        if c == '\\' {
+            if it.next().is_none() {
+                return true;
+            }
+        } else if chars.contains(&c) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Writes `value` as string text: a backslash before `\\` and each of
+/// `special`, and an escape for each control character. Those without a
+/// short form take the eight-digit `\\U` form, as a `\\u` escape followed by
+/// a hex digit would be read as a longer one.
+fn write_escaped(value: &str, special: &[char], w: &mut dyn fmt::Write) -> fmt::Result {
+    for c in value.chars() {
+        match c {
+            '\\' => w.write_str("\\\\")?,
+            '\n' => w.write_str("\\n")?,
+            '\r' => w.write_str("\\r")?,
+            '\t' => w.write_str("\\t")?,
+            '\u{8}' => w.write_str("\\b")?,
+            '\u{c}' => w.write_str("\\f")?,
+            c if c.is_control() => write!(w, "\\U{:08X}", u32::from(c))?,
+            c if special.contains(&c) => {
+                w.write_char('\\')?;
+                w.write_char(c)?;
+            }
+            c => w.write_char(c)?,
+        }
+    }
+    Ok(())
 }
 
 impl ToCypher for ListLiteral {

@@ -42,6 +42,12 @@ are marked **Breaking** below.
   Neo4j 5, are syntax errors with a hint to the list comprehension. They
   parsed into a call that had lost its arguments (``` `filter`(x) ```). A
   user function named `filter`, escaped or in a namespace, still parses.
+- A string literal without a source form (`raw: None`) prints control
+  characters escaped (`\n`, `\r`, `\t`, `\b`, `\f`, others as
+  `\UXXXXXXXX`); a line break printed as is and did not parse. A string
+  literal, or a text run of an interpolated string, whose `raw` no longer
+  decodes to its `value` prints from `value`, so a rewrite of `value` alone
+  is no longer lost.
 - **Breaking:** a local function or procedure name may be defined only once
   per query, as in Neo4j: a second `DEFINE FUNCTION` or `DEFINE PROCEDURE`
   of the same name is a `DuplicateLocalDefinition` error, also in a nested

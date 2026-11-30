@@ -3,7 +3,7 @@
 //! Walks the rowan-based CST wrappers and builds the existing
 //! `ast::query::Query` tree. This is the path used by `parse()`.
 
-mod shared;
+pub(crate) mod shared;
 
 use self::shared::{
     decode_string_content, parse_double, parse_integer, parse_integer_magnitude, without_separators,

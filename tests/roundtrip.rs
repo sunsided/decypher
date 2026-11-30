@@ -3021,3 +3021,93 @@ fn rt_case_when_is_label() {
         roundtrip(query);
     }
 }
+
+/// The expression of the first item of the final `RETURN` of `query`'s
+/// first statement.
+fn first_return_item(query: &mut decypher::Query) -> &mut decypher::ast::expr::Expression {
+    use decypher::ast::query::{QueryBody, SinglePartBody, SingleQueryKind};
+    let QueryBody::SingleQuery(single) = &mut query.statements[0] else {
+        panic!("not a single query");
+    };
+    let SingleQueryKind::SinglePart(part) = &mut single.kind else {
+        panic!("not a single-part query");
+    };
+    let SinglePartBody::Return(ret) = &mut part.body else {
+        panic!("no RETURN");
+    };
+    &mut ret.items[0].expression
+}
+
+/// The value of the string literal `expr`.
+fn string_value(expr: &decypher::ast::expr::Expression) -> &str {
+    match expr {
+        decypher::ast::expr::Expression::Literal(decypher::ast::expr::Literal::String(s)) => {
+            &s.value
+        }
+        other => panic!("not a string: {other:?}"),
+    }
+}
+
+/// A string literal prints from its value when it has no source form, or
+/// when a rewrite changed the value but left the stale source form.
+///
+/// Unit: `ToCypher for StringLiteral`
+/// Precondition: A literal without `raw` whose value holds a line break,
+/// a carriage return, a tab, a control character before a hex digit, a
+/// quote and a backslash; and a parsed literal whose `value` was changed.
+/// Expectation: Each prints on one line, parses back to the same value, and
+/// the changed literal prints its new value.
+#[test]
+fn rt_string_literal_from_value() {
+    use decypher::ast::expr::{Expression, Literal};
+    let value = "a\nb\rc\td\u{1}b'\"\\";
+    let mut ast = parse("RETURN 'x' AS s").unwrap();
+    let Expression::Literal(Literal::String(s)) = first_return_item(&mut ast) else {
+        panic!("not a string");
+    };
+    s.raw = None;
+    s.value = value.to_owned();
+    let printed = ast.to_cypher();
+    check!(printed == r#"RETURN 'a\nb\rc\td\U00000001b\'"\\' AS s;"#);
+    let mut reparsed = parse(&printed).unwrap();
+    check!(string_value(first_return_item(&mut reparsed)) == value);
+
+    let mut ast = parse("RETURN 'old' AS s").unwrap();
+    let Expression::Literal(Literal::String(s)) = first_return_item(&mut ast) else {
+        panic!("not a string");
+    };
+    s.value = "new".to_owned();
+    check!(ast.to_cypher() == "RETURN 'new' AS s;");
+    // An unchanged literal keeps its source form.
+    check!(parse(r#"RETURN "it's" AS s"#).unwrap().to_cypher() == r#"RETURN "it's" AS s;"#);
+}
+
+/// A text run of an interpolated string prints from its value when a rewrite
+/// changed the value but left the stale source form.
+///
+/// Unit: `ToCypher for InterpolatedString`
+/// Precondition: `s'x{1}y'` whose first text run's value is changed to one
+/// with braces, a quote and a line break.
+/// Expectation: The run prints escaped and parses back to the new value.
+#[test]
+fn rt_interpolated_text_from_value() {
+    use decypher::ast::expr::{Expression, InterpolatedPart};
+    let mut ast = parse("RETURN s'x{1}y' AS s").unwrap();
+    let Expression::InterpolatedString(s) = first_return_item(&mut ast) else {
+        panic!("not an interpolated string");
+    };
+    let Some(InterpolatedPart::Text { value, .. }) = s.parts.first_mut() else {
+        panic!("no text run");
+    };
+    *value = "{a}'\n".to_owned();
+    let printed = ast.to_cypher();
+    check!(printed == r"RETURN s'\{a\}\'\n{1}y' AS s;");
+    let mut reparsed = parse(&printed).unwrap();
+    let Expression::InterpolatedString(s) = first_return_item(&mut reparsed) else {
+        panic!("not an interpolated string");
+    };
+    check!(
+        matches!(s.parts.first(), Some(InterpolatedPart::Text { value, .. }) if value == "{a}'\n")
+    );
+    check!(parse("RETURN s'x\\{{1}y' AS s").unwrap().to_cypher() == "RETURN s'x\\{{1}y' AS s;");
+}
