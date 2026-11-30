@@ -557,6 +557,9 @@ pub struct ReduceExpression {
     pub list: Box<Expression>,
     /// The expression computing the next accumulator value.
     pub expression: Box<Expression>,
+    /// The predicate of Cypher 25's `allReduce(…, predicate)`, which holds
+    /// for every accumulator value; `None` for `reduce(…)`.
+    pub predicate: Option<Box<Expression>>,
     /// Byte-offset span of the `reduce(…)` call.
     pub span: Span,
 }

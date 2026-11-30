@@ -309,9 +309,16 @@ pub enum SyntaxKind {
     PROCEDURE_NAME,
     CASE_EXPR,
     CASE_ALTERNATIVE,
+    // `GROUP BY …` of a projection (Cypher 25).
+    GROUP_BY,
     // `USING INDEX n:A(x)`, `USING SCAN n:A`, `USING JOIN ON n`, `USING
     // EXPAND …` after a `MATCH` pattern.
     HINT,
+    // `SEARCH x IN (… INDEX name FOR … LIMIT n) [SCORE AS s]` (Cypher 25),
+    // with its `FOR` query and `WITH ANALYZER` expression wrapped in nodes.
+    SEARCH_CLAUSE,
+    SEARCH_QUERY,
+    SEARCH_ANALYZER,
     // The empty operand of an extended `WHEN` (`CASE x WHEN > 0 …`): the
     // `CASE` operand the predicate after it tests.
     CASE_OPERAND,

@@ -344,6 +344,9 @@ impl<'ast> Visit<'ast> for UngroupedReferences<'_> {
                 self.visit_expression(&r.init);
                 self.visit_expression(&r.list);
                 self.visit_scoped(&[&r.accumulator, &r.variable], &r.expression);
+                if let Some(predicate) = &r.predicate {
+                    self.visit_scoped(&[&r.accumulator, &r.variable], predicate);
+                }
             }
             // Patterns and subqueries bind their own variables; their
             // references to the outer query are not checked.
@@ -498,7 +501,12 @@ impl<'ast> Visit<'ast> for AggregatePlacement<'_> {
     fn visit_reduce_expression(&mut self, node: &'ast ReduceExpression) {
         self.visit_expression(&node.init);
         self.visit_expression(&node.list);
-        self.with_allowed(false, |this| this.visit_expression(&node.expression));
+        self.with_allowed(false, |this| {
+            this.visit_expression(&node.expression);
+            if let Some(predicate) = &node.predicate {
+                this.visit_expression(predicate);
+            }
+        });
     }
 
     fn visit_pattern_comprehension(&mut self, node: &'ast PatternComprehension) {

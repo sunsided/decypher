@@ -118,7 +118,8 @@ pub enum ExprKind {
         value: ExprId,
     },
 
-    /// `reduce(accumulator = init, variable IN list | expression)`.
+    /// `reduce(accumulator = init, variable IN list | expression)`, or
+    /// Cypher 25's `allReduce(…, predicate)`.
     Reduce {
         /// The accumulator variable.
         accumulator: BindingId,
@@ -130,6 +131,9 @@ pub enum ExprKind {
         list: ExprId,
         /// The expression computing the next accumulator value.
         expression: ExprId,
+        /// `allReduce`'s predicate, which must hold for every accumulator
+        /// value; `None` for `reduce`.
+        predicate: Option<ExprId>,
     },
 
     /// Node labels check/assignment: `base:Label` / `base:A:B` with static

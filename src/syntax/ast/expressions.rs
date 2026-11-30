@@ -785,6 +785,19 @@ impl FunctionInvocation {
         self.0
             .children_with_tokens()
             .skip_while(|c| c.kind() != SyntaxKind::PIPE)
+            .take_while(|c| c.kind() != SyntaxKind::COMMA)
+            .filter_map(|c| c.into_node())
+            .filter_map(Expression::cast)
+            .last()
+    }
+
+    /// The predicate after the step expression of Cypher 25's
+    /// `allReduce(acc = init, x IN list | step, predicate)`.
+    pub fn all_reduce_predicate(&self) -> Option<Expression> {
+        self.0
+            .children_with_tokens()
+            .skip_while(|c| c.kind() != SyntaxKind::PIPE)
+            .skip_while(|c| c.kind() != SyntaxKind::COMMA)
             .filter_map(|c| c.into_node())
             .filter_map(Expression::cast)
             .last()
