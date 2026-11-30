@@ -27,6 +27,24 @@ are marked **Breaking** below.
     EUCLIDEAN)` and `vector_norm(…, EUCLIDEAN)`, and the key of
     `property_exists(n, key)`, are strings that print as written; they were
     read as variables (#182).
+- **Breaking:** removed syntax kinds the parser never produced, so the
+  raw `u16` value (`SyntaxKind::into_u16`) of most kinds changes:
+  `BACKTICK`, `KW_CALL_SUBQUERY`, `QUERY`, `REGULAR_QUERY`, `SINGLE_QUERY`,
+  `SINGLE_PART_QUERY`, `MULTI_PART_QUERY`, `READING_CLAUSE`,
+  `UPDATING_CLAUSE`, `STRING_LIST_NULL_EXPR`, `ATOM`, `LITERAL`,
+  `NAMESPACE`, `PROPERTY_EXPRESSION`, `PARTIAL_COMPARISON` and
+  `ESCAPED_CHAR`. With them go the typed CST wrappers `cst::InQueryCall`
+  (and `cst::Clause::InQueryCall`), `cst::Namespace`,
+  `cst::PropertyExpression`, and `FunctionName::namespace` and
+  `ProcedureName::namespace`. An in-query `CALL` is a `STANDALONE_CALL`
+  node.
+- **Breaking:** removed error variants that nothing constructed:
+  `ErrorKind::UnexpectedEof`, `UnterminatedString`, `InvalidAssignment`,
+  `DistinctNotAllowed` and `InvalidReference`, and
+  `SemaError::DistinctNotAllowed` and `InvalidReference`.
+- Floats print through `Debug` instead of `ryu`, which is no longer a
+  dependency: `1.5e-5` prints as `1.5e-5`, not `0.000015`. Both parse to
+  the same value.
 
 ### Fixed
 
