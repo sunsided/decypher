@@ -381,7 +381,9 @@ pub fn cst(source: &str) -> Result<JsValue, JsError> {
     }
 
     let parse = decypher::parse_cst(source);
-    // `cst` always returns a tree, so it has no `{ ok: false }` shape to fall back to.
+    // Unlike `to_js`, no `{ ok: false }` fallback: `cst` is documented to always
+    // return a tree. The output holds only strings and byte offsets, which fit a
+    // JavaScript number for any source wasm32 memory can hold, so this does not fail.
     let output = CstOutput {
         tree: cst_node(&parse.tree),
         errors: diagnostics(parse.errors.iter(), source),
