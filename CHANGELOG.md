@@ -26,6 +26,10 @@ are marked **Breaking** below.
   Option<SubqueryScope>`; name resolution and the HIR import only the
   listed variables (all for `*`, none for `()`), and an unknown one is an
   unresolved variable (#167).
+- A query may end with a unit subquery, a `CALL { … }` that returns
+  nothing (`… CALL { WITH row CREATE … } IN TRANSACTIONS`); its body is an
+  empty `SinglePartBody::Updating`, lowered with a `Finish` operation as a
+  query that ends in updates is. `FINISH` may end a subquery body (#168).
 
 ### Fixed
 

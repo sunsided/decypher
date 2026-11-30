@@ -685,6 +685,23 @@ fn lower_stray_case_operand_is_an_error() {
     check!(decypher::hir::lower::lower(&query, &LowerConfig::default()).is_err());
 }
 
+/// A query that ends in a unit subquery lowers like one that ends in
+/// updates: the call, then `Finish` (#168).
+///
+/// Unit: `analyze()`
+/// Precondition: `UNWIND [1] AS x CALL { WITH x CREATE (:A {x: x}) }`.
+/// Expectation: The part holds a `CallSubquery` and ends with `Finish`.
+#[test]
+fn analyze_unit_subquery_at_end() {
+    let hir = analyze("UNWIND [1] AS x CALL { WITH x CREATE (:A {x: x}) }").unwrap();
+    let ops = &hir.parts.last().unwrap().operations;
+    check!(
+        ops.iter()
+            .any(|op| matches!(op, Operation::CallSubquery(_)))
+    );
+    check!(matches!(ops.last(), Some(Operation::Finish)));
+}
+
 /// `MATCH (n) SET n[$key] = $value RETURN n` lowers to a SetDynamicProperty item.
 ///
 /// Unit: `analyze()`
