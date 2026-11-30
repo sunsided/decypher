@@ -731,6 +731,20 @@ fn analyze_dynamic_any_all() {
         label("MATCH (a:$(['A'])) RETURN a"),
         LabelExpr::Dynamic(_)
     ));
+    // Relationship types lower the same way.
+    let hir = analyze("MATCH ()-[r:$any(['R', 'S'])]->() RETURN r").unwrap();
+    let m = find_match_operation(&hir.parts[0].operations);
+    check!(matches!(
+        m.pattern.relationships[0].type_expression,
+        Some(LabelExpr::DynamicAny(_))
+    ));
+    // `SET` and `REMOVE` keep only `$(…)`, as in Neo4j's grammar.
+    for query in [
+        "MATCH (n) SET n:$any(['A'])",
+        "MATCH (n) REMOVE n:$all(['A'])",
+    ] {
+        check!(decypher::parse(query).is_err(), "query: {query}");
+    }
 }
 
 /// `MATCH (n) SET n[$key] = $value RETURN n` lowers to a SetDynamicProperty item.
