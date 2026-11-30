@@ -55,8 +55,13 @@ fn expr_bp_inner(p: &mut Parser, min_bp: Prec) {
     } else {
         parse_atom(p);
     }
+    parse_expr_postfix(p, min_bp);
+}
 
-    // Parse infix/postfix operators
+/// The infix and postfix operators after an operand, as far as `min_bp`
+/// allows. The operand is the previous sibling node: an atom, or the empty
+/// `CASE_OPERAND` of an extended `WHEN` (`CASE x WHEN > 0 …`).
+fn parse_expr_postfix(p: &mut Parser, min_bp: Prec) {
     loop {
         p.skip_trivia();
 
@@ -98,6 +103,17 @@ fn expr_bp_inner(p: &mut Parser, min_bp: Prec) {
             p.bump();
             p.skip_trivia();
             expr_bp(p, Prec::ADD_SUB);
+            p.builder.finish_node();
+        } else if at_double_colon(p) {
+            // `x :: INTEGER`, the bare form of `x IS :: INTEGER`.
+            if Prec::PREDICATE < min_bp {
+                break;
+            }
+            p.start_node(SyntaxKind::TYPE_PREDICATE_EXPR);
+            p.bump();
+            p.expect(SyntaxKind::COLON);
+            p.skip_trivia();
+            parse_type_expr(p);
             p.builder.finish_node();
         } else if p.at(SyntaxKind::COLON) && is_label_check_follow(p) {
             if Prec::POSTFIX < min_bp {
@@ -1956,11 +1972,60 @@ fn parse_map_entry(p: &mut Parser) {
     p.builder.finish_node();
 }
 
+/// Whether a `WHEN` operand of a simple `CASE` starts with an operator that
+/// tests the `CASE` operand: a comparison, `=~`, `STARTS WITH`, `ENDS WITH`,
+/// `CONTAINS`, `IN`, an `IS …` predicate or `::`. `IN` followed by `THEN` or
+/// `,` is a variable named `in`.
+fn at_extended_when(p: &Parser) -> bool {
+    match p.current_kind() {
+        SyntaxKind::EQ
+        | SyntaxKind::NE
+        | SyntaxKind::LT
+        | SyntaxKind::GT
+        | SyntaxKind::LE
+        | SyntaxKind::GE
+        | SyntaxKind::TILDE_EQ
+        | SyntaxKind::KW_IS
+        | SyntaxKind::KW_STARTS
+        | SyntaxKind::KW_ENDS
+        | SyntaxKind::KW_CONTAINS => true,
+        SyntaxKind::KW_IN => !matches!(
+            next_significant_kind(p),
+            Some(SyntaxKind::KW_THEN | SyntaxKind::COMMA)
+        ),
+        SyntaxKind::COLON => at_double_colon(p),
+        _ => false,
+    }
+}
+
+/// The kind of the next token that is neither whitespace nor a comment.
+fn next_significant_kind(p: &Parser) -> Option<SyntaxKind> {
+    let mut lx = p.lexer.clone();
+    loop {
+        match lx.advance() {
+            Some(tok) if matches!(tok.kind, SyntaxKind::WHITESPACE | SyntaxKind::COMMENT) => {}
+            Some(tok) => return Some(tok.kind),
+            None => return None,
+        }
+    }
+}
+
+/// Whether the current `:` and the next token form `::`. Neo4j lexes `::` as
+/// one token, so nothing may stand between the colons.
+fn at_double_colon(p: &Parser) -> bool {
+    p.at(SyntaxKind::COLON)
+        && p.lexer
+            .clone()
+            .advance()
+            .is_some_and(|tok| tok.kind == SyntaxKind::COLON)
+}
+
 fn parse_case_expr(p: &mut Parser) {
     p.start_node(SyntaxKind::CASE_EXPR);
     p.bump();
     p.skip_trivia();
-    if !p.at(SyntaxKind::KW_WHEN) {
+    let simple = !p.at(SyntaxKind::KW_WHEN);
+    if simple {
         expr_bp(p, Prec::MIN);
         p.skip_trivia();
     }
@@ -1968,7 +2033,25 @@ fn parse_case_expr(p: &mut Parser) {
         p.start_node(SyntaxKind::CASE_ALTERNATIVE);
         p.bump();
         p.skip_trivia();
-        expr_bp(p, Prec::MIN);
+        if simple {
+            // `WHEN a, > b, IS NULL THEN …` (Neo4j's `extendedCaseAlternative`).
+            loop {
+                if at_extended_when(p) {
+                    p.start_node(SyntaxKind::CASE_OPERAND);
+                    p.builder.finish_node();
+                    parse_expr_postfix(p, Prec::COMPARISON);
+                } else {
+                    expr_bp(p, Prec::MIN);
+                }
+                p.skip_trivia();
+                if !p.eat(SyntaxKind::COMMA) {
+                    break;
+                }
+                p.skip_trivia();
+            }
+        } else {
+            expr_bp(p, Prec::MIN);
+        }
         p.skip_trivia();
         p.expect(SyntaxKind::KW_THEN);
         p.skip_trivia();
@@ -1988,6 +2071,9 @@ fn parse_case_expr(p: &mut Parser) {
 pub fn parse_clause(p: &mut Parser) {
     p.skip_trivia();
     match p.current_kind() {
+        SyntaxKind::KW_OPTIONAL if nth_significant_kind(p, 1) == Some(SyntaxKind::KW_CALL) => {
+            parse_call_clause(p)
+        }
         SyntaxKind::KW_MATCH | SyntaxKind::KW_OPTIONAL => parse_match_clause(p),
         SyntaxKind::KW_RETURN => parse_return_clause(p),
         SyntaxKind::KW_WITH => parse_with_clause(p),
@@ -2916,11 +3002,34 @@ fn is_clause_start_in_foreach(p: &Parser) -> bool {
 
 // ── CALL clause (procedures) ────────────────────────────────────
 
+/// The kind of the `n`-th token after the current one (from 1) that is
+/// neither whitespace nor a comment.
+fn nth_significant_kind(p: &Parser, n: usize) -> Option<SyntaxKind> {
+    let mut lx = p.lexer.clone();
+    let mut seen = 0;
+    loop {
+        match lx.advance() {
+            Some(tok) if matches!(tok.kind, SyntaxKind::WHITESPACE | SyntaxKind::COMMENT) => {}
+            Some(tok) => {
+                seen += 1;
+                if seen == n {
+                    return Some(tok.kind);
+                }
+            }
+            None => return None,
+        }
+    }
+}
+
+/// `[OPTIONAL] CALL proc(…)` or `[OPTIONAL] CALL [(scope)] { … }`; the
+/// `OPTIONAL` goes into the clause node.
 fn parse_call_clause(p: &mut Parser) {
     p.skip_trivia();
     // Check if this is CALL { ... } (subquery) or CALL proc() (procedure)
-    let next = p.peek_next_non_trivia();
-    if next == Some(SyntaxKind::L_BRACE) {
+    let after_call = if p.at(SyntaxKind::KW_OPTIONAL) { 2 } else { 1 };
+    let next = nth_significant_kind(p, after_call);
+    // A procedure always has a name, so `CALL (` starts a subquery scope.
+    if next == Some(SyntaxKind::L_BRACE) || next == Some(SyntaxKind::L_PAREN) {
         parse_call_subquery(p);
     } else {
         parse_procedure_call(p);
@@ -2931,6 +3040,9 @@ fn parse_procedure_call(p: &mut Parser) {
     // Determine if standalone or in-query based on context
     // For now, parse as standalone call
     p.start_node(SyntaxKind::STANDALONE_CALL);
+    if p.eat(SyntaxKind::KW_OPTIONAL) {
+        p.skip_trivia();
+    }
     p.bump(); // CALL
     p.skip_trivia();
     p.start_node(SyntaxKind::IMPLICIT_PROCEDURE_INVOCATION);
@@ -3044,8 +3156,30 @@ fn parse_yield_item(p: &mut Parser) {
 
 fn parse_call_subquery(p: &mut Parser) {
     p.start_node(SyntaxKind::CALL_SUBQUERY_CLAUSE);
+    if p.eat(SyntaxKind::KW_OPTIONAL) {
+        p.skip_trivia();
+    }
     p.bump(); // CALL
     p.skip_trivia();
+    // `(a, b)`, `(*)` or `()`: Neo4j's `subqueryScope`.
+    if p.at(SyntaxKind::L_PAREN) {
+        p.start_node(SyntaxKind::SUBQUERY_SCOPE);
+        p.bump();
+        p.skip_trivia();
+        if !p.eat(SyntaxKind::STAR) && !p.at(SyntaxKind::R_PAREN) {
+            loop {
+                parse_schema_variable(p);
+                if !p.eat(SyntaxKind::COMMA) {
+                    break;
+                }
+                p.skip_trivia();
+            }
+        }
+        p.skip_trivia();
+        p.expect(SyntaxKind::R_PAREN);
+        p.builder.finish_node();
+        p.skip_trivia();
+    }
     // { subquery }
     if p.at(SyntaxKind::L_BRACE) {
         p.bump();
@@ -3053,50 +3187,149 @@ fn parse_call_subquery(p: &mut Parser) {
         // Parse inner query as RegularQuery (supports nested UNION)
         parse_regular_query_body(p);
         p.expect(SyntaxKind::R_BRACE);
+    } else {
+        p.error_here(&[Expected::Symbol(Cow::Borrowed("{"))]);
     }
     p.skip_trivia();
-    // Optional IN TRANSACTIONS
+    // `IN …` after a subquery can only be `IN [n] [CONCURRENT] TRANSACTIONS`.
     if p.at(SyntaxKind::KW_IN) {
-        let next = p.peek_next_non_trivia();
-        if next == Some(SyntaxKind::KW_TRANSACTIONS) {
-            p.start_node(SyntaxKind::IN_TRANSACTIONS);
-            p.bump(); // IN
-            p.skip_trivia();
-            p.expect(SyntaxKind::KW_TRANSACTIONS);
-            p.skip_trivia();
-            // Optional OF <n> ROWS
-            if p.at_keyword(SyntaxKind::KW_OF) {
-                p.bump();
-                p.skip_trivia();
-                if p.at(SyntaxKind::INTEGER) {
-                    p.start_node(SyntaxKind::NUMBER_LITERAL);
-                    p.bump();
-                    p.builder.finish_node();
-                    p.skip_trivia();
-                }
-                p.expect(SyntaxKind::KW_ROWS);
-            }
-            p.skip_trivia();
-            // Optional ON ERROR {CONTINUE|BREAK|FAIL}
-            if p.at_keyword(SyntaxKind::KW_ON) {
-                let after_on = p.peek_next_non_trivia();
-                if after_on == Some(SyntaxKind::KW_ERROR) {
-                    p.bump(); // ON
-                    p.skip_trivia();
-                    p.expect(SyntaxKind::KW_ERROR);
-                    p.skip_trivia();
-                    if p.at(SyntaxKind::KW_CONTINUE)
-                        || p.at(SyntaxKind::KW_BREAK)
-                        || p.at(SyntaxKind::KW_FAIL)
-                    {
-                        p.bump();
-                    }
-                }
-            }
-            p.builder.finish_node();
-        }
+        parse_in_transactions(p);
     }
     p.builder.finish_node();
+}
+
+/// `IN [n CONCURRENT | CONCURRENT] TRANSACTIONS` and its parameters, in any
+/// order (Neo4j's `subqueryInTransactionsParameters`): `OF n ROW[S]`,
+/// `ON ERROR CONTINUE | BREAK | FAIL`, `ON ERROR RETRY [FOR d SECONDS]
+/// [THEN CONTINUE | BREAK | FAIL]`, `REPORT STATUS AS s`, and (Cypher 25)
+/// `DISJOINT BY AUTO | NONE | (exprs)`.
+fn parse_in_transactions(p: &mut Parser) {
+    p.start_node(SyntaxKind::IN_TRANSACTIONS);
+    p.bump(); // IN
+    p.skip_trivia();
+    if !p.at(SyntaxKind::KW_TRANSACTIONS) {
+        // Only `CONCURRENT`: Neo4j's grammar has no `CONCURRENTLY` here.
+        if !p.at_bare_word("CONCURRENT") {
+            expr_bp(p, Prec::MIN);
+            p.skip_trivia();
+        }
+        if p.at_bare_word("CONCURRENT") {
+            p.bump();
+            p.skip_trivia();
+        } else {
+            p.error_here(&[Expected::Keyword(Cow::Borrowed("CONCURRENT"))]);
+        }
+    }
+    p.expect(SyntaxKind::KW_TRANSACTIONS);
+    p.skip_trivia();
+    loop {
+        if p.at_keyword(SyntaxKind::KW_OF) {
+            p.bump();
+            p.skip_trivia();
+            expr_bp(p, Prec::MIN);
+            p.skip_trivia();
+            if !p.eat(SyntaxKind::KW_ROWS) && !p.at_bare_word("ROW") {
+                p.error_here(&[Expected::Keyword(Cow::Borrowed("ROWS"))]);
+            } else if p.at_bare_word("ROW") {
+                p.bump();
+            }
+        } else if p.at_keyword(SyntaxKind::KW_ON)
+            && p.peek_next_non_trivia() == Some(SyntaxKind::KW_ERROR)
+        {
+            p.bump(); // ON
+            p.skip_trivia();
+            p.bump(); // ERROR
+            p.skip_trivia();
+            if p.at_bare_word("RETRY") {
+                p.bump();
+                p.skip_trivia();
+                let at_mode = |p: &Parser| {
+                    p.at(SyntaxKind::KW_CONTINUE)
+                        || p.at(SyntaxKind::KW_BREAK)
+                        || p.at(SyntaxKind::KW_FAIL)
+                };
+                if !p.at(SyntaxKind::KW_THEN) && !at_mode(p) && !at_in_transactions_end(p) {
+                    p.eat(SyntaxKind::KW_FOR);
+                    p.skip_trivia();
+                    expr_bp(p, Prec::MIN);
+                    p.skip_trivia();
+                    if ["SEC", "SECOND", "SECONDS"]
+                        .iter()
+                        .any(|w| p.at_bare_word(w))
+                    {
+                        p.bump();
+                    } else {
+                        p.error_here(&[Expected::Keyword(Cow::Borrowed("SECONDS"))]);
+                    }
+                    p.skip_trivia();
+                }
+                if p.eat(SyntaxKind::KW_THEN) {
+                    p.skip_trivia();
+                    if at_mode(p) {
+                        p.bump();
+                    } else {
+                        p.error_here(&[Expected::Keyword(Cow::Borrowed("CONTINUE"))]);
+                    }
+                }
+            } else if p.at(SyntaxKind::KW_CONTINUE)
+                || p.at(SyntaxKind::KW_BREAK)
+                || p.at(SyntaxKind::KW_FAIL)
+            {
+                p.bump();
+            } else {
+                p.error_here(&[Expected::Keyword(Cow::Borrowed("CONTINUE"))]);
+            }
+        } else if p.at_bare_word("REPORT") {
+            p.bump();
+            p.skip_trivia();
+            if p.at_bare_word("STATUS") {
+                p.bump();
+            } else {
+                p.error_here(&[Expected::Keyword(Cow::Borrowed("STATUS"))]);
+            }
+            p.skip_trivia();
+            p.expect(SyntaxKind::KW_AS);
+            p.skip_trivia();
+            parse_schema_variable(p);
+        } else if p.at_bare_word("DISJOINT") {
+            p.bump();
+            p.skip_trivia();
+            p.expect(SyntaxKind::KW_BY);
+            p.skip_trivia();
+            if p.at_bare_word("AUTO") || p.at(SyntaxKind::KW_NONE) {
+                p.bump();
+            } else if p.eat(SyntaxKind::L_PAREN) {
+                p.skip_trivia();
+                expr_bp(p, Prec::MIN);
+                p.skip_trivia();
+                while p.eat(SyntaxKind::COMMA) {
+                    p.skip_trivia();
+                    expr_bp(p, Prec::MIN);
+                    p.skip_trivia();
+                }
+                p.expect(SyntaxKind::R_PAREN);
+            } else {
+                p.error_here(&[Expected::Keyword(Cow::Borrowed("AUTO"))]);
+            }
+        } else {
+            break;
+        }
+        p.skip_trivia();
+    }
+    p.builder.finish_node();
+}
+
+/// Whether nothing more of `IN TRANSACTIONS` follows: another parameter, a
+/// clause, `}`, `;` or the end.
+fn at_in_transactions_end(p: &Parser) -> bool {
+    p.current_len() == 0
+        || p.at(SyntaxKind::R_BRACE)
+        || p.at(SyntaxKind::SEMICOLON)
+        || p.at_keyword(SyntaxKind::KW_OF)
+        || p.at_keyword(SyntaxKind::KW_ON)
+        || p.at_bare_word("REPORT")
+        || p.at_bare_word("DISJOINT")
+        || p.is_clause_start()
 }
 
 /// [`parse_regular_query_body_unguarded`] within the nesting limit (see `MAX_NESTING`).
@@ -3166,6 +3399,7 @@ fn is_clause_start_for_subquery(p: &Parser) -> bool {
             | SyntaxKind::KW_OPTIONAL
             | SyntaxKind::KW_DETACH
             | SyntaxKind::KW_USE
+            | SyntaxKind::KW_FINISH
     )
 }
 

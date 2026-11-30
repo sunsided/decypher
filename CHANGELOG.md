@@ -10,6 +10,38 @@ are marked **Breaking** below.
 
 ### Added
 
+- **Breaking:** extended `WHEN` in a simple `CASE` (Neo4j's
+  `extendedCaseAlternative`): `CASE x WHEN > 0 THEN …`, `WHEN 1, 2`,
+  `WHEN IS [NOT] NULL`, `WHEN STARTS WITH 'a'`, `WHEN :: INTEGER`,
+  `WHEN IS NORMALIZED`, and Cypher 25's `WHEN IN [1]` (Cypher 5 read `IN`
+  there as a variable). The tested operand is the new
+  `Expression::CaseOperand`, printed as nothing; a comma list becomes one
+  alternative per operand. In the HIR such a `CASE` is a searched one whose
+  `WHEN`s test the operand (#166).
+- The bare type predicate `x :: INTEGER`, which prints as `x IS :: INTEGER`
+  (part of #174).
+- **Breaking:** the subquery scope `CALL (a, b) { … }`, `CALL (*) { … }`
+  and `CALL () { … }` (Neo4j's `subqueryScope`), also inside `EXISTS`,
+  `COUNT` and `COLLECT`. `CallSubquery` has a new `scope:
+  Option<SubqueryScope>`; name resolution and the HIR import only the
+  listed variables (all for `*`, none for `()`), and an unknown one is an
+  unresolved variable (#167).
+- A query may end with a unit subquery, a `CALL { … }` that returns
+  nothing (`… CALL { WITH row CREATE … } IN TRANSACTIONS`); its body is an
+  empty `SinglePartBody::Updating`, lowered with a `Finish` operation as a
+  query that ends in updates is. `FINISH` may end a subquery body (#168).
+- **Breaking:** all `IN TRANSACTIONS` parameters of Neo4j's
+  `subqueryInTransactionsParameters`, in any order: `OF expr ROW[S]` (any
+  expression, not only an integer), `IN [n] CONCURRENT TRANSACTIONS`,
+  `ON ERROR RETRY [FOR d SECONDS] [THEN CONTINUE | BREAK | FAIL]`,
+  `REPORT STATUS AS s` (binding `s` in the outer query) and Cypher 25's
+  `DISJOINT BY AUTO | NONE | (exprs)`. `InTransactions` (AST and HIR) gains
+  `concurrency`, `retry`, `report_status` and `disjoint_by` (#169).
+- **Breaking:** `OPTIONAL CALL` for procedures and subqueries (Neo4j's
+  `callClause` and `subqueryClause`). `StandaloneCall`, `InQueryCall` and
+  `CallSubquery` gain `optional`, and so do the HIR's `CallProcedureOp` and
+  `CallSubqueryOp`: a row whose call yields nothing is kept, with `null`s
+  (#170).
 - **Breaking:** `WHERE` inside a parenthesized path (Neo4j's
   `parenthesizedPath`): `((a)-[:R]->(b) WHERE a.v < b.v)+` and
   `((a)-->(b) WHERE …)`. `PatternElement::Parenthesized` is now

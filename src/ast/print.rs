@@ -978,6 +978,8 @@ impl ToCypher for Expression {
             }
             Expression::FunctionCall(fi) => fi.write_cypher(w),
             Expression::CountStar { .. } => write!(w, "COUNT(*)"),
+            // Written as nothing: `WHEN > 0` (see `CaseExpression`).
+            Expression::CaseOperand { .. } => Ok(()),
             Expression::Case(c) => c.write_cypher(w),
             Expression::ListComprehension(lc) => lc.write_cypher(w),
             Expression::PatternComprehension(pc) => pc.write_cypher(w),
@@ -1175,8 +1177,9 @@ impl ToCypher for CaseExpression {
             scrutinee.write_cypher(w)?;
         }
         for alt in &self.alternatives {
-            write!(w, " WHEN ")?;
-            alt.when.write_cypher(w)?;
+            // An extended `WHEN` starts with its empty `CaseOperand`, so its
+            // text starts with the space before the operator.
+            write!(w, " WHEN {}", alt.when.to_cypher().trim_start())?;
             write!(w, " THEN ")?;
             alt.then.write_cypher(w)?;
         }
@@ -1331,6 +1334,9 @@ impl ToCypher for ExistsInner {
 
 impl ToCypher for StandaloneCall {
     fn write_cypher(&self, w: &mut dyn fmt::Write) -> fmt::Result {
+        if self.optional {
+            write!(w, "OPTIONAL ")?;
+        }
         write!(w, "CALL ")?;
         self.call.write_cypher(w)?;
         if let Some(yield_spec) = &self.yield_items {
@@ -1343,6 +1349,9 @@ impl ToCypher for StandaloneCall {
 
 impl ToCypher for InQueryCall {
     fn write_cypher(&self, w: &mut dyn fmt::Write) -> fmt::Result {
+        if self.optional {
+            write!(w, "OPTIONAL ")?;
+        }
         write!(w, "CALL ")?;
         self.call.write_cypher(w)?;
         if let Some(yield_items) = &self.yield_items {
@@ -1593,19 +1602,79 @@ impl ToCypher for ForeachUpdate {
 
 impl ToCypher for CallSubquery {
     fn write_cypher(&self, w: &mut dyn fmt::Write) -> fmt::Result {
-        write!(w, "CALL {{ ")?;
+        if self.optional {
+            write!(w, "OPTIONAL ")?;
+        }
+        write!(w, "CALL ")?;
+        match &self.scope {
+            None => {}
+            Some(SubqueryScope::All) => write!(w, "(*) ")?,
+            Some(SubqueryScope::Variables(vars)) => {
+                write!(w, "(")?;
+                for (i, v) in vars.iter().enumerate() {
+                    if i > 0 {
+                        write!(w, ", ")?;
+                    }
+                    v.write_cypher(w)?;
+                }
+                write!(w, ") ")?;
+            }
+        }
+        write!(w, "{{ ")?;
         self.query.write_cypher(w)?;
         write!(w, " }}")?;
         if let Some(it) = &self.in_transactions {
-            write!(w, " IN TRANSACTIONS")?;
+            write!(w, " IN")?;
+            if let Some(concurrency) = &it.concurrency {
+                if let Some(n) = concurrency {
+                    write!(w, " ")?;
+                    n.write_cypher(w)?;
+                }
+                write!(w, " CONCURRENT")?;
+            }
+            write!(w, " TRANSACTIONS")?;
             if let Some(rows) = &it.of_rows {
                 write!(w, " OF ")?;
                 rows.write_cypher(w)?;
                 write!(w, " ROWS")?;
             }
-            if let Some(on_err) = &it.on_error {
-                write!(w, " ON ERROR ")?;
-                on_err.write_cypher(w)?;
+            match &it.disjoint_by {
+                None => {}
+                Some(DisjointBy::Auto) => write!(w, " DISJOINT BY AUTO")?,
+                Some(DisjointBy::None) => write!(w, " DISJOINT BY NONE")?,
+                Some(DisjointBy::Expressions(exprs)) => {
+                    write!(w, " DISJOINT BY (")?;
+                    for (i, e) in exprs.iter().enumerate() {
+                        if i > 0 {
+                            write!(w, ", ")?;
+                        }
+                        e.write_cypher(w)?;
+                    }
+                    write!(w, ")")?;
+                }
+            }
+            match (&it.retry, &it.on_error) {
+                (Some(retry), mode) => {
+                    write!(w, " ON ERROR RETRY")?;
+                    if let Some(duration) = retry {
+                        write!(w, " FOR ")?;
+                        duration.write_cypher(w)?;
+                        write!(w, " SECONDS")?;
+                    }
+                    if let Some(mode) = mode {
+                        write!(w, " THEN ")?;
+                        mode.write_cypher(w)?;
+                    }
+                }
+                (None, Some(mode)) => {
+                    write!(w, " ON ERROR ")?;
+                    mode.write_cypher(w)?;
+                }
+                (None, None) => {}
+            }
+            if let Some(status) = &it.report_status {
+                write!(w, " REPORT STATUS AS ")?;
+                status.write_cypher(w)?;
             }
         }
         Ok(())

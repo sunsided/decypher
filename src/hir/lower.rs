@@ -17,7 +17,7 @@ use crate::ast::clause::{
     Return, Set, SetItem, SetOperator, Unwind, With,
 };
 use crate::ast::expr::{
-    BinaryOperator, ComparisonOperator, ExistsInner, Expression, FilterExpression,
+    BinaryOperator, CaseExpression, ComparisonOperator, ExistsInner, Expression, FilterExpression,
     FunctionInvocation, ListComprehension, Literal, MapProjectionItem, NumberLiteral,
     PatternComprehension, ReduceExpression, TrimSpec, UnaryOperator,
 };
@@ -28,8 +28,9 @@ use crate::ast::pattern::{
 };
 use crate::ast::procedure::{InQueryCall, ProcedureInvocation, YieldSpec};
 use crate::ast::query::{
-    CallSubquery, MultiPartQuery, OnErrorBehavior, Query, QueryBody, ReadingClause, RegularQuery,
-    SinglePartBody, SinglePartQuery, SingleQuery, SingleQueryKind, UpdatingClause,
+    CallSubquery, DisjointBy, MultiPartQuery, OnErrorBehavior, Query, QueryBody, ReadingClause,
+    RegularQuery, SinglePartBody, SinglePartQuery, SingleQuery, SingleQueryKind, SubqueryScope,
+    UpdatingClause,
 };
 use crate::ast::visit::Visit;
 use crate::error::{Diagnostics, Span};
@@ -45,11 +46,11 @@ use super::expr::{
     PatternComprehension as HirPatternComprehension, UnaryOp,
 };
 use super::ops::{
-    AggregateItem, AggregateOp, CallProcedureOp, CallSubqueryOp, CreateOp, DeleteOp, FilterOp,
-    ForeachOp, InTransactions as HirInTransactions, LimitOp, LoadCsvOp, MatchOp, MergeOp,
-    OnErrorBehavior as HirOnErrorBehavior, Operation, ProcedureYield, ProjectOp, ProjectionItem,
-    RemoveItem as HirRemoveItem, RemoveOp, ReturnOp, SetItem as HirSetItem, SetOp, SkipOp,
-    SortDirection, SortItem, SortOp, UnionOp, UnwindOp,
+    AggregateItem, AggregateOp, CallProcedureOp, CallSubqueryOp, CreateOp, DeleteOp,
+    DisjointBy as HirDisjointBy, FilterOp, ForeachOp, InTransactions as HirInTransactions, LimitOp,
+    LoadCsvOp, MatchOp, MergeOp, OnErrorBehavior as HirOnErrorBehavior, Operation, ProcedureYield,
+    ProjectOp, ProjectionItem, RemoveItem as HirRemoveItem, RemoveOp, ReturnOp,
+    SetItem as HirSetItem, SetOp, SkipOp, SortDirection, SortItem, SortOp, UnionOp, UnwindOp,
 };
 use super::pattern::{
     GraphPattern, GroupVariable, LabelExpr as HirLabelExpr, NodeIndex,
@@ -107,6 +108,29 @@ pub fn lower(query: &Query, config: &LowerConfig) -> Result<HirQuery, Diagnostic
     }
 }
 
+/// Whether a `WHEN` operand of a simple `CASE` tests the `CASE` operand
+/// (`WHEN > 0`), i.e. contains an [`Expression::CaseOperand`] outside of
+/// nested `CASE` expressions, whose operands are their own.
+fn tests_case_operand(when: &Expression) -> bool {
+    use crate::ast::visit::walk_expression;
+
+    struct Finder(bool);
+    impl<'ast> Visit<'ast> for Finder {
+        fn visit_expression(&mut self, node: &'ast Expression) {
+            match node {
+                _ if self.0 => {}
+                Expression::CaseOperand { .. } => self.0 = true,
+                Expression::Case(_) => {}
+                _ => walk_expression(self, node),
+            }
+        }
+    }
+
+    let mut finder = Finder(false);
+    finder.visit_expression(when);
+    finder.0
+}
+
 /// Mutable lowering context threaded through the entire lowering pass.
 ///
 /// Holds the growing [`HirArenas`], the list of emitted diagnostics, the
@@ -121,6 +145,9 @@ struct LoweringContext<'cfg> {
     /// While lowering the `ORDER BY` of a `DISTINCT` or aggregating
     /// projection: each item's printed expression and its column.
     projected_columns: Vec<(String, BindingId)>,
+    /// The operands of the simple `CASE` expressions being lowered, innermost
+    /// last: an extended `WHEN` (`WHEN > 0`) tests the last one.
+    case_operands: Vec<Expression>,
     /// The names bound by the comprehensions, quantifiers and reductions
     /// whose bodies are being lowered, innermost last.
     local_names: Vec<String>,
@@ -289,6 +316,7 @@ impl<'cfg> LoweringContext<'cfg> {
             current_part_ops: Vec::new(),
             config,
             projected_columns: Vec::new(),
+            case_operands: Vec::new(),
             local_names: Vec::new(),
             path_variables: Vec::new(),
             creating: false,
@@ -334,7 +362,7 @@ impl<'cfg> LoweringContext<'cfg> {
         let branches = std::iter::once(&rq.single_query)
             .chain(rq.unions.iter().map(|u| &u.single_query))
             .map(|branch| {
-                let (mut inner, _) = self.subquery_context();
+                let (mut inner, _) = self.subquery_context(None);
                 let parts = inner.lower_single_query(branch);
                 self.finish_subquery(inner, parts)
             })
@@ -500,7 +528,7 @@ impl<'cfg> LoweringContext<'cfg> {
     }
 
     fn lower_in_query_call(&mut self, i: &InQueryCall) {
-        let mut proc_op = self.lower_procedure_invocation(&i.call);
+        let mut proc_op = self.lower_procedure_invocation(&i.call, i.optional);
         let mut predicate = None;
         if let Some(yield_items) = &i.yield_items {
             for item in &yield_items.items {
@@ -531,8 +559,14 @@ impl<'cfg> LoweringContext<'cfg> {
     /// A context for lowering a subquery into its own [`HirQuery`], with
     /// every variable visible here re-bound in its arenas. Returns the outer
     /// IDs of those imported variables alongside.
-    fn subquery_context(&self) -> (LoweringContext<'cfg>, Vec<BindingId>) {
-        let visible = self.scope_stack.visible();
+    fn subquery_context(
+        &self,
+        only: Option<&[Variable]>,
+    ) -> (LoweringContext<'cfg>, Vec<BindingId>) {
+        let mut visible = self.scope_stack.visible();
+        if let Some(only) = only {
+            visible.retain(|(name, _)| only.iter().any(|v| v.name.name == *name));
+        }
         let mut inner = LoweringContext::new(self.config);
         inner.scope_stack.push_scope(&mut inner.arenas);
         for (name, id) in &visible {
@@ -560,14 +594,31 @@ impl<'cfg> LoweringContext<'cfg> {
     /// such as `CALL { WITH x … }` resolve. Diagnostics from the subquery are
     /// reported on the enclosing query instead of being dropped. Returns the
     /// lowered subquery and the outer bindings visible to it.
-    fn lower_subquery(&mut self, query: &RegularQuery) -> (HirQuery, Vec<BindingId>) {
-        let (mut inner, imported) = self.subquery_context();
+    fn lower_subquery(
+        &mut self,
+        query: &RegularQuery,
+        only: Option<&[Variable]>,
+    ) -> (HirQuery, Vec<BindingId>) {
+        let (mut inner, imported) = self.subquery_context(only);
         let parts = inner.lower_regular_query(query);
         (self.finish_subquery(inner, parts), imported)
     }
 
     fn lower_call_subquery(&mut self, c: &CallSubquery) {
-        let (query, imported) = self.lower_subquery(&c.query);
+        // `CALL (a, b) { … }` imports only `a` and `b`.
+        let only = match &c.scope {
+            Some(SubqueryScope::Variables(vars)) => Some(vars.as_slice()),
+            Some(SubqueryScope::All) | None => None,
+        };
+        for var in only.unwrap_or_default() {
+            if self.scope_stack.resolve(&var.name.name).is_none() {
+                self.diagnostics.push(HirDiagnostic::UnknownVariable {
+                    name: var.name.name.clone(),
+                    span: var.name.span,
+                });
+            }
+        }
+        let (query, imported) = self.lower_subquery(&c.query, only);
         // The subquery's returned columns become variables of the outer query.
         let exported = c
             .query
@@ -576,6 +627,10 @@ impl<'cfg> LoweringContext<'cfg> {
             .map(|(name, span)| self.bind_new(&name, BindingKind::Value, span))
             .collect();
         let in_transactions = c.in_transactions.as_ref().map(|it| HirInTransactions {
+            concurrency: it
+                .concurrency
+                .as_ref()
+                .map(|n| n.as_ref().map(|e| self.lower_expr(e))),
             of_rows: it.of_rows.as_ref().map(|e| self.lower_expr(e)),
             on_error: match it.on_error {
                 Some(OnErrorBehavior::Continue) => HirOnErrorBehavior::Continue,
@@ -583,9 +638,27 @@ impl<'cfg> LoweringContext<'cfg> {
                 Some(OnErrorBehavior::Fail) => HirOnErrorBehavior::Fail,
                 None => HirOnErrorBehavior::Fail,
             },
+            retry: it
+                .retry
+                .as_ref()
+                .map(|d| d.as_ref().map(|e| self.lower_expr(e))),
+            disjoint_by: it.disjoint_by.as_ref().map(|d| match d {
+                DisjointBy::Auto => HirDisjointBy::Auto,
+                DisjointBy::None => HirDisjointBy::None,
+                DisjointBy::Expressions(exprs) => {
+                    HirDisjointBy::Expressions(exprs.iter().map(|e| self.lower_expr(e)).collect())
+                }
+            }),
+            // `REPORT STATUS AS s` binds `s` in the outer query, beside the
+            // returned columns.
+            report_status: it
+                .report_status
+                .as_ref()
+                .map(|s| self.bind_new(&s.name.name, BindingKind::Value, s.name.span)),
         });
         self.current_part_ops
             .push(Operation::CallSubquery(CallSubqueryOp {
+                optional: c.optional,
                 imported_bindings: imported,
                 exported_bindings: exported,
                 query: Box::new(query),
@@ -943,7 +1016,7 @@ impl<'cfg> LoweringContext<'cfg> {
     }
 
     fn lower_standalone_call(&mut self, call: &crate::ast::procedure::StandaloneCall) -> Operation {
-        let proc_op = self.lower_procedure_invocation(&call.call);
+        let proc_op = self.lower_procedure_invocation(&call.call, call.optional);
         if let Some(yield_spec) = &call.yield_items {
             match yield_spec {
                 YieldSpec::Star { .. } => {}
@@ -955,7 +1028,11 @@ impl<'cfg> LoweringContext<'cfg> {
         Operation::CallProcedure(proc_op)
     }
 
-    fn lower_procedure_invocation(&mut self, proc: &ProcedureInvocation) -> CallProcedureOp {
+    fn lower_procedure_invocation(
+        &mut self,
+        proc: &ProcedureInvocation,
+        optional: bool,
+    ) -> CallProcedureOp {
         let key = proc
             .name
             .name
@@ -981,6 +1058,7 @@ impl<'cfg> LoweringContext<'cfg> {
             .map(|a| self.lower_expr(a))
             .collect();
         CallProcedureOp {
+            optional,
             procedure,
             args,
             yields: Vec::new(),
@@ -1076,6 +1154,62 @@ impl<'cfg> LoweringContext<'cfg> {
         let lowered = lower(self);
         self.local_names.truncate(outer);
         lowered
+    }
+
+    /// Lowers a `CASE`. A simple `CASE` with an extended `WHEN` (`WHEN > 0`,
+    /// `WHEN IS NULL`) lowers as a searched one: such a `WHEN` tests the
+    /// operand in place of its `CaseOperand`, and a plain `WHEN v` becomes
+    /// `operand = v`, which matches exactly when the simple form does.
+    fn lower_case(&mut self, case: &CaseExpression) -> ExprKind {
+        let operand = case.scrutinee.as_deref().filter(|_| {
+            case.alternatives
+                .iter()
+                .any(|alt| tests_case_operand(&alt.when))
+        });
+        let Some(operand) = operand.cloned() else {
+            let scrutinee = case.scrutinee.as_ref().map(|s| self.lower_expr(s));
+            let alternatives = case
+                .alternatives
+                .iter()
+                .map(|alt| HirCaseAlternative {
+                    when: self.lower_expr(&alt.when),
+                    then: self.lower_expr(&alt.then),
+                })
+                .collect();
+            let default = case.default.as_ref().map(|d| self.lower_expr(d));
+            return ExprKind::Case(HirCaseExpr {
+                scrutinee,
+                alternatives,
+                default,
+            });
+        };
+        self.case_operands.push(operand.clone());
+        let alternatives = case
+            .alternatives
+            .iter()
+            .map(|alt| {
+                let when = if tests_case_operand(&alt.when) {
+                    self.lower_expr(&alt.when)
+                } else {
+                    self.lower_expr(&Expression::Comparison {
+                        lhs: Box::new(operand.clone()),
+                        operators: vec![(ComparisonOperator::Eq, Box::new(alt.when.clone()))],
+                        span: alt.when.span(),
+                    })
+                };
+                HirCaseAlternative {
+                    when,
+                    then: self.lower_expr(&alt.then),
+                }
+            })
+            .collect();
+        self.case_operands.pop();
+        let default = case.default.as_ref().map(|d| self.lower_expr(d));
+        ExprKind::Case(HirCaseExpr {
+            scrutinee: None,
+            alternatives,
+            default,
+        })
     }
 
     fn lower_expr(&mut self, expr: &Expression) -> ExprId {
@@ -1282,23 +1416,25 @@ impl<'cfg> LoweringContext<'cfg> {
                 }
             }
             Expression::CountStar { .. } => ExprKind::CountStar,
-            Expression::Case(case) => {
-                let scrutinee = case.scrutinee.as_ref().map(|s| self.lower_expr(s));
-                let alternatives = case
-                    .alternatives
-                    .iter()
-                    .map(|alt| HirCaseAlternative {
-                        when: self.lower_expr(&alt.when),
-                        then: self.lower_expr(&alt.then),
-                    })
-                    .collect();
-                let default = case.default.as_ref().map(|d| self.lower_expr(d));
-                ExprKind::Case(HirCaseExpr {
-                    scrutinee,
-                    alternatives,
-                    default,
-                })
+            Expression::CaseOperand { .. } => {
+                // The operand of the enclosing simple `CASE`, evaluated again
+                // for this test (an expression has no side effects). The
+                // parser only makes one inside a simple `CASE`; an AST built
+                // by hand may not, which is reported, not a panic.
+                let Some(operand) = self.case_operands.last().cloned() else {
+                    self.diagnostics
+                        .push(HirDiagnostic::InvalidClauseComposition {
+                            reason: "a CASE operand outside the WHEN of a simple CASE",
+                            span: expr_span(expr),
+                        });
+                    return self.arenas.expressions.alloc(HirExpr {
+                        kind: ExprKind::Literal(HirLiteral::Null),
+                        span: expr_span(expr),
+                    });
+                };
+                return self.lower_expr(&operand);
             }
+            Expression::Case(case) => self.lower_case(case),
             Expression::ListComprehension(lc) => {
                 // The collection is evaluated in the enclosing scope.
                 let collection = self.lower_expr(&lc.collection);
@@ -1563,7 +1699,7 @@ impl<'cfg> LoweringContext<'cfg> {
                 // Convert pattern+where to a minimal query with its own
                 // arenas, like the full form. Variables the pattern
                 // introduces are local to the predicate.
-                let (mut inner, imported) = self.subquery_context();
+                let (mut inner, imported) = self.subquery_context(None);
                 let scope = inner.scope_stack.push_scope(&mut inner.arenas);
                 let pattern = inner.lower_pattern(pat);
                 let mut ops = vec![Operation::Match(MatchOp {
@@ -1590,7 +1726,7 @@ impl<'cfg> LoweringContext<'cfg> {
                 }
             }
             ExistsInner::RegularQuery(rq) => {
-                let (query, imported) = self.lower_subquery(rq);
+                let (query, imported) = self.lower_subquery(rq, None);
                 ExistsSubquery {
                     query: Box::new(query),
                     imported_bindings: imported,
@@ -1612,7 +1748,7 @@ impl<'cfg> LoweringContext<'cfg> {
     }
 
     fn lower_collect_subquery(&mut self, query: &RegularQuery) -> CollectSubquery {
-        let (q, imported) = self.lower_subquery(query);
+        let (q, imported) = self.lower_subquery(query, None);
         CollectSubquery {
             query: Box::new(q),
             imported_bindings: imported,

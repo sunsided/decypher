@@ -437,6 +437,7 @@ impl<'a> TypeChecker<'a> {
             Expression::MapProjection(_) => Ty::of(T::MAP),
             Expression::Parameter(_)
             | Expression::PropertyLookup { .. }
+            | Expression::CaseOperand { .. }
             | Expression::Case(_)
             | Expression::Reduce(_) => Ty::ANY,
         }
