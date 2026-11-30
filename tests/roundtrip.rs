@@ -1875,7 +1875,7 @@ fn rt_offset_and_order_by_clause() {
     // The clause is `WITH *` with no items: `OFFSET` there is the keyword.
     use decypher::ast::{QueryBody, query::SingleQueryKind};
     let parsed = decypher::parse("MATCH (n) OFFSET 1 LIMIT 2 RETURN n").unwrap();
-    let QueryBody::SingleQuery(single) = &parsed.statements[0] else {
+    let QueryBody::SingleQuery(single) = &parsed.statements[0].body else {
         panic!("expected a single query");
     };
     let SingleQueryKind::MultiPart(mp) = &single.kind else {
@@ -2232,7 +2232,10 @@ fn rt_administration_commands() {
         check!(
             matches!(
                 parsed.statements.as_slice(),
-                [QueryBody::SchemaCommand(SchemaCommand::Administration(_))]
+                [decypher::ast::Statement {
+                    body: QueryBody::SchemaCommand(SchemaCommand::Administration(_)),
+                    ..
+                }]
             ),
             "query: {query}"
         );
@@ -2294,9 +2297,12 @@ fn rt_show_return_star() {
         check!(parsed.to_cypher() == query, "query: {query}");
         roundtrip(query);
         let star = match parsed.statements.as_slice() {
-            [decypher::ast::QueryBody::Show(show)] => {
-                show.return_clause.as_ref().is_some_and(|r| r.star)
-            }
+            [
+                decypher::ast::Statement {
+                    body: decypher::ast::QueryBody::Show(show),
+                    ..
+                },
+            ] => show.return_clause.as_ref().is_some_and(|r| r.star),
             _ => false,
         };
         check!(star, "query: {query}");
@@ -2886,7 +2892,10 @@ fn rt_local_definitions() {
     let ast = decypher::parse("WITH 1 AS define RETURN define").unwrap();
     check!(matches!(
         ast.statements.as_slice(),
-        [decypher::ast::QueryBody::SingleQuery(_)]
+        [decypher::ast::Statement {
+            body: decypher::ast::QueryBody::SingleQuery(_),
+            ..
+        }]
     ));
 }
 
@@ -3026,7 +3035,7 @@ fn rt_case_when_is_label() {
 /// first statement.
 fn first_return_item(query: &mut decypher::Query) -> &mut decypher::ast::expr::Expression {
     use decypher::ast::query::{QueryBody, SinglePartBody, SingleQueryKind};
-    let QueryBody::SingleQuery(single) = &mut query.statements[0] else {
+    let QueryBody::SingleQuery(single) = &mut query.statements[0].body else {
         panic!("not a single query");
     };
     let SingleQueryKind::SinglePart(part) = &mut single.kind else {
@@ -3110,4 +3119,83 @@ fn rt_interpolated_text_from_value() {
         matches!(s.parts.first(), Some(InterpolatedPart::Text { value, .. }) if value == "{a}'\n")
     );
     check!(parse("RETURN s'x\\{{1}y' AS s").unwrap().to_cypher() == "RETURN s'x\\{{1}y' AS s;");
+}
+
+/// `EXPLAIN`, `PROFILE` and `CYPHER …` before a statement are kept and
+/// printed, so a printed `EXPLAIN … DELETE` stays a dry run.
+///
+/// Unit: `parse` / `ToCypher for Statement`
+/// Precondition: Each option alone, several in either order, an option on a
+/// later statement, and `CYPHER` with a comment after its settings.
+/// Expectation: Each prints as written (the comment dropped) and
+/// round-trips; the options are on their statement in the AST.
+#[test]
+fn rt_query_options() {
+    use decypher::ast::QueryOption;
+    for (query, printed) in [
+        (
+            "EXPLAIN MATCH (n) DETACH DELETE n",
+            "EXPLAIN MATCH (n) DETACH DELETE n;",
+        ),
+        ("profile MATCH (n) RETURN n", "PROFILE MATCH (n) RETURN n;"),
+        (
+            "CYPHER runtime=pipelined MATCH (n) RETURN n",
+            "CYPHER runtime=pipelined MATCH (n) RETURN n;",
+        ),
+        (
+            "CYPHER 5 runtime=slotted /* c */ EXPLAIN MATCH (n) RETURN n",
+            "CYPHER 5 runtime=slotted EXPLAIN MATCH (n) RETURN n;",
+        ),
+        (
+            "EXPLAIN CYPHER runtime=slotted MATCH (n) RETURN n",
+            "EXPLAIN CYPHER runtime=slotted MATCH (n) RETURN n;",
+        ),
+        (
+            "RETURN 1 AS a; EXPLAIN RETURN 2 AS b",
+            "RETURN 1 AS a; EXPLAIN RETURN 2 AS b;",
+        ),
+        ("EXPLAIN SHOW INDEXES", "EXPLAIN SHOW INDEXES;"),
+    ] {
+        check!(
+            parse(query).unwrap().to_cypher() == printed,
+            "query: {query}"
+        );
+        roundtrip(printed);
+    }
+    let ast = parse("RETURN 1 AS a; CYPHER 5 EXPLAIN RETURN 2 AS b").unwrap();
+    check!(ast.statements[0].options.is_empty());
+    check!(
+        ast.statements[1].options
+            == vec![QueryOption::Cypher("5".to_owned()), QueryOption::Explain]
+    );
+}
+
+/// Options with no statement after them are a syntax error rather than
+/// being dropped or moved to the next statement.
+///
+/// Unit: `parse`
+/// Precondition: `EXPLAIN` at the end, and `EXPLAIN;` before a statement.
+/// Expectation: Both fail to parse.
+#[test]
+fn rt_query_options_need_a_statement() {
+    for query in [
+        "EXPLAIN",
+        "RETURN 1 AS a; PROFILE",
+        "EXPLAIN; MATCH (n) RETURN n",
+    ] {
+        check!(parse(query).is_err(), "query: {query}");
+    }
+}
+
+/// Statements print in source order, schema commands among the others.
+///
+/// Unit: `parse` / `ToCypher for Query`
+/// Precondition: A `RETURN` before a `CREATE INDEX` and a `DROP INDEX`.
+/// Expectation: They print in the order written; schema commands came
+/// first.
+#[test]
+fn rt_statement_order_with_schema_commands() {
+    let query = "RETURN 1 AS a; CREATE INDEX i FOR (n:A) ON (n.x); RETURN 2 AS b; DROP INDEX i;";
+    check!(parse(query).unwrap().to_cypher() == query);
+    roundtrip(query);
 }

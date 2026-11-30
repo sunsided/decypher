@@ -766,7 +766,7 @@ impl<'ast> Visit<'ast> for TypeChecker<'_> {
             self.vars.clear();
             self.next_start.clear();
             self.defined.clear();
-            match stmt {
+            match &stmt.body {
                 QueryBody::SingleQuery(sq) => self.visit_single_query(sq),
                 QueryBody::Composite(ns) => self.visit_next_statement(ns),
                 QueryBody::Standalone(call) => self.visit_standalone_call(call),

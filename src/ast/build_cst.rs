@@ -257,13 +257,26 @@ fn chain_comparison(
 pub fn build_source_file(src: SourceFile) -> Result<ast_c::Query> {
     let sp = span_of(src.syntax());
     let mut statements = Vec::new();
+    let mut options = Vec::new();
 
-    for cmd in src.schema_commands() {
-        statements.push(ast_c::QueryBody::SchemaCommand(build_schema_command(cmd)?));
-    }
-
-    for stmt in src.statements() {
-        statements.extend(build_statement(stmt)?);
+    // In source order: schema commands are siblings of the statements.
+    for child in src.syntax().children() {
+        let bodies = if child.kind() == SyntaxKind::QUERY_OPTION {
+            options.push(build_query_option(&child));
+            continue;
+        } else if let Some(stmt) = Statement::cast(child.clone()) {
+            build_statement(stmt)?
+        } else if let Some(cmd) = schema_cst::SchemaCommand::cast(child) {
+            vec![ast_c::QueryBody::SchemaCommand(build_schema_command(cmd)?)]
+        } else {
+            continue;
+        };
+        for body in bodies {
+            statements.push(ast_c::Statement {
+                options: std::mem::take(&mut options),
+                body,
+            });
+        }
     }
 
     // Only comments and `;` (anything else is a syntax error by now).
@@ -281,6 +294,34 @@ pub fn build_source_file(src: SourceFile) -> Result<ast_c::Query> {
         statements,
         span: sp,
     })
+}
+
+/// Builds `EXPLAIN`, `PROFILE` or `CYPHER …` from its `QUERY_OPTION` node.
+/// The settings of `CYPHER` are kept as written, from their first to their
+/// last token, so a comment after them is left out.
+fn build_query_option(node: &crate::syntax::SyntaxNode) -> ast_c::QueryOption {
+    let mut tokens = node
+        .children_with_tokens()
+        .filter_map(|element| element.into_token())
+        .filter(|token| !matches!(token.kind(), SyntaxKind::WHITESPACE | SyntaxKind::COMMENT));
+    let keyword = tokens.next().map(|token| token.text().to_ascii_uppercase());
+    match keyword.as_deref() {
+        Some("EXPLAIN") => ast_c::QueryOption::Explain,
+        Some("PROFILE") => ast_c::QueryOption::Profile,
+        _ => {
+            let settings: Vec<_> = tokens.collect();
+            let text = match (settings.first(), settings.last()) {
+                (Some(first), Some(last)) => {
+                    let base = node.text_range().start();
+                    let start = usize::from(first.text_range().start() - base);
+                    let end = usize::from(last.text_range().end() - base);
+                    node.text().to_string()[start..end].to_owned()
+                }
+                _ => String::new(),
+            };
+            ast_c::QueryOption::Cypher(text)
+        }
+    }
 }
 
 fn build_statement(stmt: Statement) -> Result<Vec<ast_c::QueryBody>> {

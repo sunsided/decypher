@@ -10,6 +10,14 @@ are marked **Breaking** below.
 
 ### Changed
 
+- **Breaking:** `Query::statements` holds the new `ast::Statement`, a
+  `body: QueryBody` with the `options: Vec<QueryOption>` written before it
+  (`QueryOption::Explain`, `Profile`, `Cypher(settings)`); read
+  `statement.body` where you matched a `QueryBody`. The CST wraps each
+  option in the new `SyntaxKind::QUERY_OPTION`. `analyze` ignores the
+  options, as they change how Neo4j runs a statement, not what it reads or
+  writes. Options with no statement after them (`EXPLAIN;`) are a syntax
+  error.
 - **Breaking:** the built-in function catalog follows the Neo4j 5 and
   Cypher 25 function lists (checked against the Cypher 25 manual):
   - Cypher 25's aggregate names `collect_list`, `percentile_cont`,
@@ -30,6 +38,11 @@ are marked **Breaking** below.
 
 ### Fixed
 
+- `EXPLAIN`, `PROFILE` and `CYPHER …` before a statement are kept and
+  printed. They were dropped, so a printed `EXPLAIN MATCH (n) DETACH DELETE
+  n` deleted for real.
+- Schema commands print in source order among the other statements; they
+  printed first (`RETURN 1 AS a; CREATE INDEX …` swapped).
 - `to_cypher` puts parentheses where an AST built or rewritten in code
   needs them: `Not(Or(a, b))` prints `NOT (a OR b)`, not `NOT a OR b`, and
   likewise for operands of arithmetic, `^`, comparisons, `IN`, the `IS`

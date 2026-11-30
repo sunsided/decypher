@@ -1054,7 +1054,7 @@ pub trait VisitMut {
 
 pub fn walk_query<'ast, V: Visit<'ast>>(v: &mut V, node: &'ast Query) {
     for stmt in &node.statements {
-        match stmt {
+        match &stmt.body {
             QueryBody::SingleQuery(sq) => v.visit_single_query(sq),
             QueryBody::Composite(ns) => v.visit_next_statement(ns),
             QueryBody::Standalone(sc) => v.visit_standalone_call(sc),
@@ -1897,7 +1897,7 @@ pub fn walk_property_key_name<'ast, V: Visit<'ast>>(v: &mut V, node: &'ast Prope
 
 pub fn walk_query_mut<V: VisitMut>(v: &mut V, node: &mut Query) {
     for stmt in &mut node.statements {
-        match stmt {
+        match &mut stmt.body {
             QueryBody::SingleQuery(sq) => v.visit_single_query(sq),
             QueryBody::Composite(ns) => v.visit_next_statement(ns),
             QueryBody::Standalone(sc) => v.visit_standalone_call(sc),

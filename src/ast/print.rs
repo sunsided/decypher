@@ -129,6 +129,27 @@ impl ToCypher for Query {
     }
 }
 
+impl ToCypher for Statement {
+    fn write_cypher(&self, w: &mut dyn fmt::Write) -> fmt::Result {
+        for option in &self.options {
+            option.write_cypher(w)?;
+            w.write_char(' ')?;
+        }
+        self.body.write_cypher(w)
+    }
+}
+
+impl ToCypher for QueryOption {
+    fn write_cypher(&self, w: &mut dyn fmt::Write) -> fmt::Result {
+        match self {
+            QueryOption::Explain => w.write_str("EXPLAIN"),
+            QueryOption::Profile => w.write_str("PROFILE"),
+            QueryOption::Cypher(settings) if settings.is_empty() => w.write_str("CYPHER"),
+            QueryOption::Cypher(settings) => write!(w, "CYPHER {settings}"),
+        }
+    }
+}
+
 impl ToCypher for QueryBody {
     fn write_cypher(&self, w: &mut dyn fmt::Write) -> fmt::Result {
         match self {

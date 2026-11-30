@@ -52,6 +52,12 @@ pub use pattern::{
 /// Produced by [`lower::lower`] from a parsed [`crate::ast::query::Query`].
 /// Contains all arenas and the pipeline of query parts.
 ///
+/// The options before a statement ([`crate::ast::QueryOption`]: `EXPLAIN`,
+/// `PROFILE`, `CYPHER …`) are not carried over: they change how Neo4j runs
+/// a statement, not what it reads or writes, so `EXPLAIN MATCH (n) DELETE n`
+/// lowers as the write it would be without `EXPLAIN`. Keep the AST to print
+/// them back.
+///
 /// > **Note:** `lower()` currently returns `Err(Diagnostics)` whenever any
 /// > diagnostic is produced, so successful `HirQuery` values always have an
 /// > empty `diagnostics` vector. Non-fatal warning support may be added in a

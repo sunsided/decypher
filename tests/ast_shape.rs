@@ -17,7 +17,7 @@ use decypher::parse;
 #[test]
 fn test_match_return_has_return_body() {
     let query = parse("MATCH (n) RETURN n;").unwrap();
-    match &query.statements[0] {
+    match &query.statements[0].body {
         QueryBody::SingleQuery(sq) => match &sq.kind {
             decypher::ast::query::SingleQueryKind::SinglePart(spq) => match &spq.body {
                 SinglePartBody::Return(ret) => {
@@ -40,7 +40,7 @@ fn test_match_return_has_return_body() {
 #[test]
 fn test_match_create_has_updating_body() {
     let query = parse("MATCH (a) CREATE (a)-[:KNOWS]->(b);").unwrap();
-    match &query.statements[0] {
+    match &query.statements[0].body {
         QueryBody::SingleQuery(sq) => match &sq.kind {
             decypher::ast::query::SingleQueryKind::SinglePart(spq) => match &spq.body {
                 SinglePartBody::Updating {
@@ -66,7 +66,7 @@ fn test_match_create_has_updating_body() {
 #[test]
 fn test_optional_match_flag() {
     let query = parse("OPTIONAL MATCH (n) RETURN n;").unwrap();
-    match &query.statements[0] {
+    match &query.statements[0].body {
         QueryBody::SingleQuery(sq) => match &sq.kind {
             decypher::ast::query::SingleQueryKind::SinglePart(spq) => {
                 match &spq.reading_clauses[0] {
@@ -90,7 +90,7 @@ fn test_optional_match_flag() {
 #[test]
 fn test_unwind_has_expression_and_variable() {
     let query = parse("UNWIND [1, 2, 3] AS x RETURN x;").unwrap();
-    match &query.statements[0] {
+    match &query.statements[0].body {
         QueryBody::SingleQuery(sq) => match &sq.kind {
             decypher::ast::query::SingleQueryKind::SinglePart(spq) => {
                 match &spq.reading_clauses[0] {
@@ -115,7 +115,7 @@ fn test_unwind_has_expression_and_variable() {
 #[test]
 fn test_pattern_has_node() {
     let query = parse("MATCH (n:Person) RETURN n;").unwrap();
-    match &query.statements[0] {
+    match &query.statements[0].body {
         QueryBody::SingleQuery(sq) => {
             match &sq.kind {
                 decypher::ast::query::SingleQueryKind::SinglePart(spq) => {
@@ -155,7 +155,7 @@ fn test_union_has_two_queries() {
     let query =
         parse("MATCH (n:Person) RETURN n.name UNION MATCH (m:Movie) RETURN m.title;").unwrap();
     check!(query.statements.len() == 1);
-    let QueryBody::Composite(ns) = &query.statements[0] else {
+    let QueryBody::Composite(ns) = &query.statements[0].body else {
         panic!("expected a composite statement");
     };
     check!(ns.parts.len() == 1);
@@ -192,7 +192,7 @@ fn test_range_is_a_function_invocation() {
     use decypher::ast::expr::Expression;
 
     let query = parse("RETURN range(0, 3) AS r;").unwrap();
-    let QueryBody::SingleQuery(sq) = &query.statements[0] else {
+    let QueryBody::SingleQuery(sq) = &query.statements[0].body else {
         panic!("expected SingleQuery");
     };
     let decypher::ast::query::SingleQueryKind::SinglePart(spq) = &sq.kind else {
@@ -222,7 +222,7 @@ fn test_range_with_step_has_three_arguments() {
     use decypher::ast::expr::Expression;
 
     let query = parse("RETURN range(0, 10, 2) AS r;").unwrap();
-    let QueryBody::SingleQuery(sq) = &query.statements[0] else {
+    let QueryBody::SingleQuery(sq) = &query.statements[0].body else {
         panic!("expected SingleQuery");
     };
     let decypher::ast::query::SingleQueryKind::SinglePart(spq) = &sq.kind else {
@@ -796,7 +796,7 @@ fn test_wildcard_label() {
 /// The expression of the first item of `RETURN <expr>`.
 fn returned_expression(query: &str) -> decypher::ast::expr::Expression {
     let parsed = parse(query).unwrap();
-    let QueryBody::SingleQuery(sq) = &parsed.statements[0] else {
+    let QueryBody::SingleQuery(sq) = &parsed.statements[0].body else {
         panic!("expected SingleQuery");
     };
     let decypher::ast::query::SingleQueryKind::SinglePart(spq) = &sq.kind else {
