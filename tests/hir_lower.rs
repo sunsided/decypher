@@ -898,11 +898,13 @@ fn analyze_dynamic_any_all() {
 /// An interpolated string lowers to its decoded text and expressions.
 ///
 /// Unit: `analyze()`
-/// Precondition: `s'a\{ {x} b'` with `x` bound by `UNWIND`, and one with an unbound `y`
-///               inside the `{…}`; a map value inside the `{…}`.
+/// Precondition: `s'a\{ {x} b'` with `x` bound by `UNWIND`, and one with an
+///               unbound `y` inside the `{…}`; a map value inside the
+///               `{…}`; `count(*)` inside the `{…}`.
 /// Expectation: The first lowers to text `a{ `, the binding of `x`, and
 ///              text ` b`; the second fails with an unresolved `y`; the map
-///              is rejected, as `toString()` does not take one.
+///              is rejected, as `toString()` does not take one; the
+///              `count(*)` makes an aggregation.
 #[test]
 fn analyze_interpolated_strings() {
     use decypher::hir::expr::InterpolatedPart;
@@ -923,6 +925,14 @@ fn analyze_interpolated_strings() {
 
     let err = analyze("RETURN s'{ {a: 1} }' AS t").unwrap_err();
     check!(err.to_string().contains("string interpolation"));
+
+    let hir = analyze("MATCH (n) RETURN s'{count(*)}' AS c, n.x AS x").unwrap();
+    check!(
+        hir.parts[0]
+            .operations
+            .iter()
+            .any(|op| matches!(op, Operation::Aggregate(_)))
+    );
 }
 
 /// `MATCH (n) SET n[$key] = $value RETURN n` lowers to a SetDynamicProperty item.
