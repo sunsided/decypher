@@ -5,7 +5,9 @@
 
 mod shared;
 
-use self::shared::{decode_string_content, parse_double, parse_integer, parse_integer_magnitude};
+use self::shared::{
+    decode_string_content, parse_double, parse_integer, parse_integer_magnitude, without_separators,
+};
 use crate::error::{CypherError, ErrorKind, Expected, NumberReason, Result, Span};
 use crate::syntax::SyntaxKind;
 use crate::syntax::ast::AstNode;
@@ -21,7 +23,6 @@ mod cst_c {
     pub use crate::syntax::ast::patterns::*;
     pub use crate::syntax::ast::projection::*;
     pub use crate::syntax::ast::schema as schema_cst;
-    pub use crate::syntax::ast::top_level;
     pub use crate::syntax::ast::top_level::*;
 }
 
@@ -576,6 +577,17 @@ fn build_match(c: MatchClause) -> Result<ast_c::Match> {
     })
 }
 
+/// The `ANY` or `ALL` of a dynamic label `$any(…)` / `$all(…)`.
+fn dynamic_quantifier(
+    node: &rowan::SyntaxNode<crate::syntax::CypherLang>,
+) -> Option<ast_c::DynamicQuantifier> {
+    node.children_with_tokens().find_map(|t| match t.kind() {
+        SyntaxKind::KW_ANY => Some(ast_c::DynamicQuantifier::Any),
+        SyntaxKind::KW_ALL => Some(ast_c::DynamicQuantifier::All),
+        _ => None,
+    })
+}
+
 /// A `USING …` planner hint, from its `HINT` node.
 fn build_hint(h: &rowan::SyntaxNode<crate::syntax::CypherLang>) -> Result<ast_c::Hint> {
     let sp = span_of(h);
@@ -718,7 +730,15 @@ fn build_create(c: CreateClause) -> Result<ast_c::Create> {
         .map(build_pattern)
         .transpose()?
         .ok_or_else(|| internal("missing pattern in CREATE", sp))?;
-    Ok(ast_c::Create { pattern, span: sp })
+    let insert = c
+        .syntax()
+        .first_token()
+        .is_some_and(|t| t.text().eq_ignore_ascii_case("INSERT"));
+    Ok(ast_c::Create {
+        insert,
+        pattern,
+        span: sp,
+    })
 }
 
 fn build_merge(c: MergeClause) -> Result<ast_c::Merge> {
@@ -830,6 +850,7 @@ fn build_label_item(
                         .ok_or_else(|| internal("missing dynamic label expression", sp))
                         .and_then(build_expression)
                         .map(|expression| ast_c::LabelExpression::Dynamic {
+                            quantifier: None,
                             expression: Box::new(expression),
                             span: span_of(dynamic.syntax()),
                         }),
@@ -904,13 +925,15 @@ fn build_with(c: WithClause) -> Result<ast_c::With> {
         .and_then(|w| w.expr())
         .map(build_expression)
         .transpose()?;
-    // A clause of its own `ORDER BY` / `SKIP` / `LIMIT` has no `WITH` and
-    // means `WITH *` (see `parse_order_skip_limit_clause`).
+    // `FILTER`, `LET` (Cypher 25) and a clause of its own `ORDER BY` / `SKIP`
+    // / `LIMIT` are `WITH_CLAUSE`s without `WITH`; they keep every variable,
+    // as `WITH *` does.
     let implicit_star = !c
         .syntax()
         .children_with_tokens()
         .any(|t| t.kind() == SyntaxKind::KW_WITH);
     Ok(ast_c::With {
+        group_by: proj.group_by,
         distinct: proj.distinct,
         star: proj.star || implicit_star,
         items: proj.items,
@@ -941,6 +964,7 @@ fn build_return(c: ReturnClause) -> Result<ast_c::Return> {
         }
     };
     Ok(ast_c::Return {
+        group_by: proj.group_by,
         distinct: proj.distinct,
         star: proj.star,
         items: proj.items,
@@ -985,6 +1009,7 @@ fn build_foreach(c: ForeachClause) -> Result<ast_c::Foreach> {
 // ── Projection ───────────────────────────────────────────────────────
 
 struct ProjResult {
+    group_by: Option<ast_c::GroupBy>,
     distinct: bool,
     star: bool,
     items: Vec<ast_c::ProjectionItem>,
@@ -1006,7 +1031,25 @@ fn build_projection_body(body: ProjectionBody) -> Result<ProjResult> {
         .limit()
         .and_then(|l| l.expr().map(build_expression))
         .transpose()?;
+    let group_by = body
+        .syntax()
+        .children()
+        .find(|n| n.kind() == SyntaxKind::GROUP_BY)
+        .map(|g| -> Result<ast_c::GroupBy> {
+            if g.children_with_tokens()
+                .any(|t| t.kind() == SyntaxKind::KW_ALL)
+            {
+                return Ok(ast_c::GroupBy::All);
+            }
+            let keys = expressions::comma_separated_exprs(&g)
+                .into_iter()
+                .map(build_expression)
+                .collect::<Result<Vec<_>>>()?;
+            Ok(ast_c::GroupBy::Keys(keys))
+        })
+        .transpose()?;
     Ok(ProjResult {
+        group_by,
         distinct,
         star,
         items: items?,
@@ -1561,6 +1604,7 @@ fn build_label_expr_node(node: LabelExprNode) -> Result<ast_c::LabelExpression> 
             }
             if let Some(dynamic) = atom.dynamic_label() {
                 return Ok(ast_c::LabelExpression::Dynamic {
+                    quantifier: dynamic_quantifier(dynamic.syntax()),
                     expression: Box::new(build_expression(
                         dynamic
                             .expression()
@@ -1571,6 +1615,7 @@ fn build_label_expr_node(node: LabelExprNode) -> Result<ast_c::LabelExpression> 
             }
             if let Some(dynamic) = atom.dynamic_rel_type() {
                 return Ok(ast_c::LabelExpression::Dynamic {
+                    quantifier: dynamic_quantifier(dynamic.syntax()),
                     expression: Box::new(build_expression(
                         dynamic
                             .expression()
@@ -1855,11 +1900,33 @@ fn finish_binary_expr(
                         .ok_or_else(|| internal("missing postfix label expression", sp))
                 })
                 .collect();
-            Ok(ast_c::Expression::NodeLabels {
+            let check = ast_c::Expression::NodeLabels {
                 base: Box::new(lhs),
                 labels: labels?,
                 span: sp,
-            })
+            };
+            // `n IS NOT A` (Cypher 25) is `NOT n:A`.
+            if b.syntax()
+                .children_with_tokens()
+                .any(|t| t.kind() == SyntaxKind::KW_NOT)
+            {
+                return Ok(ast_c::Expression::UnaryOp {
+                    op: ast_c::UnaryOperator::Not,
+                    operand: Box::new(check),
+                    span: sp,
+                });
+            }
+            Ok(check)
+        }
+        // A slice (`[start..end]`, `[..end]`, `[start..]`, `[..]`) may have
+        // no bound at all, so it is built before the right-hand side is
+        // required.
+        Some(BinOp::Index)
+            if b.syntax()
+                .children_with_tokens()
+                .any(|c| c.kind() == SyntaxKind::DOT_DOT) =>
+        {
+            build_list_slice(&b, lhs, sp)
         }
         _ => {
             let rhs = b
@@ -1990,57 +2057,11 @@ fn finish_binary_expr(
                     rhs: Box::new(rhs),
                     span: sp,
                 }),
-                Some(BinOp::Index) => {
-                    // Detect slice form `[start..end]` / `[start..]` / `[..end]`
-                    // by presence of a DOT_DOT token inside the LIST_OP_EXPR.
-                    let has_dot_dot = b.syntax().children_with_tokens().any(|c| {
-                        c.as_token()
-                            .is_some_and(|t| t.kind() == SyntaxKind::DOT_DOT)
-                    });
-                    if !has_dot_dot {
-                        Ok(ast_c::Expression::ListIndex {
-                            list: Box::new(lhs),
-                            index: Box::new(rhs),
-                            span: sp,
-                        })
-                    } else {
-                        // Walk children_with_tokens, partitioning expressions
-                        // before and after DOT_DOT into start/end.
-                        let mut seen_dot_dot = false;
-                        let mut start_expr: Option<ast_c::Expression> = None;
-                        let mut end_expr: Option<ast_c::Expression> = None;
-                        // Skip the opening L_BRACKET; LIST_OP_EXPR starts with `[`.
-                        for child in b.syntax().children_with_tokens() {
-                            if let Some(tok) = child.as_token() {
-                                if tok.kind() == SyntaxKind::DOT_DOT {
-                                    seen_dot_dot = true;
-                                }
-                                continue;
-                            }
-                            if let Some(node) = child.as_node()
-                                && let Some(e) = Expression::cast(node.clone())
-                            {
-                                // The flat CST exposes a binary bound such as
-                                // `a + 1` as sibling nodes (`a`, `+ 1`); the
-                                // last node on each side is the composed
-                                // expression, so later nodes replace earlier
-                                // ones on purpose.
-                                let built = build_expression(e)?;
-                                if !seen_dot_dot {
-                                    start_expr = Some(built);
-                                } else {
-                                    end_expr = Some(built);
-                                }
-                            }
-                        }
-                        Ok(ast_c::Expression::ListSlice {
-                            list: Box::new(lhs),
-                            start: start_expr.map(Box::new),
-                            end: end_expr.map(Box::new),
-                            span: sp,
-                        })
-                    }
-                }
+                Some(BinOp::Index) => Ok(ast_c::Expression::ListIndex {
+                    list: Box::new(lhs),
+                    index: Box::new(rhs),
+                    span: sp,
+                }),
                 Some(BinOp::PropertyLookup) => Ok(ast_c::Expression::PropertyLookup {
                     base: Box::new(lhs),
                     property: extract_property_key(&rhs)?,
@@ -2051,6 +2072,45 @@ fn finish_binary_expr(
             }
         }
     }
+}
+
+/// Builds `list[start..end]` from a `LIST_OP_EXPR` with `..`; either bound
+/// may be missing.
+fn build_list_slice(
+    b: &BinaryExpr,
+    list: ast_c::Expression,
+    sp: Span,
+) -> Result<ast_c::Expression> {
+    let mut seen_dot_dot = false;
+    let mut start = None;
+    let mut end = None;
+    for child in b.syntax().children_with_tokens() {
+        if let Some(tok) = child.as_token() {
+            if tok.kind() == SyntaxKind::DOT_DOT {
+                seen_dot_dot = true;
+            }
+            continue;
+        }
+        if let Some(node) = child.as_node()
+            && let Some(e) = Expression::cast(node.clone())
+        {
+            // The flat CST exposes a binary bound such as `a + 1` as sibling
+            // nodes (`a`, `+ 1`); the last node on each side is the composed
+            // expression, so later nodes replace earlier ones on purpose.
+            let built = build_expression(e)?;
+            if seen_dot_dot {
+                end = Some(built);
+            } else {
+                start = Some(built);
+            }
+        }
+    }
+    Ok(ast_c::Expression::ListSlice {
+        list: Box::new(list),
+        start: start.map(Box::new),
+        end: end.map(Box::new),
+        span: sp,
+    })
 }
 
 fn extract_property_key(e: &ast_c::Expression) -> Result<ast_c::PropertyKeyName> {
@@ -2232,7 +2292,7 @@ fn build_number_literal(n: NumberLiteral) -> Result<ast_c::NumberLiteral> {
                 .map(ast_c::NumberLiteral::Integer)
                 .map_err(|_| invalid(NumberReason::Overflow))
         }
-        SyntaxKind::FLOAT => match text.trim().parse::<f64>() {
+        SyntaxKind::FLOAT => match without_separators(text.trim()).parse::<f64>() {
             Ok(v) if v.is_finite() => Ok(ast_c::NumberLiteral::Float(v)),
             Ok(_) => Err(invalid(NumberReason::Overflow)),
             Err(_) => Err(invalid(NumberReason::Other)),
@@ -2332,6 +2392,35 @@ fn build_function_invocation(f: FunctionInvocation) -> Result<ast_c::Expression>
 
     let args: Result<Vec<_>> = f.arguments().map(build_expression).collect();
     let mut args = args?;
+
+    // Cypher 25's `vector(v, n, INT8)`, `vector_distance(a, b, EUCLIDEAN)`,
+    // `vector_norm(v, EUCLIDEAN)` and `property_exists(n, key)` take a keyword
+    // or a property key, not an expression: it becomes a string that prints
+    // as written.
+    let keyword_argument = match name_parts.as_slice() {
+        [name] => match name.name.to_ascii_lowercase().as_str() {
+            "vector" | "vector_distance" => Some(2),
+            "vector_norm" | "property_exists" => Some(1),
+            _ => None,
+        },
+        _ => None,
+    };
+    // A keyword is never escaped; a property key may be (`` `my key` ``).
+    let key_argument = matches!(name_parts.as_slice(), [name] if name.name.eq_ignore_ascii_case("property_exists"));
+    if let Some(index) = keyword_argument
+        && let Some(ast_c::Expression::Variable(variable)) = args.get(index)
+        && let Some(token) = f
+            .arguments()
+            .nth(index)
+            .and_then(|a| a.syntax().first_token())
+            .filter(|t| key_argument || t.kind() != SyntaxKind::ESCAPED_IDENT)
+    {
+        args[index] = ast_c::Expression::Literal(ast_c::Literal::String(ast_c::StringLiteral {
+            value: variable.name.name.clone(),
+            span: token_span(&token),
+            raw: Some(token.text().to_owned()),
+        }));
+    }
 
     // Only `trim` takes `FROM`; elsewhere the parser reports it.
     if let (Some(_), [name]) = (f.from_token(), name_parts.as_slice())
@@ -3338,6 +3427,12 @@ fn build_schema_command(cmd: cst_c::schema_cst::SchemaCommand) -> Result<ast_c::
         cst_c::schema_cst::SchemaCommand::DropConstraint(d) => Ok(
             ast_c::SchemaCommand::DropConstraint(build_drop_constraint(d)?),
         ),
+        cst_c::schema_cst::SchemaCommand::Administration(node) => Ok(
+            ast_c::SchemaCommand::Administration(ast_c::Administration {
+                text: node.text().to_string().trim().to_owned(),
+                span: span_of(&node),
+            }),
+        ),
     }
 }
 
@@ -3385,7 +3480,7 @@ fn build_create_index(c: cst_c::schema_cst::CreateIndex) -> Result<ast_c::Create
     }
     Ok(ast_c::CreateIndex {
         kind,
-        name: schema_name(c.name()),
+        name: command_name(c.name())?,
         if_not_exists: c.if_not_exists(),
         pattern,
         properties: schema_properties(c.syntax())?,
@@ -3394,12 +3489,30 @@ fn build_create_index(c: cst_c::schema_cst::CreateIndex) -> Result<ast_c::Create
     })
 }
 
-fn schema_name(name: Option<cst_c::schema_cst::SchemaName>) -> Option<ast_c::SymbolicName> {
-    name.and_then(|n| n.symbolic_name())
-        .map(|s| ast_c::SymbolicName {
+/// The name in a `SCHEMA_NAME` node: a symbolic name or a `$parameter`.
+/// `None` when the command has no name node.
+///
+/// # Errors
+///
+/// Returns an internal error when the node holds neither form.
+fn command_name(name: Option<cst_c::schema_cst::SchemaName>) -> Result<Option<ast_c::CommandName>> {
+    let Some(name) = name else {
+        return Ok(None);
+    };
+    let sp = span_of(name.syntax());
+    if let Some(s) = name.symbolic_name() {
+        return Ok(Some(ast_c::CommandName::Name(ast_c::SymbolicName {
             name: symbolic_name_text(&s),
             span: span_of(s.syntax()),
-        })
+        })));
+    }
+    let param = name
+        .parameter()
+        .ok_or_else(|| internal("missing command name", sp))?;
+    match build_parameter(param)? {
+        ast_c::Expression::Parameter(param) => Ok(Some(ast_c::CommandName::Parameter(param))),
+        _ => Err(internal("expected a parameter name", sp)),
+    }
 }
 
 /// The expressions in the `PROPERTIES` node of an index or constraint.
@@ -3481,14 +3594,7 @@ fn build_schema_pattern(
 fn build_drop_index(d: cst_c::schema_cst::DropIndex) -> Result<ast_c::DropIndex> {
     let sp = span_of(d.syntax());
     let if_exists = d.if_exists();
-    let name = d
-        .name()
-        .and_then(|n| n.symbolic_name())
-        .map(|s| ast_c::SymbolicName {
-            name: symbolic_name_text(&s),
-            span: span_of(s.syntax()),
-        })
-        .ok_or_else(|| internal("missing index name", sp))?;
+    let name = command_name(d.name())?.ok_or_else(|| internal("missing index name", sp))?;
     Ok(ast_c::DropIndex {
         if_exists,
         name,
@@ -3536,7 +3642,7 @@ fn build_create_constraint(
         }
     };
     Ok(ast_c::CreateConstraint {
-        name: schema_name(c.name()),
+        name: command_name(c.name())?,
         if_not_exists: c.if_not_exists(),
         pattern: build_schema_pattern(c.syntax(), sp)?,
         properties: schema_properties(c.syntax())?,
@@ -3549,14 +3655,7 @@ fn build_create_constraint(
 fn build_drop_constraint(d: cst_c::schema_cst::DropConstraint) -> Result<ast_c::DropConstraint> {
     let sp = span_of(d.syntax());
     let if_exists = d.if_exists();
-    let name = d
-        .name()
-        .and_then(|n| n.symbolic_name())
-        .map(|s| ast_c::SymbolicName {
-            name: symbolic_name_text(&s),
-            span: span_of(s.syntax()),
-        })
-        .ok_or_else(|| internal("missing constraint name", sp))?;
+    let name = command_name(d.name())?.ok_or_else(|| internal("missing constraint name", sp))?;
     Ok(ast_c::DropConstraint {
         if_exists,
         name,
@@ -3618,30 +3717,29 @@ fn build_show(c: ShowClause) -> Result<ast_c::Show> {
 
 fn build_show_kind(k: ShowKind) -> Result<ast_c::ShowKind> {
     let text = k.syntax().text().to_string().to_uppercase();
-    if text.contains("INDEX") {
+    // The first token picks the kind; a name after it (`SHOW DATABASE
+    // my_index`) must not.
+    let first = k
+        .syntax()
+        .first_token()
+        .map(|t| t.text().to_uppercase())
+        .unwrap_or_default();
+    if first.starts_with("INDEX") {
         Ok(ast_c::ShowKind::Indexes)
-    } else if text.contains("CONSTRAINT") {
+    } else if first.starts_with("CONSTRAINT") {
         Ok(ast_c::ShowKind::Constraints)
-    } else if text.contains("FUNCTION") {
+    } else if first.starts_with("FUNCTION") {
         Ok(ast_c::ShowKind::Functions)
-    } else if text.contains("PROCEDURE") {
+    } else if first.starts_with("PROCEDURE") {
         Ok(ast_c::ShowKind::Procedures)
-    } else if text.contains("DATABASE") {
-        if text == "DATABASES" || text.ends_with("ES") {
-            Ok(ast_c::ShowKind::Databases)
-        } else {
-            let name = k
-                .syntax()
-                .children()
-                .filter_map(top_level::SymbolicName::cast)
-                .next()
-                .map(|s| ast_c::SymbolicName {
-                    name: symbolic_name_text(&s),
-                    span: span_of(s.syntax()),
-                })
-                .ok_or_else(|| internal("missing db name", span_of(k.syntax())))?;
-            Ok(ast_c::ShowKind::Database(name))
-        }
+    } else if first == "DATABASES" {
+        Ok(ast_c::ShowKind::Databases)
+    } else if first == "DATABASE" {
+        let name = k
+            .syntax()
+            .children()
+            .find_map(cst_c::schema_cst::SchemaName::cast);
+        Ok(ast_c::ShowKind::Database(command_name(name)?))
     } else {
         // `SHOW TRANSACTIONS`, `SETTINGS`, `USERS`, … have no AST yet; they
         // used to become `SHOW INDEXES`.
@@ -3665,6 +3763,7 @@ fn build_return_body(rc: ReturnClause) -> Result<ast_c::ReturnBody> {
         .ok_or_else(|| internal("missing projection", span_of(rc.syntax())))?;
     Ok(ast_c::ReturnBody {
         distinct: proj.distinct,
+        star: proj.star,
         items: proj.items,
         order: proj.order,
         skip: proj.skip,

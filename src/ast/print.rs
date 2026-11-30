@@ -414,7 +414,7 @@ impl ToCypher for Hint {
 
 impl ToCypher for Create {
     fn write_cypher(&self, w: &mut dyn fmt::Write) -> fmt::Result {
-        write!(w, "CREATE ")?;
+        write!(w, "{} ", if self.insert { "INSERT" } else { "CREATE" })?;
         self.pattern.write_cypher(w)
     }
 }
@@ -574,6 +574,24 @@ impl ToCypher for RemoveItem {
     }
 }
 
+/// Writes ` GROUP BY …` (Cypher 25).
+fn write_group_by(w: &mut dyn fmt::Write, group_by: &GroupBy) -> fmt::Result {
+    match group_by {
+        GroupBy::All => write!(w, " GROUP BY ALL"),
+        GroupBy::Keys(keys) if keys.is_empty() => write!(w, " GROUP BY ()"),
+        GroupBy::Keys(keys) => {
+            write!(w, " GROUP BY ")?;
+            for (i, key) in keys.iter().enumerate() {
+                if i > 0 {
+                    write!(w, ", ")?;
+                }
+                key.write_cypher(w)?;
+            }
+            Ok(())
+        }
+    }
+}
+
 impl ToCypher for With {
     fn write_cypher(&self, w: &mut dyn fmt::Write) -> fmt::Result {
         write!(w, "WITH ")?;
@@ -591,6 +609,9 @@ impl ToCypher for With {
             }
             item.write_cypher(w)?;
             needs_comma = true;
+        }
+        if let Some(group_by) = &self.group_by {
+            write_group_by(w, group_by)?;
         }
         if let Some(order) = &self.order {
             write!(w, " ")?;
@@ -629,6 +650,9 @@ impl ToCypher for Return {
             }
             item.write_cypher(w)?;
             needs_comma = true;
+        }
+        if let Some(group_by) = &self.group_by {
+            write_group_by(w, group_by)?;
         }
         if let Some(order) = &self.order {
             write!(w, " ")?;
@@ -842,7 +866,8 @@ impl ToCypher for NodePattern {
             write!(w, " ")?;
             props.write_cypher(w)?;
         }
-        write_inline_where(w, self.where_clause.as_deref())?;
+        let bare = self.variable.is_none() && self.labels.is_empty() && self.properties.is_none();
+        write_inline_where(w, self.where_clause.as_deref(), bare)?;
         write!(w, ")")
     }
 }
@@ -894,17 +919,26 @@ impl ToCypher for RelationshipDetail {
             write!(w, " ")?;
             props.write_cypher(w)?;
         }
-        write_inline_where(w, self.where_clause.as_deref())
+        let bare = self.variable.is_none()
+            && self.types.is_none()
+            && self.range.is_none()
+            && self.properties.is_none();
+        write_inline_where(w, self.where_clause.as_deref(), bare)
     }
 }
 
 /// Writes the inline ` WHERE predicate` of a node or relationship pattern,
-/// or nothing when there is no predicate.
-fn write_inline_where(w: &mut dyn fmt::Write, predicate: Option<&Expression>) -> fmt::Result {
+/// or nothing when there is no predicate. In a `bare` pattern, the `WHERE`
+/// directly follows the bracket: `(WHERE …)`.
+fn write_inline_where(
+    w: &mut dyn fmt::Write,
+    predicate: Option<&Expression>,
+    bare: bool,
+) -> fmt::Result {
     let Some(predicate) = predicate else {
         return Ok(());
     };
-    write!(w, " WHERE ")?;
+    write!(w, "{}WHERE ", if bare { "" } else { " " })?;
     predicate.write_cypher(w)
 }
 
@@ -1392,8 +1426,16 @@ impl ToCypher for LabelExpression {
         match self {
             LabelExpression::Static(sym) => sym.write_cypher(w),
             LabelExpression::Wildcard { .. } => write!(w, "%"),
-            LabelExpression::Dynamic { expression, .. } => {
-                write!(w, "$(")?;
+            LabelExpression::Dynamic {
+                quantifier,
+                expression,
+                ..
+            } => {
+                match quantifier {
+                    None => write!(w, "$(")?,
+                    Some(DynamicQuantifier::All) => write!(w, "$all(")?,
+                    Some(DynamicQuantifier::Any) => write!(w, "$any(")?,
+                }
                 expression.write_cypher(w)?;
                 write!(w, ")")
             }
@@ -1807,6 +1849,7 @@ impl ToCypher for SchemaCommand {
             SchemaCommand::DropIndex(di) => di.write_cypher(w),
             SchemaCommand::CreateConstraint(cc) => cc.write_cypher(w),
             SchemaCommand::DropConstraint(dc) => dc.write_cypher(w),
+            SchemaCommand::Administration(a) => write!(w, "{}", a.text),
         }
     }
 }
@@ -1842,10 +1885,19 @@ impl ToCypher for CreateIndex {
     }
 }
 
+impl ToCypher for CommandName {
+    fn write_cypher(&self, w: &mut dyn fmt::Write) -> fmt::Result {
+        match self {
+            CommandName::Name(name) => name.write_cypher(w),
+            CommandName::Parameter(param) => param.write_cypher(w),
+        }
+    }
+}
+
 /// `name IF NOT EXISTS ` before `FOR`, each part only if present.
 fn write_schema_name(
     w: &mut dyn fmt::Write,
-    name: Option<&SymbolicName>,
+    name: Option<&CommandName>,
     if_not_exists: bool,
 ) -> fmt::Result {
     if let Some(name) = name {
@@ -2015,7 +2067,8 @@ impl ToCypher for ShowKind {
             ShowKind::Functions => write!(w, "FUNCTIONS"),
             ShowKind::Procedures => write!(w, "PROCEDURES"),
             ShowKind::Databases => write!(w, "DATABASES"),
-            ShowKind::Database(name) => {
+            ShowKind::Database(None) => write!(w, "DATABASE"),
+            ShowKind::Database(Some(name)) => {
                 write!(w, "DATABASE ")?;
                 name.write_cypher(w)
             }
@@ -2029,8 +2082,11 @@ impl ToCypher for ReturnBody {
         if self.distinct {
             write!(w, "DISTINCT ")?;
         }
+        if self.star {
+            write!(w, "*")?;
+        }
         for (i, item) in self.items.iter().enumerate() {
-            if i > 0 {
+            if i > 0 || self.star {
                 write!(w, ", ")?;
             }
             item.write_cypher(w)?;
