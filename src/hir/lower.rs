@@ -537,6 +537,14 @@ impl<'cfg> LoweringContext<'cfg> {
                 MatchMode::DifferentRelationships
             }
         };
+        // `SEARCH` (Cypher 25) restricts a variable to an index's hits,
+        // which the HIR has no operation for.
+        if let Some(search) = &m.search {
+            self.diagnostics.push(HirDiagnostic::UnsupportedFeature {
+                feature: "SEARCH".to_owned(),
+                span: search.span,
+            });
+        }
         let mut pattern = self.lower_pattern(&m.pattern);
         // A planner hint does not change the result, so it is not lowered,
         // but the variables it names must exist.

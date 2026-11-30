@@ -2564,3 +2564,43 @@ fn rt_all_reduce() {
         roundtrip(query);
     }
 }
+
+/// Cypher 25's `SEARCH` subclause of `MATCH` prints as written, before or
+/// after the `MATCH`'s `WHERE` (#183).
+///
+/// Unit: `ToCypher::to_cypher` / `parse`
+/// Precondition: Vector and full-text searches with every option, an index
+///               parameter, `OFFSET`, `SCORE AS`, both orders with `WHERE`,
+///               a variable named `search`, and a search without `LIMIT`.
+/// Expectation: Each prints as written (`OFFSET` as `SKIP`) and round-trips;
+///              the search without `LIMIT` is an error.
+#[test]
+fn rt_search_clause() {
+    for (query, printed) in [
+        (
+            "MATCH (m:Movie) SEARCH m IN (VECTOR INDEX moviePlots FOR $vec LIMIT 5) SCORE AS score RETURN m, score;",
+            "MATCH (m:Movie) SEARCH m IN (VECTOR INDEX moviePlots FOR $vec LIMIT 5) SCORE AS score RETURN m, score;",
+        ),
+        (
+            "MATCH (m) SEARCH m IN (FULLTEXT INDEX titles FOR 'matrix' WITH ANALYZER 'english' WHERE m.year > 1990 SKIP 1 LIMIT 10) WHERE m.x = 1 RETURN m;",
+            "MATCH (m) SEARCH m IN (FULLTEXT INDEX titles FOR 'matrix' WITH ANALYZER 'english' WHERE m.year > 1990 SKIP 1 LIMIT 10) WHERE m.x = 1 RETURN m;",
+        ),
+        (
+            "MATCH (m) WHERE m.x = 1 SEARCH m IN (VECTOR INDEX $idx FOR [1.0, 2.0] OFFSET 2 LIMIT 3) RETURN m;",
+            "MATCH (m) WHERE m.x = 1 SEARCH m IN (VECTOR INDEX $idx FOR [1.0, 2.0] SKIP 2 LIMIT 3) RETURN m;",
+        ),
+        (
+            "MATCH (m) SEARCH m IN (VECTOR INDEX $0 FOR $v LIMIT 1) RETURN m;",
+            "MATCH (m) SEARCH m IN (VECTOR INDEX $0 FOR $v LIMIT 1) RETURN m;",
+        ),
+        (
+            "MATCH (search) RETURN search;",
+            "MATCH (search) RETURN search;",
+        ),
+    ] {
+        let emitted = decypher::parse(query).unwrap().to_cypher();
+        check!(emitted == printed, "query: {query}");
+        roundtrip(printed);
+    }
+    check!(decypher::parse("MATCH (m) SEARCH m IN (VECTOR INDEX i FOR $v) RETURN m").is_err());
+}

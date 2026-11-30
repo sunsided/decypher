@@ -100,6 +100,11 @@ are marked **Breaking** below.
 
 ### Added
 
+- **Breaking:** Cypher 25's `SEARCH x IN ((VECTOR | FULLTEXT) INDEX name
+  FOR query [WITH ANALYZER a] [WHERE p] [SKIP n] LIMIT m) [SCORE AS s]` in
+  a `MATCH`, before or after its `WHERE`. `Match` gains
+  `search: Option<Box<Search>>`. The HIR has no operation for it and reports it
+  as unsupported (#183).
 - **Breaking:** Cypher 25's `allReduce(acc = init, x IN list | step,
   predicate)`: a `ReduceExpression` with the new `predicate` field, and an
   HIR `ExprKind::Reduce` with `predicate: Option<ExprId>`. `allReduce` with

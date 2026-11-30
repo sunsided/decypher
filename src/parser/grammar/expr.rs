@@ -2242,6 +2242,88 @@ fn parse_match_clause(p: &mut Parser) {
         parse_hint(p);
         p.skip_trivia();
     }
+    // `WHERE` and `SEARCH` (Cypher 25) come in either order.
+    let mut where_seen = false;
+    let mut search_seen = false;
+    loop {
+        if !where_seen && p.at(SyntaxKind::KW_WHERE) {
+            where_seen = true;
+            p.start_node(SyntaxKind::WHERE_CLAUSE);
+            p.bump();
+            p.skip_trivia();
+            expr_bp(p, Prec::MIN);
+            p.builder.finish_node();
+            p.skip_trivia();
+        } else if !search_seen && at_search_clause(p) {
+            search_seen = true;
+            parse_search_clause(p);
+            p.skip_trivia();
+        } else {
+            break;
+        }
+    }
+    p.builder.finish_node();
+}
+
+/// Whether `SEARCH name IN (` (Cypher 25) starts here.
+fn at_search_clause(p: &Parser) -> bool {
+    p.at_bare_word("SEARCH")
+        && nth_significant_kind(p, 2) == Some(SyntaxKind::KW_IN)
+        && nth_significant_kind(p, 3) == Some(SyntaxKind::L_PAREN)
+}
+
+/// Neo4j's `searchClause`: `SEARCH x IN ((FULLTEXT | VECTOR) INDEX name FOR
+/// query [WITH ANALYZER e] [WHERE p] [SKIP | OFFSET n] LIMIT m) [SCORE AS s]`.
+fn parse_search_clause(p: &mut Parser) {
+    p.start_node(SyntaxKind::SEARCH_CLAUSE);
+    p.bump(); // SEARCH
+    p.skip_trivia();
+    parse_schema_variable(p);
+    p.expect(SyntaxKind::KW_IN);
+    p.skip_trivia();
+    p.expect(SyntaxKind::L_PAREN);
+    p.skip_trivia();
+    if p.at(SyntaxKind::KW_FULLTEXT) || p.at_bare_word("VECTOR") {
+        p.bump();
+    } else {
+        p.error_here(&[
+            Expected::Keyword(Cow::Borrowed("FULLTEXT")),
+            Expected::Keyword(Cow::Borrowed("VECTOR")),
+        ]);
+    }
+    p.skip_trivia();
+    p.expect(SyntaxKind::KW_INDEX);
+    p.skip_trivia();
+    if p.at(SyntaxKind::DOLLAR) {
+        parse_atom(p);
+    } else if p.at(SyntaxKind::IDENT) || p.at(SyntaxKind::ESCAPED_IDENT) || is_keyword_as_name(p) {
+        p.start_node(SyntaxKind::SYMBOLIC_NAME);
+        p.bump();
+        p.builder.finish_node();
+    } else {
+        p.error_here(&[Expected::Category(Cow::Borrowed("an index name"))]);
+    }
+    p.skip_trivia();
+    p.expect(SyntaxKind::KW_FOR);
+    p.skip_trivia();
+    p.start_node(SyntaxKind::SEARCH_QUERY);
+    expr_bp(p, Prec::MIN);
+    p.builder.finish_node();
+    p.skip_trivia();
+    if p.at(SyntaxKind::KW_WITH) {
+        p.bump();
+        p.skip_trivia();
+        if p.at_bare_word("ANALYZER") {
+            p.bump();
+        } else {
+            p.error_here(&[Expected::Keyword(Cow::Borrowed("ANALYZER"))]);
+        }
+        p.skip_trivia();
+        p.start_node(SyntaxKind::SEARCH_ANALYZER);
+        expr_bp(p, Prec::MIN);
+        p.builder.finish_node();
+        p.skip_trivia();
+    }
     if p.at(SyntaxKind::KW_WHERE) {
         p.start_node(SyntaxKind::WHERE_CLAUSE);
         p.bump();
@@ -2249,6 +2331,29 @@ fn parse_match_clause(p: &mut Parser) {
         expr_bp(p, Prec::MIN);
         p.builder.finish_node();
         p.skip_trivia();
+    }
+    if p.at(SyntaxKind::KW_SKIP) || p.at_bare_word("OFFSET") {
+        p.start_node(SyntaxKind::SKIP_CLAUSE);
+        p.bump();
+        p.skip_trivia();
+        expr_bp(p, Prec::MIN);
+        p.builder.finish_node();
+        p.skip_trivia();
+    }
+    p.start_node(SyntaxKind::LIMIT_CLAUSE);
+    p.expect(SyntaxKind::KW_LIMIT);
+    p.skip_trivia();
+    expr_bp(p, Prec::MIN);
+    p.builder.finish_node();
+    p.skip_trivia();
+    p.expect(SyntaxKind::R_PAREN);
+    p.skip_trivia();
+    if p.at_bare_word("SCORE") && p.peek_next_non_trivia() == Some(SyntaxKind::KW_AS) {
+        p.bump(); // SCORE
+        p.skip_trivia();
+        p.expect(SyntaxKind::KW_AS);
+        p.skip_trivia();
+        parse_schema_variable(p);
     }
     p.builder.finish_node();
 }

@@ -332,9 +332,53 @@ impl ToCypher for Match {
             write!(w, " ")?;
             hint.write_cypher(w)?;
         }
+        let search_first = self.search.as_ref().is_some_and(|s| s.before_where);
+        if search_first && let Some(search) = &self.search {
+            write!(w, " ")?;
+            search.write_cypher(w)?;
+        }
         if let Some(wc) = &self.where_clause {
             write!(w, " WHERE ")?;
             wc.write_cypher(w)?;
+        }
+        if !search_first && let Some(search) = &self.search {
+            write!(w, " ")?;
+            search.write_cypher(w)?;
+        }
+        Ok(())
+    }
+}
+
+impl ToCypher for Search {
+    fn write_cypher(&self, w: &mut dyn fmt::Write) -> fmt::Result {
+        write!(w, "SEARCH ")?;
+        self.variable.write_cypher(w)?;
+        let kind = if self.vector { "VECTOR" } else { "FULLTEXT" };
+        write!(w, " IN ({kind} INDEX ")?;
+        match &self.index {
+            SearchIndex::Name(name) => name.write_cypher(w)?,
+            SearchIndex::Parameter(parameter) => parameter.write_cypher(w)?,
+        }
+        write!(w, " FOR ")?;
+        self.query.write_cypher(w)?;
+        if let Some(analyzer) = &self.analyzer {
+            write!(w, " WITH ANALYZER ")?;
+            analyzer.write_cypher(w)?;
+        }
+        if let Some(predicate) = &self.where_clause {
+            write!(w, " WHERE ")?;
+            predicate.write_cypher(w)?;
+        }
+        if let Some(skip) = &self.skip {
+            write!(w, " SKIP ")?;
+            skip.write_cypher(w)?;
+        }
+        write!(w, " LIMIT ")?;
+        self.limit.write_cypher(w)?;
+        write!(w, ")")?;
+        if let Some(score) = &self.score {
+            write!(w, " SCORE AS ")?;
+            score.write_cypher(w)?;
         }
         Ok(())
     }
