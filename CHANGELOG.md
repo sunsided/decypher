@@ -8,6 +8,16 @@ are marked **Breaking** below.
 
 ## [Unreleased]
 
+### Added
+
+- **Breaking:** all `IN TRANSACTIONS` parameters of Neo4j's
+  `subqueryInTransactionsParameters`, in any order: `OF expr ROW[S]` (any
+  expression, not only an integer), `IN [n] CONCURRENT TRANSACTIONS`,
+  `ON ERROR RETRY [FOR d SECONDS] [THEN CONTINUE | BREAK | FAIL]`,
+  `REPORT STATUS AS s` (binding `s` in the outer query) and Cypher 25's
+  `DISJOINT BY AUTO | NONE | (exprs)`. `InTransactions` (AST and HIR) gains
+  `concurrency`, `retry`, `report_status` and `disjoint_by` (#169).
+
 ### Fixed
 
 - **Breaking:** `FINISH` keeps the updating clauses before it. Before,
