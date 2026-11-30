@@ -120,6 +120,11 @@ are marked **Breaking** below.
 - The removed parameter syntax `{name}` is a syntax error (expected `:`)
   with a hint to write `$name`; it was an internal error, "missing value".
   A map entry without `:` is the same syntax error (#184).
+- `VisitMut` keeps edits to the final part of a multi-part query: a rename
+  of `n` turned `MATCH (n) WITH n RETURN n` into
+  `MATCH (renamed) WITH renamed RETURN n`, as the walker visited a copy of
+  that part. `visit_single_query` no longer fires a second time on that
+  copy.
 
 ### Added
 
