@@ -2898,7 +2898,7 @@ fn parse_relationship_detail(p: &mut Parser) {
 fn at_pattern_variable(p: &Parser) -> bool {
     if p.at(SyntaxKind::KW_WHERE) {
         return matches!(
-            p.peek_next_non_trivia(),
+            nth_significant_kind(p, 1),
             Some(
                 SyntaxKind::R_PAREN
                     | SyntaxKind::R_BRACKET

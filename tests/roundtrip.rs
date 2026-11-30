@@ -1898,6 +1898,26 @@ fn rt_is_labeled_and_pattern_where() {
             "MATCH (WHERE {a: 1}.a = 1) RETURN 1 AS x;",
         ),
         (
+            "MATCH (where /* c */) RETURN where;",
+            "MATCH (`where`) RETURN `where`;",
+        ),
+        (
+            "MATCH (n)-[where /* c */]->(m) RETURN where;",
+            "MATCH (n)-[`where`]->(m) RETURN `where`;",
+        ),
+        (
+            "MATCH (n)-[WHERE $p]->(m) RETURN n;",
+            "MATCH (n)-[WHERE $p]->(m) RETURN n;",
+        ),
+        (
+            "MATCH (n)-[WHERE {w: 1}.w = 1]->(m) RETURN n;",
+            "MATCH (n)-[WHERE {w: 1}.w = 1]->(m) RETURN n;",
+        ),
+        (
+            "MATCH (n) WHERE n IS NOT A&!(B) RETURN n;",
+            "MATCH (n) WHERE NOT n:A&!(B) RETURN n;",
+        ),
+        (
             "MATCH (where) RETURN where;",
             "MATCH (`where`) RETURN `where`;",
         ),
