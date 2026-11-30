@@ -835,6 +835,29 @@ fn test_malformed_local_definitions() {
     }
 }
 
+/// A parse error converts to a `miette::Diagnostic` with its span and message.
+///
+/// Unit: `impl miette::Diagnostic for CypherError`
+/// Precondition: `MATCH (n RETURN n` misses the `)` before `RETURN`.
+/// Expectation: The primary label covers the error span and carries the
+/// error message; code, severity and the report agree.
+#[cfg(feature = "miette")]
+#[test]
+fn test_miette_diagnostic() {
+    use miette::Diagnostic;
+
+    let error = parse("MATCH (n RETURN n").unwrap_err();
+    let labels: Vec<_> = error.labels().expect("labels").collect();
+    let primary = &labels[0];
+    check!(primary.offset() == error.span().start);
+    check!(primary.len() == error.span().end - error.span().start);
+    check!(primary.label() == Some(error.kind().to_string().as_str()));
+    check!(primary.label().unwrap().contains("expected `)`"));
+    check!(error.severity() == Some(miette::Severity::Error));
+    check!(error.code().unwrap().to_string().starts_with("decypher::"));
+    check!(error.to_report().to_string() == error.to_string());
+}
+
 /// A clause after `RETURN` is an error: it used to be moved before the
 /// `RETURN`, changing what the query means.
 ///
