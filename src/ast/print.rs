@@ -1608,15 +1608,57 @@ impl ToCypher for CallSubquery {
         self.query.write_cypher(w)?;
         write!(w, " }}")?;
         if let Some(it) = &self.in_transactions {
-            write!(w, " IN TRANSACTIONS")?;
+            write!(w, " IN")?;
+            if let Some(concurrency) = &it.concurrency {
+                if let Some(n) = concurrency {
+                    write!(w, " ")?;
+                    n.write_cypher(w)?;
+                }
+                write!(w, " CONCURRENT")?;
+            }
+            write!(w, " TRANSACTIONS")?;
             if let Some(rows) = &it.of_rows {
                 write!(w, " OF ")?;
                 rows.write_cypher(w)?;
                 write!(w, " ROWS")?;
             }
-            if let Some(on_err) = &it.on_error {
-                write!(w, " ON ERROR ")?;
-                on_err.write_cypher(w)?;
+            match &it.disjoint_by {
+                None => {}
+                Some(DisjointBy::Auto) => write!(w, " DISJOINT BY AUTO")?,
+                Some(DisjointBy::None) => write!(w, " DISJOINT BY NONE")?,
+                Some(DisjointBy::Expressions(exprs)) => {
+                    write!(w, " DISJOINT BY (")?;
+                    for (i, e) in exprs.iter().enumerate() {
+                        if i > 0 {
+                            write!(w, ", ")?;
+                        }
+                        e.write_cypher(w)?;
+                    }
+                    write!(w, ")")?;
+                }
+            }
+            match (&it.retry, &it.on_error) {
+                (Some(retry), mode) => {
+                    write!(w, " ON ERROR RETRY")?;
+                    if let Some(duration) = retry {
+                        write!(w, " FOR ")?;
+                        duration.write_cypher(w)?;
+                        write!(w, " SECONDS")?;
+                    }
+                    if let Some(mode) = mode {
+                        write!(w, " THEN ")?;
+                        mode.write_cypher(w)?;
+                    }
+                }
+                (None, Some(mode)) => {
+                    write!(w, " ON ERROR ")?;
+                    mode.write_cypher(w)?;
+                }
+                (None, None) => {}
+            }
+            if let Some(status) = &it.report_status {
+                write!(w, " REPORT STATUS AS ")?;
+                status.write_cypher(w)?;
             }
         }
         Ok(())

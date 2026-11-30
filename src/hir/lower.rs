@@ -28,8 +28,9 @@ use crate::ast::pattern::{
 };
 use crate::ast::procedure::{InQueryCall, ProcedureInvocation, YieldSpec};
 use crate::ast::query::{
-    CallSubquery, MultiPartQuery, OnErrorBehavior, Query, QueryBody, ReadingClause, RegularQuery,
-    SinglePartBody, SinglePartQuery, SingleQuery, SingleQueryKind, SubqueryScope, UpdatingClause,
+    CallSubquery, DisjointBy, MultiPartQuery, OnErrorBehavior, Query, QueryBody, ReadingClause,
+    RegularQuery, SinglePartBody, SinglePartQuery, SingleQuery, SingleQueryKind, SubqueryScope,
+    UpdatingClause,
 };
 use crate::ast::visit::Visit;
 use crate::error::{Diagnostics, Span};
@@ -45,11 +46,11 @@ use super::expr::{
     PatternComprehension as HirPatternComprehension, UnaryOp,
 };
 use super::ops::{
-    AggregateItem, AggregateOp, CallProcedureOp, CallSubqueryOp, CreateOp, DeleteOp, FilterOp,
-    ForeachOp, InTransactions as HirInTransactions, LimitOp, LoadCsvOp, MatchOp, MergeOp,
-    OnErrorBehavior as HirOnErrorBehavior, Operation, ProcedureYield, ProjectOp, ProjectionItem,
-    RemoveItem as HirRemoveItem, RemoveOp, ReturnOp, SetItem as HirSetItem, SetOp, SkipOp,
-    SortDirection, SortItem, SortOp, UnionOp, UnwindOp,
+    AggregateItem, AggregateOp, CallProcedureOp, CallSubqueryOp, CreateOp, DeleteOp,
+    DisjointBy as HirDisjointBy, FilterOp, ForeachOp, InTransactions as HirInTransactions, LimitOp,
+    LoadCsvOp, MatchOp, MergeOp, OnErrorBehavior as HirOnErrorBehavior, Operation, ProcedureYield,
+    ProjectOp, ProjectionItem, RemoveItem as HirRemoveItem, RemoveOp, ReturnOp,
+    SetItem as HirSetItem, SetOp, SkipOp, SortDirection, SortItem, SortOp, UnionOp, UnwindOp,
 };
 use super::pattern::{
     GraphPattern, GroupVariable, LabelExpr as HirLabelExpr, NodeIndex,
@@ -625,6 +626,10 @@ impl<'cfg> LoweringContext<'cfg> {
             .map(|(name, span)| self.bind_new(&name, BindingKind::Value, span))
             .collect();
         let in_transactions = c.in_transactions.as_ref().map(|it| HirInTransactions {
+            concurrency: it
+                .concurrency
+                .as_ref()
+                .map(|n| n.as_ref().map(|e| self.lower_expr(e))),
             of_rows: it.of_rows.as_ref().map(|e| self.lower_expr(e)),
             on_error: match it.on_error {
                 Some(OnErrorBehavior::Continue) => HirOnErrorBehavior::Continue,
@@ -632,6 +637,23 @@ impl<'cfg> LoweringContext<'cfg> {
                 Some(OnErrorBehavior::Fail) => HirOnErrorBehavior::Fail,
                 None => HirOnErrorBehavior::Fail,
             },
+            retry: it
+                .retry
+                .as_ref()
+                .map(|d| d.as_ref().map(|e| self.lower_expr(e))),
+            disjoint_by: it.disjoint_by.as_ref().map(|d| match d {
+                DisjointBy::Auto => HirDisjointBy::Auto,
+                DisjointBy::None => HirDisjointBy::None,
+                DisjointBy::Expressions(exprs) => {
+                    HirDisjointBy::Expressions(exprs.iter().map(|e| self.lower_expr(e)).collect())
+                }
+            }),
+            // `REPORT STATUS AS s` binds `s` in the outer query, beside the
+            // returned columns.
+            report_status: it
+                .report_status
+                .as_ref()
+                .map(|s| self.bind_new(&s.name.name, BindingKind::Value, s.name.span)),
         });
         self.current_part_ops
             .push(Operation::CallSubquery(CallSubqueryOp {

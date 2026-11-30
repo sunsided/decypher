@@ -30,6 +30,13 @@ are marked **Breaking** below.
   nothing (`… CALL { WITH row CREATE … } IN TRANSACTIONS`); its body is an
   empty `SinglePartBody::Updating`, lowered with a `Finish` operation as a
   query that ends in updates is. `FINISH` may end a subquery body (#168).
+- **Breaking:** all `IN TRANSACTIONS` parameters of Neo4j's
+  `subqueryInTransactionsParameters`, in any order: `OF expr ROW[S]` (any
+  expression, not only an integer), `IN [n] CONCURRENT TRANSACTIONS`,
+  `ON ERROR RETRY [FOR d SECONDS] [THEN CONTINUE | BREAK | FAIL]`,
+  `REPORT STATUS AS s` (binding `s` in the outer query) and Cypher 25's
+  `DISJOINT BY AUTO | NONE | (exprs)`. `InTransactions` (AST and HIR) gains
+  `concurrency`, `retry`, `report_status` and `disjoint_by` (#169).
 
 ### Fixed
 

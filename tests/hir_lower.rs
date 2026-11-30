@@ -702,6 +702,36 @@ fn analyze_unit_subquery_at_end() {
     check!(matches!(ops.last(), Some(Operation::Finish)));
 }
 
+/// `IN TRANSACTIONS` keeps its batch expression, concurrency, retry and the
+/// `REPORT STATUS` variable, which the outer query can return (#169).
+///
+/// Unit: `analyze()`
+/// Precondition: `… IN 3 CONCURRENT TRANSACTIONS OF $b ROWS ON ERROR RETRY FOR
+///               2 SECONDS THEN BREAK REPORT STATUS AS s RETURN s`.
+/// Expectation: Each parameter is set; returning `s` resolves.
+#[test]
+fn analyze_in_transactions_options() {
+    use decypher::hir::ops::OnErrorBehavior;
+    let hir = analyze(
+        "UNWIND [1] AS x CALL { WITH x CREATE (:A {x: x}) } IN 3 CONCURRENT TRANSACTIONS \
+         OF $b ROWS ON ERROR RETRY FOR 2 SECONDS THEN BREAK REPORT STATUS AS s RETURN s",
+    )
+    .unwrap();
+    let it = hir.parts[0]
+        .operations
+        .iter()
+        .find_map(|op| match op {
+            Operation::CallSubquery(c) => c.in_transactions.as_ref(),
+            _ => None,
+        })
+        .expect("IN TRANSACTIONS");
+    check!(matches!(it.concurrency, Some(Some(_))));
+    check!(it.of_rows.is_some());
+    check!(matches!(it.retry, Some(Some(_))));
+    check!(it.on_error == OnErrorBehavior::Break);
+    check!(it.report_status.is_some());
+}
+
 /// `MATCH (n) SET n[$key] = $value RETURN n` lowers to a SetDynamicProperty item.
 ///
 /// Unit: `analyze()`

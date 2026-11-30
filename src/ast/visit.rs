@@ -2353,8 +2353,22 @@ pub fn walk_call_subquery<'ast, V: Visit<'ast>>(v: &mut V, node: &'ast CallSubqu
 }
 
 pub fn walk_in_transactions<'ast, V: Visit<'ast>>(v: &mut V, node: &'ast InTransactions) {
+    if let Some(Some(n)) = &node.concurrency {
+        v.visit_expression(n);
+    }
     if let Some(of_rows) = &node.of_rows {
         v.visit_expression(of_rows);
+    }
+    if let Some(Some(duration)) = &node.retry {
+        v.visit_expression(duration);
+    }
+    if let Some(DisjointBy::Expressions(exprs)) = &node.disjoint_by {
+        for e in exprs {
+            v.visit_expression(e);
+        }
+    }
+    if let Some(status) = &node.report_status {
+        v.visit_variable(status);
     }
     if let Some(on_err) = &node.on_error {
         v.visit_on_error_behavior(on_err);
@@ -2536,8 +2550,22 @@ pub fn walk_call_subquery_mut<V: VisitMut>(v: &mut V, node: &mut CallSubquery) {
 }
 
 pub fn walk_in_transactions_mut<V: VisitMut>(v: &mut V, node: &mut InTransactions) {
+    if let Some(Some(n)) = &mut node.concurrency {
+        v.visit_expression(n);
+    }
     if let Some(of_rows) = &mut node.of_rows {
         v.visit_expression(of_rows);
+    }
+    if let Some(Some(duration)) = &mut node.retry {
+        v.visit_expression(duration);
+    }
+    if let Some(DisjointBy::Expressions(exprs)) = &mut node.disjoint_by {
+        for e in exprs {
+            v.visit_expression(e);
+        }
+    }
+    if let Some(status) = &mut node.report_status {
+        v.visit_variable(status);
     }
     if let Some(on_err) = &mut node.on_error {
         v.visit_on_error_behavior_mut(on_err);

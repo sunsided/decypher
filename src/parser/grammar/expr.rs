@@ -3150,48 +3150,145 @@ fn parse_call_subquery(p: &mut Parser) {
         p.error_here(&[Expected::Symbol(Cow::Borrowed("{"))]);
     }
     p.skip_trivia();
-    // Optional IN TRANSACTIONS
+    // `IN …` after a subquery can only be `IN [n] [CONCURRENT] TRANSACTIONS`.
     if p.at(SyntaxKind::KW_IN) {
-        let next = p.peek_next_non_trivia();
-        if next == Some(SyntaxKind::KW_TRANSACTIONS) {
-            p.start_node(SyntaxKind::IN_TRANSACTIONS);
-            p.bump(); // IN
-            p.skip_trivia();
-            p.expect(SyntaxKind::KW_TRANSACTIONS);
-            p.skip_trivia();
-            // Optional OF <n> ROWS
-            if p.at_keyword(SyntaxKind::KW_OF) {
-                p.bump();
-                p.skip_trivia();
-                if p.at(SyntaxKind::INTEGER) {
-                    p.start_node(SyntaxKind::NUMBER_LITERAL);
-                    p.bump();
-                    p.builder.finish_node();
-                    p.skip_trivia();
-                }
-                p.expect(SyntaxKind::KW_ROWS);
-            }
-            p.skip_trivia();
-            // Optional ON ERROR {CONTINUE|BREAK|FAIL}
-            if p.at_keyword(SyntaxKind::KW_ON) {
-                let after_on = p.peek_next_non_trivia();
-                if after_on == Some(SyntaxKind::KW_ERROR) {
-                    p.bump(); // ON
-                    p.skip_trivia();
-                    p.expect(SyntaxKind::KW_ERROR);
-                    p.skip_trivia();
-                    if p.at(SyntaxKind::KW_CONTINUE)
-                        || p.at(SyntaxKind::KW_BREAK)
-                        || p.at(SyntaxKind::KW_FAIL)
-                    {
-                        p.bump();
-                    }
-                }
-            }
-            p.builder.finish_node();
-        }
+        parse_in_transactions(p);
     }
     p.builder.finish_node();
+}
+
+/// `IN [n CONCURRENT | CONCURRENT] TRANSACTIONS` and its parameters, in any
+/// order (Neo4j's `subqueryInTransactionsParameters`): `OF n ROW[S]`,
+/// `ON ERROR CONTINUE | BREAK | FAIL`, `ON ERROR RETRY [FOR d SECONDS]
+/// [THEN CONTINUE | BREAK | FAIL]`, `REPORT STATUS AS s`, and (Cypher 25)
+/// `DISJOINT BY AUTO | NONE | (exprs)`.
+fn parse_in_transactions(p: &mut Parser) {
+    p.start_node(SyntaxKind::IN_TRANSACTIONS);
+    p.bump(); // IN
+    p.skip_trivia();
+    if !p.at(SyntaxKind::KW_TRANSACTIONS) {
+        // Only `CONCURRENT`: Neo4j's grammar has no `CONCURRENTLY` here.
+        if !p.at_bare_word("CONCURRENT") {
+            expr_bp(p, Prec::MIN);
+            p.skip_trivia();
+        }
+        if p.at_bare_word("CONCURRENT") {
+            p.bump();
+            p.skip_trivia();
+        } else {
+            p.error_here(&[Expected::Keyword(Cow::Borrowed("CONCURRENT"))]);
+        }
+    }
+    p.expect(SyntaxKind::KW_TRANSACTIONS);
+    p.skip_trivia();
+    loop {
+        if p.at_keyword(SyntaxKind::KW_OF) {
+            p.bump();
+            p.skip_trivia();
+            expr_bp(p, Prec::MIN);
+            p.skip_trivia();
+            if !p.eat(SyntaxKind::KW_ROWS) && !p.at_bare_word("ROW") {
+                p.error_here(&[Expected::Keyword(Cow::Borrowed("ROWS"))]);
+            } else if p.at_bare_word("ROW") {
+                p.bump();
+            }
+        } else if p.at_keyword(SyntaxKind::KW_ON)
+            && p.peek_next_non_trivia() == Some(SyntaxKind::KW_ERROR)
+        {
+            p.bump(); // ON
+            p.skip_trivia();
+            p.bump(); // ERROR
+            p.skip_trivia();
+            if p.at_bare_word("RETRY") {
+                p.bump();
+                p.skip_trivia();
+                let at_mode = |p: &Parser| {
+                    p.at(SyntaxKind::KW_CONTINUE)
+                        || p.at(SyntaxKind::KW_BREAK)
+                        || p.at(SyntaxKind::KW_FAIL)
+                };
+                if !p.at(SyntaxKind::KW_THEN) && !at_mode(p) && !at_in_transactions_end(p) {
+                    p.eat(SyntaxKind::KW_FOR);
+                    p.skip_trivia();
+                    expr_bp(p, Prec::MIN);
+                    p.skip_trivia();
+                    if ["SEC", "SECOND", "SECONDS"]
+                        .iter()
+                        .any(|w| p.at_bare_word(w))
+                    {
+                        p.bump();
+                    } else {
+                        p.error_here(&[Expected::Keyword(Cow::Borrowed("SECONDS"))]);
+                    }
+                    p.skip_trivia();
+                }
+                if p.eat(SyntaxKind::KW_THEN) {
+                    p.skip_trivia();
+                    if at_mode(p) {
+                        p.bump();
+                    } else {
+                        p.error_here(&[Expected::Keyword(Cow::Borrowed("CONTINUE"))]);
+                    }
+                }
+            } else if p.at(SyntaxKind::KW_CONTINUE)
+                || p.at(SyntaxKind::KW_BREAK)
+                || p.at(SyntaxKind::KW_FAIL)
+            {
+                p.bump();
+            } else {
+                p.error_here(&[Expected::Keyword(Cow::Borrowed("CONTINUE"))]);
+            }
+        } else if p.at_bare_word("REPORT") {
+            p.bump();
+            p.skip_trivia();
+            if p.at_bare_word("STATUS") {
+                p.bump();
+            } else {
+                p.error_here(&[Expected::Keyword(Cow::Borrowed("STATUS"))]);
+            }
+            p.skip_trivia();
+            p.expect(SyntaxKind::KW_AS);
+            p.skip_trivia();
+            parse_schema_variable(p);
+        } else if p.at_bare_word("DISJOINT") {
+            p.bump();
+            p.skip_trivia();
+            p.expect(SyntaxKind::KW_BY);
+            p.skip_trivia();
+            if p.at_bare_word("AUTO") || p.at(SyntaxKind::KW_NONE) {
+                p.bump();
+            } else if p.eat(SyntaxKind::L_PAREN) {
+                p.skip_trivia();
+                expr_bp(p, Prec::MIN);
+                p.skip_trivia();
+                while p.eat(SyntaxKind::COMMA) {
+                    p.skip_trivia();
+                    expr_bp(p, Prec::MIN);
+                    p.skip_trivia();
+                }
+                p.expect(SyntaxKind::R_PAREN);
+            } else {
+                p.error_here(&[Expected::Keyword(Cow::Borrowed("AUTO"))]);
+            }
+        } else {
+            break;
+        }
+        p.skip_trivia();
+    }
+    p.builder.finish_node();
+}
+
+/// Whether nothing more of `IN TRANSACTIONS` follows: another parameter, a
+/// clause, `}`, `;` or the end.
+fn at_in_transactions_end(p: &Parser) -> bool {
+    p.current_len() == 0
+        || p.at(SyntaxKind::R_BRACE)
+        || p.at(SyntaxKind::SEMICOLON)
+        || p.at_keyword(SyntaxKind::KW_OF)
+        || p.at_keyword(SyntaxKind::KW_ON)
+        || p.at_bare_word("REPORT")
+        || p.at_bare_word("DISJOINT")
+        || p.is_clause_start()
 }
 
 /// [`parse_regular_query_body_unguarded`] within the nesting limit (see `MAX_NESTING`).

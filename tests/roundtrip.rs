@@ -1662,3 +1662,76 @@ fn rt_unit_subquery_at_end() {
         check!(decypher::parse(query).is_err(), "query: {query}");
     }
 }
+
+/// Round-trip `rt in transactions options`: every parameter of Neo4j's
+/// `subqueryInTransactionsParameters` (#169).
+///
+/// Unit: `ToCypher::to_cypher` / `parse`
+/// Precondition: `OF` with an expression, `ROW`, `CONCURRENT`, `ON ERROR
+///               RETRY`, `REPORT STATUS AS`, `DISJOINT BY`.
+/// Expectation: Each prints in its canonical form and round-trips.
+#[test]
+fn rt_in_transactions_options() {
+    let call = "UNWIND [1] AS x CALL { WITH x CREATE (:A {x: x}) }";
+    for (tail, printed) in [
+        (
+            "IN TRANSACTIONS OF $b ROWS RETURN x;",
+            "IN TRANSACTIONS OF $b ROWS RETURN x;",
+        ),
+        (
+            "IN TRANSACTIONS OF 2 * 5 ROWS RETURN x;",
+            "IN TRANSACTIONS OF 2 * 5 ROWS RETURN x;",
+        ),
+        (
+            "IN TRANSACTIONS OF 1 ROW RETURN x;",
+            "IN TRANSACTIONS OF 1 ROWS RETURN x;",
+        ),
+        (
+            "IN TRANSACTIONS REPORT STATUS AS s RETURN s;",
+            "IN TRANSACTIONS REPORT STATUS AS s RETURN s;",
+        ),
+        (
+            "IN 3 CONCURRENT TRANSACTIONS RETURN x;",
+            "IN 3 CONCURRENT TRANSACTIONS RETURN x;",
+        ),
+        (
+            "IN CONCURRENT TRANSACTIONS OF 10 ROWS ON ERROR CONTINUE RETURN x;",
+            "IN CONCURRENT TRANSACTIONS OF 10 ROWS ON ERROR CONTINUE RETURN x;",
+        ),
+        (
+            "IN TRANSACTIONS ON ERROR RETRY FOR 3 SECONDS THEN CONTINUE REPORT STATUS AS s RETURN s;",
+            "IN TRANSACTIONS ON ERROR RETRY FOR 3 SECONDS THEN CONTINUE REPORT STATUS AS s RETURN s;",
+        ),
+        (
+            "IN TRANSACTIONS ON ERROR RETRY 2 SEC RETURN x;",
+            "IN TRANSACTIONS ON ERROR RETRY FOR 2 SECONDS RETURN x;",
+        ),
+        (
+            "IN TRANSACTIONS ON ERROR RETRY RETURN x;",
+            "IN TRANSACTIONS ON ERROR RETRY RETURN x;",
+        ),
+        (
+            "IN TRANSACTIONS ON ERROR RETRY THEN CONTINUE RETURN x;",
+            "IN TRANSACTIONS ON ERROR RETRY THEN CONTINUE RETURN x;",
+        ),
+        (
+            "IN CONCURRENT TRANSACTIONS DISJOINT BY (x, x + 1) RETURN x;",
+            "IN CONCURRENT TRANSACTIONS DISJOINT BY (x, x + 1) RETURN x;",
+        ),
+        (
+            "IN CONCURRENT TRANSACTIONS DISJOINT BY AUTO RETURN x;",
+            "IN CONCURRENT TRANSACTIONS DISJOINT BY AUTO RETURN x;",
+        ),
+    ] {
+        let query = format!("{call} {tail}");
+        let printed = format!("{call} {printed}");
+        let emitted = decypher::parse(query.as_str()).unwrap().to_cypher();
+        check!(emitted == printed, "query: {query}");
+        roundtrip(&printed);
+    }
+    // Neo4j's grammar has only `CONCURRENT`; `CONCURRENTLY` belongs to no
+    // `IN TRANSACTIONS` form.
+    check!(
+        decypher::parse(format!("{call} IN CONCURRENTLY TRANSACTIONS RETURN x").as_str()).is_err()
+    );
+}

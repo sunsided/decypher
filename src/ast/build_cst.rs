@@ -3021,27 +3021,99 @@ fn build_call_subquery(c: CallSubqueryClause) -> Result<ast_c::CallSubquery> {
 }
 
 fn build_in_transactions(it: InTransactions) -> Result<ast_c::InTransactions> {
+    /// Which parameter the expressions seen so far belong to.
+    #[derive(Clone, Copy, PartialEq)]
+    enum Role {
+        Concurrency,
+        Rows,
+        Retry,
+        Disjoint,
+        Report,
+        Other,
+    }
     let sp = span_of(it.syntax());
-    let of_rows = it.rows_expr().and_then(|n| {
-        let text = n.token().map(|t| t.text().to_string());
-        text.and_then(|t| parse_integer(&t)).map(|v| {
-            ast_c::Expression::Literal(ast_c::Literal::Number {
-                value: ast_c::NumberLiteral::Integer(v),
-                span: span_of(n.syntax()),
-            })
-        })
-    });
-    let on_error = it.on_error_action().and_then(|tok| match tok.kind() {
-        SyntaxKind::KW_CONTINUE => Some(ast_c::OnErrorBehavior::Continue),
-        SyntaxKind::KW_BREAK => Some(ast_c::OnErrorBehavior::Break),
-        SyntaxKind::KW_FAIL => Some(ast_c::OnErrorBehavior::Fail),
-        _ => None,
-    });
-    Ok(ast_c::InTransactions {
-        of_rows,
-        on_error,
+    let mut out = ast_c::InTransactions {
+        concurrency: None,
+        of_rows: None,
+        on_error: None,
+        retry: None,
+        report_status: None,
+        disjoint_by: None,
         span: sp,
-    })
+    };
+    let mut role = Role::Concurrency;
+    let mut current: Option<Expression> = None;
+    let mut disjoint = Vec::new();
+    // An expression is a run of sibling nodes (`n`, `.x`); its last node
+    // holds it. It belongs to the role that the keywords before it set.
+    let flush = |role: Role,
+                 current: &mut Option<Expression>,
+                 out: &mut ast_c::InTransactions,
+                 disjoint: &mut Vec<ast_c::Expression>|
+     -> Result<()> {
+        if let Some(e) = current.take() {
+            let e = build_expression(e)?;
+            match role {
+                Role::Concurrency => out.concurrency = Some(Some(e)),
+                Role::Rows => out.of_rows = Some(e),
+                Role::Retry => out.retry = Some(Some(e)),
+                Role::Disjoint => disjoint.push(e),
+                Role::Report | Role::Other => {}
+            }
+        }
+        Ok(())
+    };
+    for child in it.syntax().children_with_tokens() {
+        if let Some(node) = child.as_node() {
+            if role == Role::Report {
+                out.report_status =
+                    expressions::Variable::cast(node.clone()).map(build_top_variable);
+                role = Role::Other;
+            } else if let Some(e) = Expression::cast(node.clone()) {
+                current = Some(e);
+            }
+            continue;
+        }
+        let Some(token) = child.as_token() else {
+            continue;
+        };
+        if matches!(token.kind(), SyntaxKind::WHITESPACE | SyntaxKind::COMMENT) {
+            continue;
+        }
+        flush(role, &mut current, &mut out, &mut disjoint)?;
+        let word = token.text().to_ascii_uppercase();
+        match (token.kind(), word.as_str()) {
+            (_, "CONCURRENT") => {
+                out.concurrency.get_or_insert(None);
+                role = Role::Other;
+            }
+            (SyntaxKind::KW_OF, _) => role = Role::Rows,
+            (_, "RETRY") => {
+                out.retry = Some(None);
+                role = Role::Retry;
+            }
+            (SyntaxKind::KW_CONTINUE, _) => out.on_error = Some(ast_c::OnErrorBehavior::Continue),
+            (SyntaxKind::KW_BREAK, _) => out.on_error = Some(ast_c::OnErrorBehavior::Break),
+            (SyntaxKind::KW_FAIL, _) => out.on_error = Some(ast_c::OnErrorBehavior::Fail),
+            (_, "AUTO") => out.disjoint_by = Some(ast_c::DisjointBy::Auto),
+            (SyntaxKind::KW_NONE, _) => out.disjoint_by = Some(ast_c::DisjointBy::None),
+            (SyntaxKind::L_PAREN, _) if role == Role::Disjoint => {}
+            (SyntaxKind::COMMA, _) if role == Role::Disjoint => {}
+            (_, "DISJOINT") | (SyntaxKind::KW_BY, _) => role = Role::Disjoint,
+            (SyntaxKind::R_PAREN, _) if role == Role::Disjoint => {
+                out.disjoint_by = Some(ast_c::DisjointBy::Expressions(std::mem::take(
+                    &mut disjoint,
+                )));
+                role = Role::Other;
+            }
+            (SyntaxKind::KW_IN, _) => role = Role::Concurrency,
+            (SyntaxKind::KW_FOR, _) if role == Role::Retry => {}
+            (SyntaxKind::KW_AS, _) => role = Role::Report,
+            _ => role = Role::Other,
+        }
+    }
+    flush(role, &mut current, &mut out, &mut disjoint)?;
+    Ok(out)
 }
 
 // ── Schema commands ──────────────────────────────────────────────────

@@ -165,18 +165,41 @@ pub enum SubqueryScope {
     Variables(Vec<Variable>),
 }
 
-/// `IN TRANSACTIONS [OF n ROWS] [ON ERROR {CONTINUE|BREAK|FAIL}]`
+/// `IN [[n] CONCURRENT] TRANSACTIONS [OF n ROWS] [ON ERROR …]
+/// [REPORT STATUS AS s] [DISJOINT BY …]`
 ///
 /// Controls how `CALL { … }` batches its inner query for large writes.
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize))]
 pub struct InTransactions {
+    /// `IN [n] CONCURRENT TRANSACTIONS`: `Some(None)` without a number,
+    /// `None` for `IN TRANSACTIONS`.
+    pub concurrency: Option<Option<Expression>>,
     /// Optional batch size expression (`OF n ROWS`).
     pub of_rows: Option<Expression>,
-    /// Optional error-handling mode.
+    /// Optional error-handling mode (`ON ERROR mode`, or the `THEN mode` of
+    /// `ON ERROR RETRY`).
     pub on_error: Option<OnErrorBehavior>,
+    /// `ON ERROR RETRY [FOR d SECONDS]`: `Some(None)` without a duration.
+    pub retry: Option<Option<Expression>>,
+    /// The variable of `REPORT STATUS AS s`.
+    pub report_status: Option<Variable>,
+    /// `DISJOINT BY …` (Cypher 25).
+    pub disjoint_by: Option<DisjointBy>,
     /// Byte-offset span of the `IN TRANSACTIONS` modifier.
     pub span: Span,
+}
+
+/// `DISJOINT BY AUTO | NONE | (exprs)` of `IN CONCURRENT TRANSACTIONS`.
+#[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize))]
+pub enum DisjointBy {
+    /// `DISJOINT BY AUTO`
+    Auto,
+    /// `DISJOINT BY NONE`
+    None,
+    /// `DISJOINT BY (e, …)`
+    Expressions(Vec<Expression>),
 }
 
 /// Error-handling mode for `IN TRANSACTIONS`.
