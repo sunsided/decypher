@@ -3747,6 +3747,7 @@ fn build_return_body(rc: ReturnClause) -> Result<ast_c::ReturnBody> {
         .ok_or_else(|| internal("missing projection", span_of(rc.syntax())))?;
     Ok(ast_c::ReturnBody {
         distinct: proj.distinct,
+        star: proj.star,
         items: proj.items,
         order: proj.order,
         skip: proj.skip,
