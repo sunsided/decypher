@@ -12,7 +12,6 @@ are marked **Breaking** below.
 
 - `js-safe-integers` feature: with `serde`, AST integers beyond
   ±(2^53 − 1) serialise as decimal strings. The wasm bindings enable it.
-
 - **Breaking:** Cypher 25's interpolated strings, `s'Hello {name}!'` and
   `S"sum: {1 + 2}"`, with nesting and `\{` / `\}` escapes; `s` right before
   a quote starts one, so `s + 'x'` stays a variable. The lexer gains modes
@@ -179,6 +178,18 @@ are marked **Breaking** below.
 
 ### Changed
 
+- **Breaking:** a query part keeps its reading and updating clauses in
+  source order, as Cypher 25 allows them in any order: `CREATE (a) MATCH (b)
+  RETURN b` printed as `MATCH (b) CREATE (a) RETURN b`, and lowered its
+  operations in that order, too. `SinglePartQuery` and `MultiPartQueryPart`
+  now have one `clauses: Vec<QueryClause>` (new enum, `Reading` or
+  `Updating`) instead of `reading_clauses` and `updating_clauses`/the
+  updating clauses of the body; `SinglePartBody` is `Return`, `Finish` or
+  `None` (the part ends after its last clause). The serialised JSON of the
+  wasm/npm package changes the same way. A part without `RETURN` must now
+  end with an updating clause, a unit `CALL { … }`, or a procedure call
+  after an update: `CREATE (a) MATCH (b)` is an error.
+
 - **Breaking:** the built-in function catalog follows the Neo4j 5 and
   Cypher 25 function lists (checked against the Cypher 25 manual):
   - Cypher 25's aggregate names `collect_list`, `percentile_cont`,
@@ -266,7 +277,38 @@ are marked **Breaking** below.
   `RETURN 9223372036854775807`. Such integers are now decimal strings in the
   AST; others stay numbers. A result that still cannot be converted comes
   back as `{ ok: false, errors }` instead of an exception.
-
+- **Breaking:** `CALL { … }` without a scope clause sees only the outer
+  variables its leading importing `WITH` names, as the Cypher 25 and
+  Cypher 5 manuals require ("Variables from the outer scope must be
+  explicitly imported"); it used to see all of them. `MATCH (a) CALL {
+  RETURN a.x AS z } RETURN z` is now an unresolved-variable error, and in
+  `MATCH (a) CALL { MATCH (a)-->(b) RETURN b } RETURN b` the inner `a` is a
+  new variable. Each `UNION` branch imports on its own; `WITH *` imports
+  nothing. An importing `WITH` that mixes in other items (`WITH n, 1 AS x`)
+  or has `DISTINCT`, `ORDER BY`, `WHERE`, `SKIP` or `LIMIT` is an
+  `InvalidClauseComposition` error. `EXISTS`, `COUNT` and `COLLECT`
+  subqueries still see outer variables. New variant:
+  `sema::SemaError::InvalidClauseComposition`.
+- A clause after `RETURN` (`MATCH (n) RETURN n CREATE (m)`) is an
+  `InvalidClauseComposition` error; it used to be moved before the `RETURN`.
+- A nested `FOREACH` is lowered into the `FOREACH` around it instead of
+  ahead of it, and a `MERGE` inside `FOREACH` keeps its `ON CREATE` and
+  `ON MATCH` actions (#231).
+- The variable of a `FOREACH`, and the variables its updates bind, are no
+  longer visible after it (`FOREACH (x IN l | …) RETURN x` is an error) (#231).
+- An aggregating item built from a grouping key (`RETURN n.a, n.a + count(*)`)
+  reads the key's column instead of a variable gone after aggregation (#231).
+- A standalone `CALL proc() YIELD x [WHERE …]` lowers its yields and its
+  filter; unknown variables in that `WHERE` are reported (#231).
+- `+=` on a property (`SET n.p += {…}`, `SET n[$k] += {…}`) is a syntax
+  error: it takes a variable only. The HIR no longer emits a placeholder
+  binding for it (#231).
+- The variables of a quantified path pattern are typed as lists outside the
+  group, so `((x)-->(y))+ RETURN x.name` or a later `MATCH (x)` is an error (#231).
+- `sema::analyze` binds the row variable of `LOAD CSV` (#231).
+- `count(DISTINCT *)` is a syntax error instead of being read as `count(*)` (#231).
+- `SKIP` and `LIMIT` reject string, boolean and `null` literals
+  (`LIMIT 'a'`), as they already rejected floats (#231).
 - Every "does a clause start here" check now uses the one top-level list,
   bare-word clauses included. `CALL { LOAD CSV … }` parses; after
   `USE graph`, `FILTER`, `LET`, `FOR`, `OFFSET` and `WHEN` are no longer read

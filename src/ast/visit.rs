@@ -1065,65 +1065,33 @@ pub fn walk_query<'ast, V: Visit<'ast>>(v: &mut V, node: &'ast Query) {
     }
 }
 
-/// Visits updating clauses, in order.
-pub(crate) fn walk_updating_clauses<'ast, V: Visit<'ast>>(
-    v: &mut V,
-    updating: &'ast [UpdatingClause],
-) {
-    for uc in updating {
-        match uc {
-            UpdatingClause::Create(c) => v.visit_create(c),
-            UpdatingClause::Merge(m) => v.visit_merge(m),
-            UpdatingClause::Delete(d) => v.visit_delete(d),
-            UpdatingClause::Set(s) => v.visit_set(s),
-            UpdatingClause::Remove(r) => v.visit_remove(r),
-            UpdatingClause::Foreach(f) => v.visit_foreach(f),
+/// Visits the reading and updating clauses of a query part, in order.
+pub(crate) fn walk_query_clauses<'ast, V: Visit<'ast>>(v: &mut V, clauses: &'ast [QueryClause]) {
+    for clause in clauses {
+        match clause {
+            QueryClause::Reading(ReadingClause::Match(m)) => v.visit_match(m),
+            QueryClause::Reading(ReadingClause::Unwind(u)) => v.visit_unwind(u),
+            QueryClause::Reading(ReadingClause::InQueryCall(i)) => v.visit_in_query_call(i),
+            QueryClause::Reading(ReadingClause::CallSubquery(c)) => v.visit_call_subquery(c),
+            QueryClause::Reading(ReadingClause::LoadCsv(l)) => v.visit_load_csv(l),
+            QueryClause::Updating(UpdatingClause::Create(c)) => v.visit_create(c),
+            QueryClause::Updating(UpdatingClause::Merge(m)) => v.visit_merge(m),
+            QueryClause::Updating(UpdatingClause::Delete(d)) => v.visit_delete(d),
+            QueryClause::Updating(UpdatingClause::Set(s)) => v.visit_set(s),
+            QueryClause::Updating(UpdatingClause::Remove(r)) => v.visit_remove(r),
+            QueryClause::Updating(UpdatingClause::Foreach(f)) => v.visit_foreach(f),
         }
     }
 }
 
-/// Visits updating clauses, in order (mutable).
-fn walk_updating_clauses_mut<V: VisitMut>(v: &mut V, updating: &mut [UpdatingClause]) {
-    for uc in updating {
-        match uc {
-            UpdatingClause::Create(c) => v.visit_create(c),
-            UpdatingClause::Merge(m) => v.visit_merge(m),
-            UpdatingClause::Delete(d) => v.visit_delete(d),
-            UpdatingClause::Set(s) => v.visit_set(s),
-            UpdatingClause::Remove(r) => v.visit_remove(r),
-            UpdatingClause::Foreach(f) => v.visit_foreach_mut(f),
-        }
-    }
-}
-
-/// Visits the reading clauses and the body of a [`SinglePartQuery`], in
-/// order. Shared by single-part queries and the final part of multi-part
-/// queries.
-fn walk_single_part<'ast, V: Visit<'ast>>(v: &mut V, sp: &'ast SinglePartQuery) {
-    for rc in &sp.reading_clauses {
-        match rc {
-            ReadingClause::Match(m) => v.visit_match(m),
-            ReadingClause::Unwind(u) => v.visit_unwind(u),
-            ReadingClause::InQueryCall(i) => v.visit_in_query_call(i),
-            ReadingClause::CallSubquery(c) => v.visit_call_subquery(c),
-            ReadingClause::LoadCsv(l) => v.visit_load_csv(l),
-        }
-    }
-    match &sp.body {
+/// Visits the clauses of a query part, in order, then its `RETURN` or
+/// `FINISH`.
+fn walk_single_part_query<'ast, V: Visit<'ast>>(v: &mut V, part: &'ast SinglePartQuery) {
+    walk_query_clauses(v, &part.clauses);
+    match &part.body {
         SinglePartBody::Return(ret) => v.visit_return(ret),
-        SinglePartBody::Updating {
-            updating,
-            return_clause,
-        } => {
-            walk_updating_clauses(v, updating);
-            if let Some(ret) = return_clause {
-                v.visit_return(ret);
-            }
-        }
-        SinglePartBody::Finish { updating, finish } => {
-            walk_updating_clauses(v, updating);
-            v.visit_finish(finish);
-        }
+        SinglePartBody::Finish(finish) => v.visit_finish(finish),
+        SinglePartBody::None => {}
     }
 }
 
@@ -1132,22 +1100,13 @@ pub fn walk_single_query<'ast, V: Visit<'ast>>(v: &mut V, node: &'ast SingleQuer
         v.visit_use(use_clause);
     }
     match &node.kind {
-        SingleQueryKind::SinglePart(sp) => walk_single_part(v, sp),
+        SingleQueryKind::SinglePart(sp) => walk_single_part_query(v, sp),
         SingleQueryKind::MultiPart(mp) => {
             for part in &mp.parts {
-                for rc in &part.reading_clauses {
-                    match rc {
-                        ReadingClause::Match(m) => v.visit_match(m),
-                        ReadingClause::Unwind(u) => v.visit_unwind(u),
-                        ReadingClause::InQueryCall(i) => v.visit_in_query_call(i),
-                        ReadingClause::CallSubquery(c) => v.visit_call_subquery(c),
-                        ReadingClause::LoadCsv(l) => v.visit_load_csv(l),
-                    }
-                }
-                walk_updating_clauses(v, &part.updating_clauses);
+                walk_query_clauses(v, &part.clauses);
                 v.visit_with(&part.with);
             }
-            walk_single_part(v, &mp.final_part);
+            walk_single_part_query(v, &mp.final_part);
         }
         SingleQueryKind::Block(block) => v.visit_next_statement(block),
     }
@@ -1861,34 +1820,34 @@ pub fn walk_query_mut<V: VisitMut>(v: &mut V, node: &mut Query) {
     }
 }
 
-/// Visits the reading clauses and the body of a [`SinglePartQuery`], in
-/// order (mutable). Shared by single-part queries and the final part of
-/// multi-part queries.
-fn walk_single_part_mut<V: VisitMut>(v: &mut V, sp: &mut SinglePartQuery) {
-    for rc in &mut sp.reading_clauses {
-        match rc {
-            ReadingClause::Match(m) => v.visit_match(m),
-            ReadingClause::Unwind(u) => v.visit_unwind(u),
-            ReadingClause::InQueryCall(i) => v.visit_in_query_call(i),
-            ReadingClause::CallSubquery(c) => v.visit_call_subquery_mut(c),
-            ReadingClause::LoadCsv(l) => v.visit_load_csv_mut(l),
+/// Visits the reading and updating clauses of a query part, in order
+/// (mutable).
+fn walk_query_clauses_mut<V: VisitMut>(v: &mut V, clauses: &mut [QueryClause]) {
+    for clause in clauses {
+        match clause {
+            QueryClause::Reading(ReadingClause::Match(m)) => v.visit_match(m),
+            QueryClause::Reading(ReadingClause::Unwind(u)) => v.visit_unwind(u),
+            QueryClause::Reading(ReadingClause::InQueryCall(i)) => v.visit_in_query_call(i),
+            QueryClause::Reading(ReadingClause::CallSubquery(c)) => v.visit_call_subquery_mut(c),
+            QueryClause::Reading(ReadingClause::LoadCsv(l)) => v.visit_load_csv_mut(l),
+            QueryClause::Updating(UpdatingClause::Create(c)) => v.visit_create(c),
+            QueryClause::Updating(UpdatingClause::Merge(m)) => v.visit_merge(m),
+            QueryClause::Updating(UpdatingClause::Delete(d)) => v.visit_delete(d),
+            QueryClause::Updating(UpdatingClause::Set(s)) => v.visit_set(s),
+            QueryClause::Updating(UpdatingClause::Remove(r)) => v.visit_remove(r),
+            QueryClause::Updating(UpdatingClause::Foreach(f)) => v.visit_foreach_mut(f),
         }
     }
-    match &mut sp.body {
+}
+
+/// Visits the clauses of a query part, in order, then its `RETURN` or
+/// `FINISH` (mutable).
+fn walk_single_part_query_mut<V: VisitMut>(v: &mut V, part: &mut SinglePartQuery) {
+    walk_query_clauses_mut(v, &mut part.clauses);
+    match &mut part.body {
         SinglePartBody::Return(ret) => v.visit_return(ret),
-        SinglePartBody::Updating {
-            updating,
-            return_clause,
-        } => {
-            walk_updating_clauses_mut(v, updating);
-            if let Some(ret) = return_clause {
-                v.visit_return(ret);
-            }
-        }
-        SinglePartBody::Finish { updating, finish } => {
-            walk_updating_clauses_mut(v, updating);
-            v.visit_finish_mut(finish);
-        }
+        SinglePartBody::Finish(finish) => v.visit_finish_mut(finish),
+        SinglePartBody::None => {}
     }
 }
 
@@ -1897,22 +1856,13 @@ pub fn walk_single_query_mut<V: VisitMut>(v: &mut V, node: &mut SingleQuery) {
         v.visit_use_mut(use_clause);
     }
     match &mut node.kind {
-        SingleQueryKind::SinglePart(sp) => walk_single_part_mut(v, sp),
+        SingleQueryKind::SinglePart(sp) => walk_single_part_query_mut(v, sp),
         SingleQueryKind::MultiPart(mp) => {
             for part in &mut mp.parts {
-                for rc in &mut part.reading_clauses {
-                    match rc {
-                        ReadingClause::Match(m) => v.visit_match(m),
-                        ReadingClause::Unwind(u) => v.visit_unwind(u),
-                        ReadingClause::InQueryCall(i) => v.visit_in_query_call(i),
-                        ReadingClause::CallSubquery(c) => v.visit_call_subquery_mut(c),
-                        ReadingClause::LoadCsv(l) => v.visit_load_csv_mut(l),
-                    }
-                }
-                walk_updating_clauses_mut(v, &mut part.updating_clauses);
+                walk_query_clauses_mut(v, &mut part.clauses);
                 v.visit_with(&mut part.with);
             }
-            walk_single_part_mut(v, &mut mp.final_part);
+            walk_single_part_query_mut(v, &mut mp.final_part);
         }
         SingleQueryKind::Block(block) => v.visit_next_statement(block),
     }
