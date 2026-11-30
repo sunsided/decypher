@@ -2364,7 +2364,7 @@ fn parse_create_clause(p: &mut Parser) {
     } else if next == Some(SyntaxKind::KW_CONSTRAINT) {
         parse_create_constraint(p);
     } else if next == Some(SyntaxKind::KW_DATABASE) || next == Some(SyntaxKind::KW_DATABASES) {
-        parse_create_database(p);
+        parse_admin_command(p);
     } else {
         parse_create_pattern(p);
     }
@@ -4037,31 +4037,74 @@ fn parse_constraint_kind(p: &mut Parser) {
     p.builder.finish_node();
 }
 
-fn parse_create_database(p: &mut Parser) {
+/// Whether the statement at the current position is an administration
+/// command that decypher has no AST for (Neo4j's `command` rule): users,
+/// roles, privileges, databases, aliases, servers, transactions, settings,
+/// and `SHOW` kinds other than the plain `INDEXES`, `CONSTRAINTS`,
+/// `FUNCTIONS`, `PROCEDURES` and `DATABASES`. Such a command is kept as
+/// written (see [`parse_admin_command`]).
+pub(crate) fn at_admin_command(p: &Parser) -> bool {
+    const STARTS: &[&str] = &[
+        "TERMINATE",
+        "GRANT",
+        "DENY",
+        "REVOKE",
+        "ENABLE",
+        "ALTER",
+        "RENAME",
+        "DEALLOCATE",
+        "REALLOCATE",
+        "DRYRUN",
+    ];
+    if STARTS.iter().any(|w| p.at_bare_word(w)) {
+        return true;
+    }
+    let next = p.peek_next_non_trivia();
+    // `START DATABASE` / `STOP DATABASE`; other uses of these words are no
+    // command.
+    if (p.at_bare_word("START") || p.at_bare_word("STOP")) && next == Some(SyntaxKind::KW_DATABASE)
+    {
+        return true;
+    }
+    let next_word = peek_texts(p, 1)
+        .first()
+        .map(|w| w.to_ascii_uppercase())
+        .unwrap_or_default();
+    if p.at(SyntaxKind::KW_SHOW) {
+        // The modelled kinds, with nothing between `SHOW` and the kind.
+        return !matches!(
+            next,
+            Some(
+                SyntaxKind::KW_INDEX
+                    | SyntaxKind::KW_INDEXES
+                    | SyntaxKind::KW_CONSTRAINT
+                    | SyntaxKind::KW_CONSTRAINTS
+                    | SyntaxKind::KW_FUNCTIONS
+                    | SyntaxKind::KW_PROCEDURES
+                    | SyntaxKind::KW_DATABASE
+                    | SyntaxKind::KW_DATABASES
+            )
+        );
+    }
+    if p.at(SyntaxKind::KW_CREATE) || p.at(SyntaxKind::KW_DROP) {
+        return matches!(
+            next,
+            Some(SyntaxKind::KW_OR | SyntaxKind::KW_DATABASE | SyntaxKind::KW_DATABASES)
+        ) || matches!(
+            next_word.as_str(),
+            "COMPOSITE" | "ALIAS" | "USER" | "ROLE" | "AUTH" | "SERVER"
+        );
+    }
+    false
+}
+
+/// An administration command without an AST (see [`at_admin_command`]): its
+/// tokens up to the next `;` form a `SCHEMA_COMMAND` node, which the AST
+/// keeps as text.
+pub(crate) fn parse_admin_command(p: &mut Parser) {
     p.start_node(SyntaxKind::SCHEMA_COMMAND);
-    p.bump(); // CREATE
-    p.skip_trivia();
-    // DATABASE or DATABASES
-    if p.at_keyword(SyntaxKind::KW_DATABASE) || p.at_keyword(SyntaxKind::KW_DATABASES) {
+    while p.current_len() > 0 && !p.at(SyntaxKind::SEMICOLON) {
         p.bump();
-    }
-    p.skip_trivia();
-    // Database name
-    if p.at(SyntaxKind::IDENT) || p.at(SyntaxKind::ESCAPED_IDENT) {
-        p.start_node(SyntaxKind::SCHEMA_NAME);
-        p.start_node(SyntaxKind::SYMBOLIC_NAME);
-        p.bump();
-        p.builder.finish_node();
-        p.builder.finish_node();
-    }
-    p.skip_trivia();
-    // Optional IF NOT EXISTS
-    if p.at_keyword(SyntaxKind::KW_IF) {
-        p.bump();
-        p.skip_trivia();
-        p.eat(SyntaxKind::KW_NOT);
-        p.skip_trivia();
-        p.eat(SyntaxKind::KW_EXISTS);
     }
     p.builder.finish_node();
 }
@@ -4072,7 +4115,7 @@ fn parse_drop_clause(p: &mut Parser) {
     match next {
         Some(SyntaxKind::KW_INDEX) => parse_drop_index(p),
         Some(SyntaxKind::KW_CONSTRAINT) => parse_drop_constraint(p),
-        Some(SyntaxKind::KW_DATABASE) | Some(SyntaxKind::KW_DATABASES) => parse_drop_database(p),
+        Some(SyntaxKind::KW_DATABASE) | Some(SyntaxKind::KW_DATABASES) => parse_admin_command(p),
         _ => {
             p.start_node(SyntaxKind::ERROR);
             p.bump(); // DROP
@@ -4128,33 +4171,6 @@ fn parse_drop_constraint(p: &mut Parser) {
         p.skip_trivia();
     }
     // Constraint name
-    if p.at(SyntaxKind::IDENT) || p.at(SyntaxKind::ESCAPED_IDENT) {
-        p.start_node(SyntaxKind::SCHEMA_NAME);
-        p.start_node(SyntaxKind::SYMBOLIC_NAME);
-        p.bump();
-        p.builder.finish_node();
-        p.builder.finish_node();
-    }
-    p.skip_trivia();
-    // Optional IF EXISTS
-    if p.at_keyword(SyntaxKind::KW_IF) {
-        p.bump();
-        p.skip_trivia();
-        p.eat(SyntaxKind::KW_EXISTS);
-    }
-    p.builder.finish_node();
-}
-
-fn parse_drop_database(p: &mut Parser) {
-    p.start_node(SyntaxKind::SCHEMA_COMMAND);
-    p.bump(); // DROP
-    p.skip_trivia();
-    // DATABASE or DATABASES
-    if p.at_keyword(SyntaxKind::KW_DATABASE) || p.at_keyword(SyntaxKind::KW_DATABASES) {
-        p.bump();
-    }
-    p.skip_trivia();
-    // Database name
     if p.at(SyntaxKind::IDENT) || p.at(SyntaxKind::ESCAPED_IDENT) {
         p.start_node(SyntaxKind::SCHEMA_NAME);
         p.start_node(SyntaxKind::SYMBOLIC_NAME);

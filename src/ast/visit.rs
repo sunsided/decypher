@@ -2429,6 +2429,8 @@ pub fn walk_schema_command<'ast, V: Visit<'ast>>(v: &mut V, node: &'ast SchemaCo
         SchemaCommand::DropIndex(di) => v.visit_drop_index(di),
         SchemaCommand::CreateConstraint(cc) => v.visit_create_constraint(cc),
         SchemaCommand::DropConstraint(dc) => v.visit_drop_constraint(dc),
+        // Kept as text: nothing inside to visit.
+        SchemaCommand::Administration(_) => {}
     }
 }
 
@@ -2626,6 +2628,7 @@ pub fn walk_schema_command_mut<V: VisitMut>(v: &mut V, node: &mut SchemaCommand)
         SchemaCommand::DropIndex(di) => v.visit_drop_index_mut(di),
         SchemaCommand::CreateConstraint(cc) => v.visit_create_constraint_mut(cc),
         SchemaCommand::DropConstraint(dc) => v.visit_drop_constraint_mut(dc),
+        SchemaCommand::Administration(_) => {}
     }
 }
 
