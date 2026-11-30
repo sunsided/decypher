@@ -10,6 +10,25 @@ are marked **Breaking** below.
 
 ### Fixed
 
+- **Breaking:** `FINISH` keeps the updating clauses before it. Before,
+  `MATCH (n) SET n.x = 1 FINISH` printed as `MATCH (n) FINISH`, and the HIR
+  had no `Set`; the same for `CREATE`, `MERGE`, `DELETE`, `REMOVE` and
+  `FOREACH`. `SinglePartBody::Finish` is now a struct variant with
+  `updating` and `finish`, and the HIR lowers the updates before its
+  `Finish` operation. A clause after `FINISH` (`MATCH (n) FINISH RETURN n`)
+  is an `InvalidClauseComposition` error; it used to be dropped (#163).
+- **Breaking:** `Inf`, `Infinity` and `NaN` (in any case) are float
+  literals, as in Neo4j's grammar, where they come before a variable. Before,
+  `RETURN Inf` read a variable and failed with `unresolved variable`, and the
+  printer's `Infinity` and `NaN` did not parse back as numbers. A variable
+  of that name now needs backticks; `nan(…)` and `inf.x` read as before
+  (#165).
+- **Breaking:** the normal form of `normalize(source, NFKD)` is a keyword:
+  the new `Expression::Normalize { source, form, span }` prints it without
+  backticks and lowers to `normalize(source, 'NFKD')` in the HIR. Before, it
+  was read as a variable and printed as `` `NFKD` ``. The one-argument
+  `normalize(source)` stays a function call, and `` `NFKD` `` a variable
+  (#165).
 - **Breaking:** `CREATE INDEX` and `CREATE CONSTRAINT` keep what they say.
   Before, `CREATE INDEX idx FOR (n:A) ON (n.x)` printed as
   `CREATE INDEX idx FOR n`, constraints lost their label and property and

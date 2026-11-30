@@ -236,6 +236,17 @@ pub enum Expression {
         /// Byte-offset span of the call.
         span: Span,
     },
+    /// `normalize(source, NFC | NFD | NFKC | NFKD)`, whose normal form is a
+    /// keyword; the plain `normalize(source)` stays a
+    /// [`Expression::FunctionCall`].
+    Normalize {
+        /// The string to normalize.
+        source: Box<Expression>,
+        /// The normal form.
+        form: NormalForm,
+        /// Byte-offset span of the call.
+        span: Span,
+    },
     /// `count(*)` — the special aggregate form.
     CountStar {
         /// Byte-offset span of the `count(*)` expression.
@@ -626,6 +637,7 @@ impl Expression {
             | Expression::IsTyped { span, .. } => *span,
             Expression::FunctionCall(fc) => fc.span,
             Expression::Trim { span, .. } => *span,
+            Expression::Normalize { span, .. } => *span,
             Expression::CountStar { span } => *span,
             Expression::Case(case) => case.span,
             Expression::ListComprehension(lc) => lc.span,

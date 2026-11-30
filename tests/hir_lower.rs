@@ -538,6 +538,60 @@ fn analyze_set_property_parameter_value() {
     assert!(has_set, "expected a Set operation");
 }
 
+/// `Inf` and `NaN` lower to float literals, and `normalize(s, NFKD)` to a
+/// call of `normalize` with the form as a string (#165).
+///
+/// Unit: `analyze()`
+/// Precondition: `RETURN Inf`, `RETURN NaN`, `RETURN normalize('a', NFKD)`.
+/// Expectation: Float literals; a two-argument `normalize` call ending in
+///              the string `NFKD`.
+#[test]
+fn analyze_keyword_literals() {
+    let float = |query: &str| match find_first_project_expression(&analyze(query).unwrap()) {
+        ExprKind::Literal(HirLiteral::Float(f)) => *f,
+        other => panic!("{query}: {other:?}"),
+    };
+    check!(float("RETURN Inf AS x") == f64::INFINITY);
+    check!(float("RETURN NaN AS x").is_nan());
+
+    let hir = analyze("RETURN normalize('a', NFKD) AS x").unwrap();
+    let ExprKind::FunctionCall { function, args, .. } = find_first_project_expression(&hir) else {
+        panic!("expected a function call");
+    };
+    check!(hir.arenas.functions.name_of(*function) == Some("normalize"));
+    check!(args.len() == 2);
+    check!(matches!(
+        &hir.arenas.expressions.get(args[1]).kind,
+        ExprKind::Literal(HirLiteral::String(s)) if s == "NFKD"
+    ));
+}
+
+/// The updating clauses before `FINISH` lower like those of a query without
+/// `RETURN`, followed by the `Finish` operation (#163).
+///
+/// Unit: `analyze()`
+/// Precondition: `SET` before `FINISH`, in a single-part and a multi-part query.
+/// Expectation: The last part has a `Set` operation and ends with `Finish`.
+#[test]
+fn analyze_updates_before_finish() {
+    use decypher::hir::ops::Operation;
+    for query in [
+        "MATCH (n) SET n.x = 1 FINISH",
+        "MATCH (n) WITH n SET n.x = 1 FINISH",
+    ] {
+        let hir = analyze(query).unwrap();
+        let ops = &hir.parts.last().unwrap().operations;
+        assert!(
+            ops.iter().any(|op| matches!(op, Operation::Set(_))),
+            "{query}: {ops:?}"
+        );
+        assert!(
+            matches!(ops.last(), Some(Operation::Finish)),
+            "{query}: {ops:?}"
+        );
+    }
+}
+
 /// `MATCH (n) SET n[$key] = $value RETURN n` lowers to a SetDynamicProperty item.
 ///
 /// Unit: `analyze()`

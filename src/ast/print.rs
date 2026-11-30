@@ -206,7 +206,13 @@ impl ToCypher for SinglePartBody {
                 }
                 Ok(())
             }
-            SinglePartBody::Finish(f) => f.write_cypher(w),
+            SinglePartBody::Finish { updating, finish } => {
+                for uc in updating {
+                    uc.write_cypher(w)?;
+                    write!(w, " ")?;
+                }
+                finish.write_cypher(w)
+            }
         }
     }
 }
@@ -918,6 +924,11 @@ impl ToCypher for Expression {
                 write!(w, "FROM ")?;
                 source.write_cypher(w)?;
                 write!(w, ")")
+            }
+            Expression::Normalize { source, form, .. } => {
+                write!(w, "normalize(")?;
+                source.write_cypher(w)?;
+                write!(w, ", {})", form.as_str())
             }
             Expression::IsNormalized {
                 operand,

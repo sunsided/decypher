@@ -428,7 +428,12 @@ impl<'cfg> LoweringContext<'cfg> {
                 }
                 return_clause.as_ref()
             }
-            SinglePartBody::Finish(_) => None,
+            SinglePartBody::Finish { updating, .. } => {
+                for uc in updating {
+                    self.lower_updating_clause(uc);
+                }
+                None
+            }
         };
         match ret {
             Some(ret) => self.lower_return(ret),
@@ -1254,6 +1259,24 @@ impl<'cfg> LoweringContext<'cfg> {
                 ExprKind::FunctionCall {
                     function,
                     args,
+                    distinct: false,
+                }
+            }
+            Expression::Normalize {
+                source, form, span, ..
+            } => {
+                // `normalize(s, NFKD)` evaluates as `normalize(s, 'NFKD')`.
+                let function =
+                    self.arenas
+                        .functions
+                        .intern_with_display("normalize", "normalize", Id);
+                let form = self.arenas.expressions.alloc(HirExpr {
+                    kind: ExprKind::Literal(HirLiteral::String(form.as_str().to_owned())),
+                    span: *span,
+                });
+                ExprKind::FunctionCall {
+                    function,
+                    args: vec![self.lower_expr(source), form],
                     distinct: false,
                 }
             }
