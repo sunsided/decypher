@@ -438,8 +438,9 @@ impl<'a> TypeChecker<'a> {
             Expression::Parameter(_)
             | Expression::PropertyLookup { .. }
             | Expression::CaseOperand { .. }
-            | Expression::Case(_)
-            | Expression::Reduce(_) => Ty::ANY,
+            | Expression::Case(_) => Ty::ANY,
+            Expression::Reduce(r) if r.predicate.is_some() => Ty::of(T::BOOLEAN),
+            Expression::Reduce(_) => Ty::ANY,
         }
     }
 

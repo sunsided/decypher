@@ -1070,6 +1070,7 @@ fn is_count_star(p: &Parser) -> bool {
 
 fn parse_atom(p: &mut Parser) {
     match p.current_kind() {
+        SyntaxKind::IDENT if at_all_reduce(p) => parse_all_reduce(p),
         SyntaxKind::INTEGER | SyntaxKind::FLOAT => {
             p.start_node(SyntaxKind::NUMBER_LITERAL);
             p.bump();
@@ -1995,6 +1996,36 @@ fn parse_reduce_expr(p: &mut Parser) {
     p.skip_trivia();
     expr_bp(p, Prec::MIN);
     p.skip_trivia();
+}
+
+/// Whether `allReduce(acc = …` (Cypher 25) starts here. Otherwise
+/// `allReduce(…)` is an ordinary call, which analysis reports.
+fn at_all_reduce(p: &Parser) -> bool {
+    p.at_bare_word("allReduce")
+        && nth_significant_kind(p, 1) == Some(SyntaxKind::L_PAREN)
+        && nth_significant_kind(p, 3) == Some(SyntaxKind::EQ)
+}
+
+/// `allReduce(acc = init, x IN list | step, predicate)` (Cypher 25): the
+/// `reduce` layout inside a `FUNCTION_INVOCATION`, then `COMMA` and the
+/// predicate.
+fn parse_all_reduce(p: &mut Parser) {
+    p.start_node(SyntaxKind::FUNCTION_INVOCATION);
+    p.start_node(SyntaxKind::FUNCTION_NAME);
+    p.start_node(SyntaxKind::SYMBOLIC_NAME);
+    p.bump();
+    p.builder.finish_node();
+    p.builder.finish_node();
+    p.skip_trivia();
+    p.bump(); // (
+    p.skip_trivia();
+    parse_reduce_expr(p);
+    p.expect(SyntaxKind::COMMA);
+    p.skip_trivia();
+    expr_bp(p, Prec::MIN);
+    p.skip_trivia();
+    p.expect(SyntaxKind::R_PAREN);
+    p.builder.finish_node();
 }
 
 /// Parses the name introduced by a local binding (`acc` in `acc = 0`, `x` in

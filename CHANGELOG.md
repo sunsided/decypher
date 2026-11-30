@@ -100,6 +100,10 @@ are marked **Breaking** below.
 
 ### Added
 
+- **Breaking:** Cypher 25's `allReduce(acc = init, x IN list | step,
+  predicate)`: a `ReduceExpression` with the new `predicate` field, and an
+  HIR `ExprKind::Reduce` with `predicate: Option<ExprId>`. `allReduce` with
+  other arguments stays an ordinary call (#183).
 - Cypher 25's `n IS [NOT] [LABELED] A` (printed as `n:A` or `NOT n:A`), and
   node and relationship patterns that start with `WHERE`: `(WHERE n.x > 1)`
   and `-[WHERE r.w > 0]->`. A variable named `where` still works where

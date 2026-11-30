@@ -2543,3 +2543,24 @@ fn rt_drop_and_show_names() {
         roundtrip(query);
     }
 }
+
+/// Cypher 25's `allReduce(acc = init, x IN list | step, predicate)` prints
+/// as written; with other arguments it stays an ordinary call (#183).
+///
+/// Unit: `ToCypher::to_cypher` / `parse`
+/// Precondition: `allReduce` with a predicate, `reduce`, `allReduce(1, 2)`
+///               and a variable named `allReduce`.
+/// Expectation: Each prints as written and round-trips.
+#[test]
+fn rt_all_reduce() {
+    for query in [
+        "RETURN allReduce(acc = 0, x IN [1, 2] | acc + x, acc < 10) AS a;",
+        "RETURN reduce(acc = 0, x IN [1, 2] | acc + x) AS a;",
+        "RETURN allReduce(1, 2) AS a;",
+        "WITH 1 AS allReduce RETURN allReduce;",
+    ] {
+        let emitted = decypher::parse(query).unwrap().to_cypher();
+        check!(emitted == query, "query: {query}");
+        roundtrip(query);
+    }
+}

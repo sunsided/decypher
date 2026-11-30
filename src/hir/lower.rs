@@ -1622,12 +1622,17 @@ impl<'cfg> LoweringContext<'cfg> {
                     BindingKind::ComprehensionVar,
                     r.variable.name.span,
                 );
-                let expression = self.with_local_names(
+                let (expression, predicate) = self.with_local_names(
                     [
                         r.accumulator.name.name.clone(),
                         r.variable.name.name.clone(),
                     ],
-                    |this| this.lower_expr(&r.expression),
+                    |this| {
+                        (
+                            this.lower_expr(&r.expression),
+                            r.predicate.as_deref().map(|p| this.lower_expr(p)),
+                        )
+                    },
                 );
                 self.scope_stack.pop_scope();
                 ExprKind::Reduce {
@@ -1636,6 +1641,7 @@ impl<'cfg> LoweringContext<'cfg> {
                     variable,
                     list,
                     expression,
+                    predicate,
                 }
             }
             Expression::Parenthesized {

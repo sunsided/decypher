@@ -1363,7 +1363,12 @@ impl ToCypher for PatternComprehension {
 
 impl ToCypher for ReduceExpression {
     fn write_cypher(&self, w: &mut dyn fmt::Write) -> fmt::Result {
-        write!(w, "reduce(")?;
+        let name = if self.predicate.is_some() {
+            "allReduce"
+        } else {
+            "reduce"
+        };
+        write!(w, "{name}(")?;
         self.accumulator.write_cypher(w)?;
         write!(w, " = ")?;
         self.init.write_cypher(w)?;
@@ -1373,6 +1378,10 @@ impl ToCypher for ReduceExpression {
         self.list.write_cypher(w)?;
         write!(w, " | ")?;
         self.expression.write_cypher(w)?;
+        if let Some(predicate) = &self.predicate {
+            write!(w, ", ")?;
+            predicate.write_cypher(w)?;
+        }
         write!(w, ")")
     }
 }

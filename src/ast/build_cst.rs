@@ -2374,7 +2374,7 @@ fn build_function_invocation(f: FunctionInvocation) -> Result<ast_c::Expression>
     let star = f.star_token().is_some();
 
     if let (Some(acc), [name]) = (f.reduce_accumulator(), name_parts.as_slice())
-        && name.name.eq_ignore_ascii_case("reduce")
+        && (name.name.eq_ignore_ascii_case("reduce") || name.name.eq_ignore_ascii_case("allReduce"))
     {
         return build_reduce(&f, acc, sp);
     }
@@ -2688,6 +2688,7 @@ fn build_reduce(
         .map(build_expression)
         .transpose()?
         .ok_or_else(|| internal("missing expression in reduce", sp))?;
+    let predicate = f.all_reduce_predicate().map(build_expression).transpose()?;
     Ok(ast_c::Expression::Reduce(Box::new(
         ast_c::ReduceExpression {
             accumulator,
@@ -2695,6 +2696,7 @@ fn build_reduce(
             variable,
             list: Box::new(list),
             expression: Box::new(expression),
+            predicate: predicate.map(Box::new),
             span: sp,
         },
     )))
