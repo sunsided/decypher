@@ -2497,6 +2497,16 @@ fn parse_pattern_element_unguarded(p: &mut Parser) {
                     p.skip_trivia();
                 }
             }
+            p.skip_trivia();
+            // `((a)-->(b) WHERE a.x < b.x)` (Neo4j's `parenthesizedPath`).
+            if p.at(SyntaxKind::KW_WHERE) {
+                p.start_node(SyntaxKind::WHERE_CLAUSE);
+                p.bump();
+                p.skip_trivia();
+                expr_bp(p, Prec::MIN);
+                p.builder.finish_node();
+                p.skip_trivia();
+            }
             p.expect(SyntaxKind::R_PAREN);
         } else {
             // Regular node pattern with optional chains

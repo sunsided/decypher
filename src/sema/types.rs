@@ -169,7 +169,7 @@ impl<'a> TypeChecker<'a> {
                     self.bind_node(&chain.node);
                 }
             }
-            PatternElement::Parenthesized(inner) => self.bind_element(inner),
+            PatternElement::Parenthesized { element: inner, .. } => self.bind_element(inner),
             // Variables of a quantified path pattern are lists; not tracked.
             PatternElement::Quantified { .. } => {}
             PatternElement::Sequence(elements) => {

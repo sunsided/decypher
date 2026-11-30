@@ -107,8 +107,15 @@ pub enum PatternElement {
         /// Zero or more relationship/node extensions.
         chains: Vec<PatternElementChain>,
     },
-    /// A parenthesized subpattern `(element)`.
-    Parenthesized(Box<PatternElement>),
+    /// A parenthesized subpattern `(element WHERE predicate)`, kept in the
+    /// AST only when it has a `WHERE`; plain parentheses are dropped.
+    Parenthesized {
+        /// The subpattern.
+        element: Box<PatternElement>,
+        /// The `WHERE` predicate: checked on each repetition when the group
+        /// is quantified, and on the match otherwise.
+        where_clause: Option<Box<Expression>>,
+    },
     /// A quantified pattern `element{n,m}`.
     Quantified {
         /// The repeated sub-element.

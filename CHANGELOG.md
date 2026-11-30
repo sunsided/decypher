@@ -8,6 +8,16 @@ are marked **Breaking** below.
 
 ## [Unreleased]
 
+### Added
+
+- **Breaking:** `WHERE` inside a parenthesized path (Neo4j's
+  `parenthesizedPath`): `((a)-[:R]->(b) WHERE a.v < b.v)+` and
+  `((a)-->(b) WHERE …)`. `PatternElement::Parenthesized` is now
+  `{ element, where_clause }` and is kept only when it has a `WHERE`; the
+  HIR's `GraphPattern` gains `predicates`, which hold per repetition in the
+  inner pattern of a quantified group, and which a `MATCH` moves into its
+  own `predicates` otherwise (#171).
+
 ### Fixed
 
 - **Breaking:** `FINISH` keeps the updating clauses before it. Before,

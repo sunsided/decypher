@@ -720,7 +720,7 @@ fn bind_node_pattern(
                 bind_node(scopes, &chain.node, false, kind, creating, errors);
             }
         }
-        PatternElement::Parenthesized(inner) => {
+        PatternElement::Parenthesized { element: inner, .. } => {
             bind_node_pattern(scopes, inner, kind, creating, errors);
         }
         PatternElement::Quantified { element, .. } => {
@@ -759,7 +759,7 @@ pub(crate) fn element_variables(element: &PatternElement) -> Vec<&crate::ast::na
                 .flatten()
                 .collect()
         }
-        PatternElement::Parenthesized(inner)
+        PatternElement::Parenthesized { element: inner, .. }
         | PatternElement::Quantified { element: inner, .. } => element_variables(inner),
         PatternElement::Sequence(elements) => elements.iter().flat_map(element_variables).collect(),
     }

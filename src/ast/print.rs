@@ -689,9 +689,16 @@ impl ToCypher for PatternElement {
                 }
                 Ok(())
             }
-            PatternElement::Parenthesized(inner) => {
+            PatternElement::Parenthesized {
+                element,
+                where_clause,
+            } => {
                 write!(w, "(")?;
-                inner.write_cypher(w)?;
+                element.write_cypher(w)?;
+                if let Some(predicate) = where_clause {
+                    write!(w, " WHERE ")?;
+                    predicate.write_cypher(w)?;
+                }
                 write!(w, ")")
             }
             PatternElement::Quantified {
@@ -699,7 +706,7 @@ impl ToCypher for PatternElement {
                 quantifier,
                 ..
             } => {
-                if matches!(element.as_ref(), PatternElement::Parenthesized(_)) {
+                if matches!(element.as_ref(), PatternElement::Parenthesized { .. }) {
                     element.write_cypher(w)?;
                 } else {
                     write!(w, "(")?;

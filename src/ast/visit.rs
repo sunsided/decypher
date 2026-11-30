@@ -1352,8 +1352,14 @@ pub fn walk_pattern_element<'ast, V: Visit<'ast>>(v: &mut V, node: &'ast Pattern
                 v.visit_pattern_element_chain(c);
             }
         }
-        PatternElement::Parenthesized(inner) => {
-            v.visit_pattern_element(inner);
+        PatternElement::Parenthesized {
+            element,
+            where_clause,
+        } => {
+            v.visit_pattern_element(element);
+            if let Some(predicate) = where_clause {
+                v.visit_expression(predicate);
+            }
         }
         PatternElement::Quantified {
             element,
@@ -1998,8 +2004,14 @@ pub fn walk_pattern_element_mut<V: VisitMut>(v: &mut V, node: &mut PatternElemen
                 v.visit_pattern_element_chain(c);
             }
         }
-        PatternElement::Parenthesized(inner) => {
-            v.visit_pattern_element(inner);
+        PatternElement::Parenthesized {
+            element,
+            where_clause,
+        } => {
+            v.visit_pattern_element(element);
+            if let Some(predicate) = where_clause {
+                v.visit_expression(predicate);
+            }
         }
         PatternElement::Quantified {
             element,
