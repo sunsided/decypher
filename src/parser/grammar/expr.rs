@@ -3,26 +3,34 @@ use crate::parser::Parser;
 use crate::syntax::SyntaxKind;
 use std::borrow::Cow;
 
-/// Precedence levels for Pratt parsing (lowest to highest).
+/// Precedence levels for Pratt parsing (lowest to highest). The printer
+/// uses the same levels to decide where a built expression needs
+/// parentheses.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-struct Prec(u8);
+pub(crate) struct Prec(u8);
 
 impl Prec {
-    const MIN: Self = Self(0);
-    const OR: Self = Self(1);
-    const XOR: Self = Self(2);
-    const AND: Self = Self(3);
-    const NOT: Self = Self(4);
-    const COMPARISON: Self = Self(5);
+    pub(crate) const MIN: Self = Self(0);
+    pub(crate) const OR: Self = Self(1);
+    pub(crate) const XOR: Self = Self(2);
+    pub(crate) const AND: Self = Self(3);
+    pub(crate) const NOT: Self = Self(4);
+    pub(crate) const COMPARISON: Self = Self(5);
     /// `IN`, `STARTS WITH` / `ENDS WITH` / `CONTAINS` and the `IS …`
     /// predicates: looser than arithmetic (`[1]+2 IN [3]+4` tests `[1, 2]`),
     /// tighter than comparison (`a = b IS NULL` is `a = (b IS NULL)`).
-    const PREDICATE: Self = Self(6);
-    const ADD_SUB: Self = Self(7);
-    const MUL_DIV_MOD: Self = Self(8);
-    const POWER: Self = Self(9);
-    const UNARY_ADD_SUB: Self = Self(10);
-    const POSTFIX: Self = Self(11);
+    pub(crate) const PREDICATE: Self = Self(6);
+    pub(crate) const ADD_SUB: Self = Self(7);
+    pub(crate) const MUL_DIV_MOD: Self = Self(8);
+    pub(crate) const POWER: Self = Self(9);
+    pub(crate) const UNARY_ADD_SUB: Self = Self(10);
+    pub(crate) const POSTFIX: Self = Self(11);
+
+    /// The level just above this one: where the right operand of a
+    /// left-associative operator at this level is parsed.
+    pub(crate) const fn next(self) -> Self {
+        Self(self.0 + 1)
+    }
 }
 
 fn expr_bp(p: &mut Parser, min_bp: Prec) {
@@ -181,7 +189,7 @@ fn parse_infix_tail(p: &mut Parser, bp: Prec) {
 
     // Every infix operator is left-associative, `^` included (openCypher:
     // `2 ^ 3 ^ 2` is `(2 ^ 3) ^ 2`).
-    expr_bp(p, Prec(bp.0 + 1));
+    expr_bp(p, bp.next());
     p.builder.finish_node();
 }
 

@@ -33,6 +33,7 @@ use crate::ast::pattern::*;
 use crate::ast::procedure::*;
 use crate::ast::query::*;
 use crate::ast::schema::*;
+use crate::parser::grammar::expr::Prec;
 
 pub trait ToCypher {
     /// Serialise this AST node to a Cypher string.
@@ -1146,7 +1147,7 @@ impl ToCypher for Expression {
             Expression::Variable(v) => v.write_cypher(w),
             Expression::Parameter(p) => p.write_cypher(w),
             Expression::PropertyLookup { base, property, .. } => {
-                base.write_cypher(w)?;
+                write_left(base, Prec::POSTFIX, w)?;
                 write!(w, ".")?;
                 property.write_cypher(w)
             }
@@ -1154,28 +1155,37 @@ impl ToCypher for Expression {
                 write_node_labels(w, base, labels, false)
             }
             Expression::BinaryOp { op, lhs, rhs, .. } => {
-                lhs.write_cypher(w)?;
+                let level = binary_level(*op);
+                write_left(lhs, level, w)?;
                 write!(w, " ")?;
                 op.write_cypher(w)?;
                 write!(w, " ")?;
-                rhs.write_cypher(w)
+                write_right(rhs, level.next(), w)
             }
             Expression::UnaryOp { op, operand, .. } => {
                 op.write_cypher(w)?;
-                operand.write_cypher(w)
+                write_right(operand, unary_level(*op), w)
             }
             Expression::Comparison { lhs, operators, .. } => {
-                lhs.write_cypher(w)?;
-                for (cop, rhs) in operators {
+                let (level, slot) = comparison_levels(operators);
+                // `a = b` on the left of another `=` would join its chain
+                // (`a = b = c`), so it keeps its parentheses.
+                let joins_chain = level == Prec::COMPARISON && is_relational_chain(lhs);
+                write_wrapped(lhs, joins_chain || !left_fits(lhs, level), w)?;
+                for (i, (cop, rhs)) in operators.iter().enumerate() {
                     write!(w, " ")?;
                     cop.write_cypher(w)?;
                     write!(w, " ")?;
-                    rhs.write_cypher(w)?;
+                    if i + 1 < operators.len() {
+                        write_wrapped(rhs, !fits_slot(rhs, slot) || !left_fits(rhs, level), w)?;
+                    } else {
+                        write_right(rhs, slot, w)?;
+                    }
                 }
                 Ok(())
             }
             Expression::ListIndex { list, index, .. } => {
-                list.write_cypher(w)?;
+                write_left(list, Prec::POSTFIX, w)?;
                 write!(w, "[")?;
                 index.write_cypher(w)?;
                 write!(w, "]")
@@ -1183,7 +1193,7 @@ impl ToCypher for Expression {
             Expression::ListSlice {
                 list, start, end, ..
             } => {
-                list.write_cypher(w)?;
+                write_left(list, Prec::POSTFIX, w)?;
                 write!(w, "[")?;
                 if let Some(s) = start {
                     s.write_cypher(w)?;
@@ -1195,9 +1205,9 @@ impl ToCypher for Expression {
                 write!(w, "]")
             }
             Expression::In { lhs, rhs, .. } => {
-                lhs.write_cypher(w)?;
+                write_left(lhs, Prec::PREDICATE, w)?;
                 write!(w, " IN ")?;
-                rhs.write_cypher(w)
+                write_right(rhs, Prec::ADD_SUB, w)
             }
             Expression::Trim {
                 spec,
@@ -1228,7 +1238,7 @@ impl ToCypher for Expression {
                 form,
                 ..
             } => {
-                operand.write_cypher(w)?;
+                write_left(operand, Prec::PREDICATE, w)?;
                 write!(w, " IS ")?;
                 if *negated {
                     write!(w, "NOT ")?;
@@ -1244,7 +1254,7 @@ impl ToCypher for Expression {
                 type_name,
                 ..
             } => {
-                operand.write_cypher(w)?;
+                write_left(operand, Prec::PREDICATE, w)?;
                 write!(w, " IS ")?;
                 if *negated {
                     write!(w, "NOT ")?;
@@ -1254,7 +1264,7 @@ impl ToCypher for Expression {
             Expression::IsNull {
                 operand, negated, ..
             } => {
-                operand.write_cypher(w)?;
+                write_left(operand, Prec::PREDICATE, w)?;
                 if *negated {
                     write!(w, " IS NOT NULL")
                 } else {
@@ -2398,13 +2408,24 @@ fn write_node_labels(
     if labels.is_empty() {
         return base.write_cypher(w);
     }
-    let base_is_check = matches!(base, Expression::NodeLabels { .. });
-    if !force_is && !base_is_check && binds_like_postfix(base) {
+    if !force_is && labels_print_postfix(base) {
         base.write_cypher(w)?;
         return write_chain(w, labels);
     }
+    // `WHEN IS A:B` of a `CASE x`: the operand prints as nothing, so the
+    // inner check must take the `IS` form.
+    if let Expression::NodeLabels {
+        base: inner_base,
+        labels: inner_labels,
+        ..
+    } = base
+        && starts_with_case_operand(inner_base)
+    {
+        write_node_labels(w, inner_base, inner_labels, true)?;
+        return write_chain(w, labels);
+    }
     if let [label] = labels {
-        base.write_cypher(w)?;
+        write_left(base, Prec::PREDICATE, w)?;
         write!(w, " IS ")?;
         return label.write_cypher(w);
     }
@@ -2420,30 +2441,178 @@ fn write_node_labels(
     // Several labels on an operator expression: the parser attaches a `:`
     // chain to the last operand instead, so this does not come from parsing.
     let (first, rest) = labels.split_first().ok_or(fmt::Error)?;
-    base.write_cypher(w)?;
+    write_left(base, Prec::PREDICATE, w)?;
     write!(w, " IS ")?;
     first.write_cypher(w)?;
     write_chain(w, rest)
 }
 
-/// Whether a postfix `:Label` printed after `expr` attaches to all of it:
-/// an atom, a call, a property lookup or an index, and the postfix
-/// predicates `IS NULL`, `IS :: T` and `IS NORMALIZED`, after which the
-/// parser keeps reading postfix operators (`x IS NULL:A` checks the
-/// predicate), and a relationship pattern, whose `:` chain applies to the
-/// whole pattern. Not an operator expression, whose last operand would take
-/// the label, and not a negative number literal (printed with a `-`).
-fn binds_like_postfix(expr: &Expression) -> bool {
+/// Whether the labels of a check on `base` print as a postfix `:` chain
+/// (`n:A`) rather than with `IS` (`a + b IS A`): the base takes a postfix
+/// operator as a whole, is not itself a label check, and is not the empty
+/// operand of `CASE x WHEN IS A`.
+fn labels_print_postfix(base: &Expression) -> bool {
+    !matches!(
+        base,
+        Expression::NodeLabels { .. } | Expression::CaseOperand { .. }
+    ) && left_fits(base, Prec::POSTFIX)
+}
+
+/// Whether `expr` is a label check whose innermost base is the empty operand
+/// of an extended `CASE` alternative.
+fn starts_with_case_operand(expr: &Expression) -> bool {
     match expr {
-        Expression::Literal(Literal::Number { value, .. }) => match value {
-            NumberLiteral::Integer(i) => *i >= 0,
-            NumberLiteral::Float(f) => f.is_sign_positive(),
-        },
-        Expression::BinaryOp { .. }
-        | Expression::UnaryOp { .. }
-        | Expression::Comparison { .. }
-        | Expression::In { .. }
-        | Expression::NodeLabels { .. } => false,
-        _ => true,
+        Expression::CaseOperand { .. } => true,
+        Expression::NodeLabels { base, .. } => starts_with_case_operand(base),
+        _ => false,
     }
+}
+
+/// Writes `expr`, in parentheses when `wrap` is set.
+fn write_wrapped(expr: &Expression, wrap: bool, w: &mut dyn fmt::Write) -> fmt::Result {
+    if wrap {
+        write!(w, "(")?;
+        expr.write_cypher(w)?;
+        write!(w, ")")
+    } else {
+        expr.write_cypher(w)
+    }
+}
+
+/// Writes `expr` as the left operand of an operator at `level`, which follows
+/// it; see [`left_fits`].
+fn write_left(expr: &Expression, level: Prec, w: &mut dyn fmt::Write) -> fmt::Result {
+    write_wrapped(expr, !left_fits(expr, level), w)
+}
+
+/// Writes `expr` as the last operand of its parent, which the parser reads
+/// at `slot`; see [`fits_slot`].
+fn write_right(expr: &Expression, slot: Prec, w: &mut dyn fmt::Write) -> fmt::Result {
+    write_wrapped(expr, !fits_slot(expr, slot), w)
+}
+
+/// The level of an infix operator. Every infix operator is
+/// left-associative, `^` included.
+fn binary_level(op: BinaryOperator) -> Prec {
+    match op {
+        BinaryOperator::Or => Prec::OR,
+        BinaryOperator::Xor => Prec::XOR,
+        BinaryOperator::And => Prec::AND,
+        BinaryOperator::Add | BinaryOperator::Subtract | BinaryOperator::Concat => Prec::ADD_SUB,
+        BinaryOperator::Multiply | BinaryOperator::Divide | BinaryOperator::Modulo => {
+            Prec::MUL_DIV_MOD
+        }
+        BinaryOperator::Power => Prec::POWER,
+    }
+}
+
+/// The level at which the parser reads the operand of a prefix operator.
+fn unary_level(op: UnaryOperator) -> Prec {
+    match op {
+        UnaryOperator::Not => Prec::NOT,
+        UnaryOperator::Negate | UnaryOperator::Plus => Prec::UNARY_ADD_SUB,
+    }
+}
+
+/// The level of a comparison and the level its right operands are read at:
+/// `STARTS WITH`, `ENDS WITH` and `CONTAINS` are predicates whose right side
+/// is additive (`a STARTS WITH b + c`), the others are comparisons.
+// shortcut: a chain mixing a string operator with others is not produced by
+// the parser and prints at the level of its first operator; handle it if a
+// rewrite ever builds one.
+fn comparison_levels(operators: &[(ComparisonOperator, Box<Expression>)]) -> (Prec, Prec) {
+    match operators.first() {
+        Some((
+            ComparisonOperator::StartsWith
+            | ComparisonOperator::EndsWith
+            | ComparisonOperator::Contains,
+            _,
+        )) => (Prec::PREDICATE, Prec::ADD_SUB),
+        _ => (Prec::COMPARISON, Prec::PREDICATE),
+    }
+}
+
+/// Whether `expr` is a chain of `=`, `<>`, `<`, `>`, `<=` and `>=`, which a
+/// following one of these operators would extend instead of comparing.
+fn is_relational_chain(expr: &Expression) -> bool {
+    match expr {
+        Expression::Comparison { operators, .. } => operators.iter().all(|(op, _)| {
+            matches!(
+                op,
+                ComparisonOperator::Eq
+                    | ComparisonOperator::Ne
+                    | ComparisonOperator::Lt
+                    | ComparisonOperator::Gt
+                    | ComparisonOperator::Le
+                    | ComparisonOperator::Ge
+            )
+        }),
+        _ => false,
+    }
+}
+
+/// The level of `expr`'s outermost operator, or `None` for an atom, which
+/// fits anywhere.
+fn level(expr: &Expression) -> Option<Prec> {
+    match expr {
+        Expression::BinaryOp { op, .. } => Some(binary_level(*op)),
+        Expression::UnaryOp { op, .. } => Some(unary_level(*op)),
+        Expression::Literal(Literal::Number { value, .. }) if is_negative(value) => {
+            Some(Prec::UNARY_ADD_SUB)
+        }
+        Expression::Comparison { operators, .. } => Some(comparison_levels(operators).0),
+        Expression::In { .. }
+        | Expression::IsNull { .. }
+        | Expression::IsTyped { .. }
+        | Expression::IsNormalized { .. } => Some(Prec::PREDICATE),
+        Expression::NodeLabels { base, .. } if !labels_print_postfix(base) => Some(Prec::PREDICATE),
+        Expression::NodeLabels { .. }
+        | Expression::PropertyLookup { .. }
+        | Expression::ListIndex { .. }
+        | Expression::ListSlice { .. } => Some(Prec::POSTFIX),
+        _ => None,
+    }
+}
+
+/// Whether a number literal prints with a leading `-`.
+fn is_negative(value: &NumberLiteral) -> bool {
+    match value {
+        NumberLiteral::Integer(i) => *i < 0,
+        NumberLiteral::Float(f) => f.is_sign_negative() && !f.is_nan(),
+    }
+}
+
+/// Whether `expr`, printed bare as the last operand of its parent, stays
+/// whole when the parser reads it at `slot`. A prefix operator always does:
+/// the parser takes one wherever an operand starts (`1 + NOT x`).
+fn fits_slot(expr: &Expression, slot: Prec) -> bool {
+    match expr {
+        Expression::UnaryOp { .. } => true,
+        Expression::Literal(Literal::Number { value, .. }) if is_negative(value) => true,
+        _ => level(expr).is_none_or(|l| l >= slot),
+    }
+}
+
+/// Whether `expr`, printed bare before an operator at `level`, stays its
+/// left operand. The operator goes to the innermost operand still open on
+/// `expr`'s right edge whose slot admits it (`a + b * c` takes `* c` into
+/// `b`), so every such slot must be above `level`. A closed form (`x IS
+/// NULL`, `n.p`, an atom) leaves nothing open: the parser keeps reading
+/// operators after it (`x IS NULL + 1` adds to the predicate).
+fn left_fits(expr: &Expression, level: Prec) -> bool {
+    let (operand, slot) = match expr {
+        Expression::BinaryOp { op, rhs, .. } => (rhs.as_ref(), binary_level(*op).next()),
+        Expression::UnaryOp { op, operand, .. } => (operand.as_ref(), unary_level(*op)),
+        // `-5` is read as `-` before `5`.
+        Expression::Literal(Literal::Number { value, .. }) if is_negative(value) => {
+            return level < Prec::UNARY_ADD_SUB;
+        }
+        Expression::Comparison { operators, .. } => match operators.last() {
+            Some((_, rhs)) => (rhs.as_ref(), comparison_levels(operators).1),
+            None => return true,
+        },
+        Expression::In { rhs, .. } => (rhs.as_ref(), Prec::ADD_SUB),
+        _ => return true,
+    };
+    level < slot && (!fits_slot(operand, slot) || left_fits(operand, level))
 }

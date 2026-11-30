@@ -2889,3 +2889,135 @@ fn rt_local_definitions() {
         [decypher::ast::QueryBody::SingleQuery(_)]
     ));
 }
+
+/// The AST as JSON without source positions and source text (`raw`,
+/// `expression_text`), which differ between a built and a parsed tree.
+#[cfg(feature = "serde")]
+fn shape(query: &decypher::Query) -> serde_json::Value {
+    fn strip(value: &mut serde_json::Value) {
+        match value {
+            serde_json::Value::Object(fields) => {
+                fields.retain(|key, _| {
+                    !key.ends_with("span") && key != "raw" && key != "expression_text"
+                });
+                fields.values_mut().for_each(strip);
+            }
+            serde_json::Value::Array(items) => items.iter_mut().for_each(strip),
+            _ => {}
+        }
+    }
+    let mut value = serde_json::to_value(query).expect("the AST serialises");
+    strip(&mut value);
+    value
+}
+
+/// Removes every `Parenthesized` node, as an AST built in code has none.
+#[cfg(feature = "serde")]
+struct Unparenthesize;
+
+#[cfg(feature = "serde")]
+impl decypher::ast::visit::VisitMut for Unparenthesize {
+    fn visit_expression(&mut self, node: &mut decypher::ast::expr::Expression) {
+        while let decypher::ast::expr::Expression::Parenthesized { expression, .. } = node {
+            let inner = std::mem::replace(
+                expression.as_mut(),
+                decypher::ast::expr::Expression::CountStar {
+                    span: decypher::error::Span::new(0, 0),
+                },
+            );
+            *node = inner;
+        }
+        decypher::ast::visit::walk_expression_mut(self, node);
+    }
+}
+
+/// Parses `query` and drops its `Parenthesized` nodes.
+#[cfg(feature = "serde")]
+fn unparenthesized(query: &str) -> decypher::Query {
+    use decypher::ast::visit::VisitMut;
+    let mut ast = parse(query).unwrap_or_else(|e| panic!("{query}: {e}"));
+    Unparenthesize.visit_query(&mut ast);
+    ast
+}
+
+/// An expression tree without `Parenthesized` nodes prints with the
+/// parentheses its structure needs.
+///
+/// Unit: `ToCypher for Expression`
+/// Precondition: Queries whose parentheses carry meaning, with every
+/// `Parenthesized` node removed from the AST, as when a tool builds it.
+/// Expectation: The printed query parses back, after the same removal, to
+/// the same structure; a closed form such as `x IS NULL` stays bare on the
+/// left of `+`, as the parser reads it.
+#[cfg(feature = "serde")]
+#[test]
+fn rt_precedence_without_parenthesized_nodes() {
+    for (query, printed) in [
+        ("RETURN NOT (a OR b) AS x", "RETURN NOT (a OR b) AS x;"),
+        ("RETURN (a + b) * c AS x", "RETURN (a + b) * c AS x;"),
+        ("RETURN -(2 ^ 2) AS x", "RETURN -(2 ^ 2) AS x;"),
+        ("RETURN 1 - (2 - 3) AS x", "RETURN 1 - (2 - 3) AS x;"),
+        ("RETURN 2 ^ (3 ^ 2) AS x", "RETURN 2 ^ (3 ^ 2) AS x;"),
+        ("RETURN (a + b).p AS x", "RETURN (a + b).p AS x;"),
+        ("RETURN (-x)[0] AS x", "RETURN (-x)[0] AS x;"),
+        (
+            "RETURN (a AND b) IS NULL AS x",
+            "RETURN (a AND b) IS NULL AS x;",
+        ),
+        (
+            "RETURN (NOT a) IS NULL AS x",
+            "RETURN (NOT a) IS NULL AS x;",
+        ),
+        ("RETURN a IN (b = c) AS x", "RETURN a IN (b = c) AS x;"),
+        ("RETURN (a = b) = c AS x", "RETURN (a = b) = c AS x;"),
+        ("RETURN a = (b = c) AS x", "RETURN a = (b = c) AS x;"),
+        ("RETURN (a < b) < c AS x", "RETURN (a < b) < c AS x;"),
+        (
+            "RETURN (a + NOT b) = c AS x",
+            "RETURN (a + NOT b) = c AS x;",
+        ),
+        ("RETURN (a AND b):A AS x", "RETURN (a AND b) IS A AS x;"),
+        (
+            "RETURN a STARTS WITH (b STARTS WITH c) AS x",
+            "RETURN a STARTS WITH (b STARTS WITH c) AS x;",
+        ),
+        ("RETURN (a OR b) XOR c AS x", "RETURN (a OR b) XOR c AS x;"),
+        (
+            "RETURN 1 + (x IS NULL) AS x",
+            "RETURN 1 + (x IS NULL) AS x;",
+        ),
+        ("RETURN (x IS NULL) + 1 AS x", "RETURN x IS NULL + 1 AS x;"),
+        ("RETURN a + (b * c) AS x", "RETURN a + b * c AS x;"),
+        (
+            "RETURN (-9223372036854775808)[0] AS x",
+            "RETURN (-9223372036854775808)[0] AS x;",
+        ),
+    ] {
+        let ast = unparenthesized(query);
+        let emitted = ast.to_cypher();
+        check!(emitted == printed, "query: {query}");
+        let reparsed = unparenthesized(&emitted);
+        check!(shape(&ast) == shape(&reparsed), "query: {query}");
+    }
+}
+
+/// A label check in an extended `CASE` alternative prints with `IS`.
+///
+/// Unit: `ToCypher for CaseExpression`
+/// Precondition: `CASE n WHEN IS A …` with one label, a `:` chain after the
+/// first label, a disjunction and two checks in one `WHEN`.
+/// Expectation: Each prints as written (`WHEN :A` does not parse) and
+/// round-trips.
+#[test]
+fn rt_case_when_is_label() {
+    for query in [
+        "MATCH (n) RETURN CASE n WHEN IS A THEN 1 END AS x;",
+        "MATCH (n) RETURN CASE n WHEN IS A:B THEN 1 END AS x;",
+        "MATCH (n) RETURN CASE n WHEN IS A:B:C THEN 1 END AS x;",
+        "MATCH (n) RETURN CASE n WHEN IS A|B THEN 1 END AS x;",
+        "MATCH (n) RETURN CASE n WHEN IS A THEN 1 WHEN IS B THEN 1 END AS x;",
+    ] {
+        check!(parse(query).unwrap().to_cypher() == query);
+        roundtrip(query);
+    }
+}

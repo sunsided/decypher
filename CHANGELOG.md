@@ -30,6 +30,14 @@ are marked **Breaking** below.
 
 ### Fixed
 
+- `to_cypher` puts parentheses where an AST built or rewritten in code
+  needs them: `Not(Or(a, b))` prints `NOT (a OR b)`, not `NOT a OR b`, and
+  likewise for operands of arithmetic, `^`, comparisons, `IN`, the `IS`
+  predicates and postfix bases (`(-x)[0]`, `(-9223372036854775808)[0]`).
+  The rules follow the parser's precedence levels, so a parsed query prints
+  exactly as before.
+- `CASE x WHEN IS A THEN …` prints its label check as `WHEN IS A`; it
+  printed `WHEN :A`, which does not parse.
 - **Breaking:** a local function or procedure name may be defined only once
   per query, as in Neo4j: a second `DEFINE FUNCTION` or `DEFINE PROCEDURE`
   of the same name is a `DuplicateLocalDefinition` error, also in a nested
