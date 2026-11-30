@@ -1766,6 +1766,12 @@ fn rt_insert_and_nodetach() {
             "WITH 1 AS insert RETURN insert;",
             "WITH 1 AS insert RETURN insert;",
         ),
+        // An alias named `insert` in front of a pattern stays an alias.
+        (
+            "MATCH (n) WITH n AS insert MATCH (insert)--(m) RETURN m;",
+            "MATCH (n) WITH n AS insert MATCH (insert)--(m) RETURN m;",
+        ),
+        ("INSERT p = (a:A)-[:R]->(b);", "INSERT p = (a:A)-[:R]->(b);"),
     ] {
         let emitted = decypher::parse(query).unwrap().to_cypher();
         check!(emitted == printed, "query: {query}");
