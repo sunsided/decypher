@@ -2474,6 +2474,13 @@ fn rt_is_labeled_and_pattern_where() {
             "MATCH (n)-[WHERE {w: 1}.w = 1]->(m) RETURN n;",
             "MATCH (n)-[WHERE {w: 1}.w = 1]->(m) RETURN n;",
         ),
+        // A label named `NOT` sits inside the label expression and negates
+        // nothing.
+        ("MATCH (n IS NOT) RETURN n;", "MATCH (n:`NOT`) RETURN n;"),
+        (
+            "MATCH (n) WHERE n:NOT RETURN n;",
+            "MATCH (n) WHERE n:`NOT` RETURN n;",
+        ),
         (
             "MATCH (n) WHERE n IS NOT A&!(B) RETURN n;",
             "MATCH (n) WHERE NOT n:A&!(B) RETURN n;",
