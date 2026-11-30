@@ -1750,6 +1750,9 @@ fn rt_optional_call() {
         "MATCH (n) OPTIONAL CALL db.labels() YIELD label RETURN n, label;",
         "MATCH (n) OPTIONAL CALL { WITH n MATCH (n)-->(m) RETURN m } RETURN n, m;",
         "OPTIONAL CALL db.labels();",
+        // `OPTIONAL CALL (` is a subquery scope; a procedure has a name.
+        "MATCH (n) OPTIONAL CALL (n) { MATCH (n)-->(m) RETURN m } RETURN m;",
+        "OPTIONAL CALL db.labels() YIELD label WHERE label <> 'A' RETURN label;",
         "MATCH (n) OPTIONAL MATCH (n)-->(m) RETURN m;",
     ] {
         roundtrip(query);
