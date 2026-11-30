@@ -166,24 +166,34 @@ fn parse_infix_tail(p: &mut Parser, bp: Prec) {
     p.builder.finish_node();
 }
 
-/// `trim([BOTH | LEADING | TRAILING] [character] FROM source)`, or the
-/// plain `trim(source)` arguments. `BOTH`, `LEADING` and `TRAILING` are not
-/// reserved: they only start a `TRIM_SPEC` when `FROM` follows, or when the
-/// call has a `FROM` of its own and the next token can start the character
-/// (`trim(LEADING null FROM s)`, `trim(BOTH 1 FROM s)`). So `trim(both)`
-/// still trims the variable `both`, and `trim(both.x FROM s)` trims by its
-/// property.
+/// `trim([[BOTH | LEADING | TRAILING] [character] FROM] source)`, or the
+/// plain comma-separated arguments. `BOTH`, `LEADING`, `TRAILING` and `FROM`
+/// are not reserved: they are keywords only where something follows that does
+/// not continue an expression, so `trim(both)`, `trim(leading + x)` and
+/// `trim(from.name)` still read the variables. A spec word followed by `(` or
+/// `[` is read as a call or an index, also where a `FROM` comes further on.
+/// A leading `FROM` takes a `(`, but `trim(from[0])` stays an index into
+/// `from`.
 fn parse_trim_arguments(p: &mut Parser) {
     let is_spec = ["BOTH", "LEADING", "TRAILING"]
         .iter()
         .any(|spec| current_text(p).eq_ignore_ascii_case(spec))
-        && trim_spec_follows(p);
+        && match peek_kinds(p).next() {
+            Some(SyntaxKind::L_PAREN | SyntaxKind::L_BRACKET) | None => false,
+            Some(next) => !continues_expression(next),
+        };
     if is_spec {
         p.start_node(SyntaxKind::TRIM_SPEC);
         p.bump();
         p.builder.finish_node();
         p.skip_trivia();
-        if !p.at(SyntaxKind::KW_FROM) {
+        // A `FROM` here is the keyword, unless another one follows it that is
+        // not the source: then it names the character.
+        let (next, after) = peek_two(p);
+        let names_character = next == Some(SyntaxKind::KW_FROM)
+            && after
+                .is_some_and(|kind| kind != SyntaxKind::L_BRACKET && !continues_expression(kind));
+        if !p.at(SyntaxKind::KW_FROM) || names_character {
             expr_bp(p, Prec::MIN);
             p.skip_trivia();
         }
@@ -192,6 +202,23 @@ fn parse_trim_arguments(p: &mut Parser) {
         expr_bp(p, Prec::MIN);
         p.skip_trivia();
         return;
+    }
+    if p.at(SyntaxKind::KW_FROM) {
+        // `FROM source` with neither spec nor character. A second `FROM`
+        // makes the first one the character, unless it is the source.
+        let is_keyword = match peek_two(p) {
+            (Some(SyntaxKind::KW_FROM), after) => after.is_none_or(only_continues_expression),
+            (Some(SyntaxKind::L_BRACKET), _) => false,
+            (Some(next), _) => !continues_expression(next),
+            (None, _) => false,
+        };
+        if is_keyword {
+            p.bump();
+            p.skip_trivia();
+            expr_bp(p, Prec::MIN);
+            p.skip_trivia();
+            return;
+        }
     }
     if p.at(SyntaxKind::R_PAREN) {
         return;
@@ -209,60 +236,6 @@ fn parse_trim_arguments(p: &mut Parser) {
         expr_bp(p, Prec::MIN);
         p.skip_trivia();
     }
-}
-
-/// Whether the word at the current position, one of `BOTH`, `LEADING` and
-/// `TRAILING`, is the spec of `trim(… FROM …)`: `FROM` comes next, or the
-/// next token can start an expression (it does not only continue one, as
-/// `.`, `:`, `{` or a binary operator does) and a `FROM` follows outside any
-/// bracket before the call's `)`.
-fn trim_spec_follows(p: &Parser) -> bool {
-    use SyntaxKind as K;
-    let mut lx = p.lexer.clone();
-    let mut next = None;
-    let mut depth = 0usize;
-    while let Some(tok) = lx.advance() {
-        match tok.kind {
-            K::WHITESPACE | K::COMMENT => continue,
-            K::KW_FROM if depth == 0 => {
-                return !matches!(
-                    next,
-                    Some(
-                        K::DOT
-                            | K::COLON
-                            | K::L_BRACE
-                            | K::EQ
-                            | K::NE
-                            | K::LT
-                            | K::GT
-                            | K::LE
-                            | K::GE
-                            | K::TILDE_EQ
-                            | K::PIPE_PIPE
-                            | K::STAR
-                            | K::SLASH
-                            | K::PERCENT
-                            | K::POW
-                            | K::KW_AND
-                            | K::KW_OR
-                            | K::KW_XOR
-                            | K::KW_IS
-                            | K::KW_IN
-                            | K::KW_STARTS
-                            | K::KW_ENDS
-                            | K::KW_CONTAINS
-                    )
-                );
-            }
-            K::L_PAREN | K::L_BRACKET | K::L_BRACE => depth += 1,
-            K::R_PAREN | K::R_BRACKET | K::R_BRACE if depth == 0 => return false,
-            K::R_PAREN | K::R_BRACKET | K::R_BRACE => depth -= 1,
-            K::COMMA | K::SEMICOLON if depth == 0 => return false,
-            _ => {}
-        }
-        next.get_or_insert(tok.kind);
-    }
-    false
 }
 
 fn parse_property_lookup(p: &mut Parser) {
@@ -442,6 +415,74 @@ fn peek_texts<'a>(p: &Parser<'a>, n: usize) -> Vec<&'a str> {
         }
     }
     texts
+}
+
+/// The kinds of the significant tokens after the current one.
+fn peek_kinds<'p>(p: &'p Parser<'_>) -> impl Iterator<Item = SyntaxKind> + 'p {
+    let mut lx = p.lexer.clone();
+    std::iter::from_fn(move || lx.advance().map(|tok| tok.kind))
+        .filter(|kind| !matches!(kind, SyntaxKind::WHITESPACE | SyntaxKind::COMMENT))
+}
+
+/// The kinds of the next two significant tokens after the current one.
+fn peek_two(p: &Parser) -> (Option<SyntaxKind>, Option<SyntaxKind>) {
+    let mut kinds = peek_kinds(p);
+    (kinds.next(), kinds.next())
+}
+
+/// Whether `kind` can follow an expression as part of it or end it, without
+/// being able to start a new one. `+` and `-` count as operators here.
+fn continues_expression(kind: SyntaxKind) -> bool {
+    matches!(
+        kind,
+        SyntaxKind::R_PAREN
+            | SyntaxKind::COMMA
+            | SyntaxKind::DOT
+            | SyntaxKind::COLON
+            | SyntaxKind::L_BRACE
+            | SyntaxKind::EQ
+            | SyntaxKind::NE
+            | SyntaxKind::LT
+            | SyntaxKind::GT
+            | SyntaxKind::LE
+            | SyntaxKind::GE
+            | SyntaxKind::TILDE_EQ
+            | SyntaxKind::PLUS
+            | SyntaxKind::MINUS
+            | SyntaxKind::PIPE_PIPE
+            | SyntaxKind::STAR
+            | SyntaxKind::SLASH
+            | SyntaxKind::PERCENT
+            | SyntaxKind::POW
+            | SyntaxKind::KW_AND
+            | SyntaxKind::KW_OR
+            | SyntaxKind::KW_XOR
+            | SyntaxKind::KW_IS
+            | SyntaxKind::KW_IN
+            | SyntaxKind::KW_STARTS
+            | SyntaxKind::KW_ENDS
+            | SyntaxKind::KW_CONTAINS
+    )
+}
+
+/// Whether `kind` continues or ends an expression and cannot start one: not a
+/// sign, a map or an operator spelled as a word, which can name a variable.
+fn only_continues_expression(kind: SyntaxKind) -> bool {
+    continues_expression(kind)
+        && !matches!(
+            kind,
+            SyntaxKind::PLUS
+                | SyntaxKind::MINUS
+                | SyntaxKind::L_BRACE
+                | SyntaxKind::KW_AND
+                | SyntaxKind::KW_OR
+                | SyntaxKind::KW_XOR
+                | SyntaxKind::KW_IS
+                | SyntaxKind::KW_IN
+                | SyntaxKind::KW_STARTS
+                | SyntaxKind::KW_ENDS
+                | SyntaxKind::KW_CONTAINS
+        )
 }
 
 /// Parses a GQL value type into a TYPE_EXPR node: type words, `<…>`

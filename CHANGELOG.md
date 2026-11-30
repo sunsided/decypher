@@ -10,16 +10,11 @@ are marked **Breaking** below.
 
 ### Fixed
 
-- In `trim(… FROM …)`, `BOTH`, `LEADING` and `TRAILING` are the spec
-  whenever the call has a `FROM` of its own and the next token can start the
-  character. Before, only a string, a parameter or a name counted, so
-  `trim(LEADING NULL FROM s)` and `trim(BOTH 1 FROM s)` were syntax errors,
-  and `trim(TRAILING ('x') FROM s)` called a function `TRAILING`. A word
-  followed by `.`, `:`, `{`, a comparison, `||`, `*`, `/`, `%`, `^`, `AND`,
-  `OR`, `XOR`, `IS`, `IN`, `STARTS`, `ENDS` or `CONTAINS` stays a variable
-  (`trim(both.x FROM s)`, `trim(both * 2 FROM s)`). `+` and `-` can also
-  start the character, so `trim(leading - 1 FROM s)` now reads `LEADING` as
-  the spec, as GQL and Neo4j do (#160).
+- `trim(BOTH | LEADING | TRAILING … FROM source)` parses with a character such
+  as `null` or `CASE … END` and with a comment after the specification.
+  `trim(FROM source)`, with neither specification nor character, parses too. A
+  character that starts with `(` or `[` is still read as a call or an index of
+  `BOTH`, `LEADING` or `TRAILING`, as before (#159, #160).
 
 ## [0.4.1] - 2026-11-27
 
