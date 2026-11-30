@@ -10,6 +10,9 @@ are marked **Breaking** below.
 
 ### Added
 
+- Underscore digit separators in number literals: `1_000`, `1_000.5`,
+  `0xFF_FF`, `0o7_7`; a `_` counts only between two digits. Values print
+  without them (#179).
 - **Breaking:** extended `WHEN` in a simple `CASE` (Neo4j's
   `extendedCaseAlternative`): `CASE x WHEN > 0 THEN …`, `WHEN 1, 2`,
   `WHEN IS [NOT] NULL`, `WHEN STARTS WITH 'a'`, `WHEN :: INTEGER`,

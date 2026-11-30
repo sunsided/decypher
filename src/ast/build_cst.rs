@@ -5,7 +5,9 @@
 
 mod shared;
 
-use self::shared::{decode_string_content, parse_double, parse_integer, parse_integer_magnitude};
+use self::shared::{
+    decode_string_content, parse_double, parse_integer, parse_integer_magnitude, without_separators,
+};
 use crate::error::{CypherError, ErrorKind, Expected, NumberReason, Result, Span};
 use crate::syntax::SyntaxKind;
 use crate::syntax::ast::AstNode;
@@ -2044,7 +2046,7 @@ fn build_number_literal(n: NumberLiteral) -> Result<ast_c::NumberLiteral> {
                 .map(ast_c::NumberLiteral::Integer)
                 .map_err(|_| invalid(NumberReason::Overflow))
         }
-        SyntaxKind::FLOAT => match text.trim().parse::<f64>() {
+        SyntaxKind::FLOAT => match without_separators(text.trim()).parse::<f64>() {
             Ok(v) if v.is_finite() => Ok(ast_c::NumberLiteral::Float(v)),
             Ok(_) => Err(invalid(NumberReason::Overflow)),
             Err(_) => Err(invalid(NumberReason::Other)),
