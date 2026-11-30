@@ -50,6 +50,13 @@ are marked **Breaking** below.
   keys. A function may still start with `count`, `type`, `key`, `range`,
   `point` or `graph`, and a parameter or a later part of a function name may
   be any keyword the parser takes as a name, as before.
+- A `RETURN` item without an alias prints as written when that text still
+  parses to the same expression, so its result column keeps its name:
+  `RETURN count(*)` printed `COUNT(*)`, `aVg(    n.aGe     )` lost its
+  spaces and `null OR [null]` became `NULL OR [NULL]`, which renamed the
+  column (65 TCK and suite queries). An item whose expression a rewrite
+  changed prints from the AST; aliased items print as before. The TCK test
+  now checks column names after printing.
 - `VisitMut` changes the last part of a query with `WITH` (the `RETURN` of
   `WITH 1 AS a RETURN a + 1 AS b`): it visited a copy and dropped the
   changes.

@@ -1010,7 +1010,12 @@ fn label_checks_print_in_a_form_that_parses_back() {
         ("RETURN x IS NOT NULL:A:B", "RETURN x IS NOT NULL:A:B;"),
         ("RETURN 1 IS :: INT:a:b", "RETURN 1 IS :: INT:a:b;"),
     ] {
-        let first = parse(query).unwrap().to_cypher();
+        // Without its source text, the item prints in the printer's form.
+        let mut ast = parse(query).unwrap();
+        for item in &mut first_return(&mut ast).items {
+            item.expression_text.clear();
+        }
+        let first = ast.to_cypher();
         assert_eq!(first, printed, "printing {query}");
         let reparsed = parse(first.as_str()).unwrap();
         assert_eq!(reparsed.to_cypher(), printed, "reprinting {query}");
@@ -3037,9 +3042,8 @@ fn rt_case_when_is_label() {
     }
 }
 
-/// The expression of the first item of the final `RETURN` of `query`'s
-/// first statement.
-fn first_return_item(query: &mut decypher::Query) -> &mut decypher::ast::expr::Expression {
+/// The `RETURN` of `query`'s first statement, a single-part query.
+fn first_return(query: &mut decypher::Query) -> &mut decypher::ast::clause::Return {
     use decypher::ast::query::{QueryBody, SinglePartBody, SingleQueryKind};
     let QueryBody::SingleQuery(single) = &mut query.statements[0].body else {
         panic!("not a single query");
@@ -3050,7 +3054,13 @@ fn first_return_item(query: &mut decypher::Query) -> &mut decypher::ast::expr::E
     let SinglePartBody::Return(ret) = &mut part.body else {
         panic!("no RETURN");
     };
-    &mut ret.items[0].expression
+    ret
+}
+
+/// The expression of the first item of the `RETURN` of `query`'s first
+/// statement.
+fn first_return_item(query: &mut decypher::Query) -> &mut decypher::ast::expr::Expression {
+    &mut first_return(query).items[0].expression
 }
 
 /// The value of the string literal `expr`.
@@ -3300,6 +3310,77 @@ fn rt_reserved_words_as_names() {
         }
     }
     check!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// The result column names of `query`'s final `RETURN`.
+fn columns(query: &decypher::Query) -> Vec<String> {
+    let decypher::ast::QueryBody::SingleQuery(single) = &query.statements[0].body else {
+        panic!("not a single query");
+    };
+    let ret = single.final_return().expect("a RETURN");
+    ret.items.iter().map(|item| item.column().0).collect()
+}
+
+/// An item without an alias prints as written, so its result column keeps
+/// its name.
+///
+/// Unit: `ToCypher for ProjectionItem`
+/// Precondition: `count(*)`, a call with odd case and spacing, and literals
+/// in lower case, each without an alias; and the same with an alias.
+/// Expectation: The unaliased items print as written and the column names
+/// survive a reprint; aliased items print in the canonical form.
+#[test]
+fn rt_column_names_survive_printing() {
+    for (query, printed) in [
+        ("RETURN count(*)", "RETURN count(*);"),
+        (
+            "MATCH (n) RETURN aVg(    n.aGe     )",
+            "MATCH (n) RETURN aVg(    n.aGe     );",
+        ),
+        ("RETURN null OR [null]", "RETURN null OR [null];"),
+        (
+            "RETURN count(*) AS c, null AS n",
+            "RETURN COUNT(*) AS c, NULL AS n;",
+        ),
+        (
+            "MATCH (n) RETURN n.type, COUNT { RETURN count(*) } ",
+            "MATCH (n) RETURN n.type, COUNT { RETURN count(*) };",
+        ),
+    ] {
+        let ast = parse(query).unwrap();
+        let emitted = ast.to_cypher();
+        check!(emitted == printed, "query: {query}");
+        check!(
+            columns(&parse(&emitted).unwrap()) == columns(&ast),
+            "query: {query}"
+        );
+    }
+}
+
+/// A rewritten item prints from the AST, not from its stale source text.
+///
+/// Unit: `ToCypher for ProjectionItem`
+/// Precondition: `RETURN n.type` with the key renamed to `Type`, and
+/// `RETURN 'a'` with the value changed to `b`, both leaving
+/// `expression_text` as it was.
+/// Expectation: Each prints the new expression.
+#[test]
+fn rt_rewritten_item_ignores_stale_text() {
+    use decypher::ast::expr::{Expression, Literal};
+    let mut ast = parse("MATCH (n) RETURN n.type").unwrap();
+    let Expression::PropertyLookup { property, .. } = first_return_item(&mut ast) else {
+        panic!("not a property lookup");
+    };
+    property.name.name = "Type".to_owned();
+    check!(ast.to_cypher() == "MATCH (n) RETURN n.`Type`;");
+
+    let mut ast = parse("RETURN 'a'").unwrap();
+    let Expression::Literal(Literal::String(s)) = first_return_item(&mut ast) else {
+        panic!("not a string");
+    };
+    s.value = "b".to_owned();
+    s.raw = None;
+    check!(ast.to_cypher() == "RETURN 'b';");
 }
 
 /// Replaces every integer literal `1` with `2`.

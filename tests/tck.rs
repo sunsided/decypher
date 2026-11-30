@@ -6,7 +6,8 @@
 //!
 //! - `parse`: the parser accepts or rejects it as expected;
 //! - `roundtrip`: for accepted queries, `parse → to_cypher → parse → to_cypher`
-//!   is idempotent, so printing does not change the query;
+//!   is idempotent and keeps the name of every `RETURN` column, so printing
+//!   does not change the query or its result;
 //! - `lossless`: every identifier and literal of the query still appears in
 //!   the printed query. This catches parts dropped while building the AST,
 //!   which the idempotency check cannot see once the first print has lost them;
@@ -176,10 +177,12 @@ fn check_query(q: &TckQuery) -> Vec<(&'static str, String)> {
         let printed = ast.to_cypher();
         let reparsed = decypher::parse(printed.as_str())
             .map_err(|e| format!("printed query fails to parse: {}", e.kind))?;
-        if reparsed.to_cypher() == printed {
-            Ok(())
-        } else {
+        if reparsed.to_cypher() != printed {
             Err(format!("printing changes the query: {printed}"))
+        } else if result_columns(&reparsed) != result_columns(&ast) {
+            Err(format!("printing renames result columns: {printed}"))
+        } else {
+            Ok(())
         }
     });
     if let Err(e) = roundtrip {
@@ -234,6 +237,26 @@ fn check_query(q: &TckQuery) -> Vec<(&'static str, String)> {
         }
     }
     failures
+}
+
+/// Collects the column name of every `RETURN` item.
+#[derive(Default)]
+struct ResultColumns(Vec<String>);
+
+impl<'ast> decypher::ast::visit::Visit<'ast> for ResultColumns {
+    fn visit_return(&mut self, node: &'ast decypher::ast::clause::Return) {
+        self.0.extend(node.items.iter().map(|item| item.column().0));
+        decypher::ast::visit::walk_return(self, node);
+    }
+}
+
+/// The column names of every `RETURN` in `query`, which printing must keep:
+/// an item without an alias is named after its text (`count(*)`).
+fn result_columns(query: &decypher::Query) -> Vec<String> {
+    use decypher::ast::visit::Visit;
+    let mut columns = ResultColumns::default();
+    columns.visit_query(query);
+    columns.0
 }
 
 /// Identifier and literal tokens of `source`, normalised so that equivalent

@@ -252,10 +252,25 @@ fn test_range_is_still_a_valid_variable_name() {
     check!(result.is_ok(), "{:?}", result.err());
 }
 
-/// Asserts that `input` parses and prints back as `expected`.
+/// Drops the source text of every projection item, so that items print in
+/// the printer's own form, as in an AST built in code, rather than as
+/// written.
+struct ForgetSourceText;
+
+impl decypher::ast::visit::VisitMut for ForgetSourceText {
+    fn visit_projection_item(&mut self, node: &mut decypher::ast::clause::ProjectionItem) {
+        node.expression_text.clear();
+        decypher::ast::visit::walk_projection_item_mut(self, node);
+    }
+}
+
+/// Asserts that `input` parses and, without the source text of its items,
+/// prints as `expected`.
 fn check_roundtrip(input: &str, expected: &str) {
     use decypher::ast::ToCypher;
-    let query = parse(input).unwrap_or_else(|e| panic!("failed to parse {input:?}: {e}"));
+    use decypher::ast::visit::VisitMut;
+    let mut query = parse(input).unwrap_or_else(|e| panic!("failed to parse {input:?}: {e}"));
+    ForgetSourceText.visit_query(&mut query);
     check!(query.to_cypher() == expected, "input: {input}");
 }
 

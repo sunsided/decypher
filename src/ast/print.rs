@@ -845,9 +845,57 @@ impl ToCypher for Return {
     }
 }
 
+std::thread_local! {
+    /// Set while [`written_text`] checks an item, so that the items of a
+    /// subquery inside it print from the AST and the check stays linear in
+    /// the nesting depth.
+    static CHECKING_WRITTEN_TEXT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// The expression of `item` as written in the source, if it still means
+/// what the AST says: it parses alone to an expression that prints like
+/// `item`'s. An item without an alias names its result column after that
+/// text (`count(*)`, `aVg(    n.aGe     )`), so printing it keeps the column
+/// name, where the printed form (`COUNT(*)`) would change it. A rewrite
+/// that changed the expression but not the text gets the printed form.
+fn written_text(item: &ProjectionItem) -> Option<&str> {
+    if item.alias.is_some()
+        || matches!(item.expression, Expression::Variable(_))
+        || item.expression_text.is_empty()
+        || CHECKING_WRITTEN_TEXT.get()
+    {
+        return None;
+    }
+    CHECKING_WRITTEN_TEXT.set(true);
+    let same = crate::parse(format!("RETURN {}", item.expression_text).as_str())
+        .ok()
+        .and_then(|query| match query.statements.as_slice() {
+            [
+                Statement {
+                    body: QueryBody::SingleQuery(single),
+                    ..
+                },
+            ] => single
+                .final_return()
+                .and_then(|ret| match ret.items.as_slice() {
+                    [parsed] if parsed.alias.is_none() => {
+                        Some(parsed.expression.to_cypher() == item.expression.to_cypher())
+                    }
+                    _ => None,
+                }),
+            _ => None,
+        })
+        .unwrap_or(false);
+    CHECKING_WRITTEN_TEXT.set(false);
+    same.then_some(item.expression_text.as_str())
+}
+
 impl ToCypher for ProjectionItem {
     fn write_cypher(&self, w: &mut dyn fmt::Write) -> fmt::Result {
-        self.expression.write_cypher(w)?;
+        match written_text(self) {
+            Some(text) => w.write_str(text)?,
+            None => self.expression.write_cypher(w)?,
+        }
         if let Some(alias) = &self.alias {
             write!(w, " AS ")?;
             alias.write_cypher(w)?;
