@@ -112,7 +112,9 @@ are marked **Breaking** below.
   `YIELD` fields against the declared outputs, or else the columns of the
   body's `RETURN` (the new `ErrorKind::UnknownProcedureField` and
   `hir::HirDiagnostic::UnknownProcedureField`). A declared result type is
-  the type of the call (#223).
+  the type of the call. A parameter without a default after one with a
+  default is reported (the new `ErrorKind::RequiredParameterAfterDefault`
+  and `hir::HirDiagnostic::RequiredParameterAfterDefault`) (#223).
 
 ### Added
 

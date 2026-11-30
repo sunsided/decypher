@@ -800,6 +800,20 @@ impl<'ast> Visit<'ast> for TypeChecker<'_> {
         for default in node.parameters().iter().filter_map(|p| p.default.as_ref()) {
             self.visit_expression(default);
         }
+        // Only trailing parameters may have a default, as calls leave out
+        // arguments from the end.
+        let mut seen_default = false;
+        for parameter in node.parameters() {
+            if parameter.default.is_some() {
+                seen_default = true;
+            } else if seen_default {
+                self.errors
+                    .push(StructuralError::RequiredParameterAfterDefault {
+                        name: parameter.name.name.name.clone(),
+                        span: parameter.span,
+                    });
+            }
+        }
         // The name is known from here on, in its own body too, so a
         // recursive call is not reported.
         let name = node

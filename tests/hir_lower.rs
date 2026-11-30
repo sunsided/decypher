@@ -1562,6 +1562,12 @@ fn analyze_local_calls() {
         let errors = call_errors(query);
         check!(errors.is_empty(), "query: {query}, got: {errors:?}");
     }
+    // Only trailing parameters may have a default.
+    let ast = decypher::parse("DEFINE FUNCTION f(a = 1, b) = a + b RETURN f(1, 2) AS r").unwrap();
+    let err = decypher::sema::analyze(&ast).unwrap_err().to_string();
+    check!(err.contains("parameter `b` has no default"), "error: {err}");
+    let ast = decypher::parse("DEFINE FUNCTION f(a, b = 1) = a + b RETURN f(1) AS r").unwrap();
+    check!(decypher::sema::analyze(&ast).is_ok());
 }
 
 /// `MATCH (n) SET n[$key] = $value RETURN n` lowers to a SetDynamicProperty item.

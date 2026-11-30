@@ -394,6 +394,13 @@ pub enum ErrorKind {
         /// Where the first definition of the name is.
         first_span: Span,
     },
+    /// A parameter of a local function or procedure without a default after
+    /// one with a default, such as `DEFINE FUNCTION f(a = 1, b) = …`
+    /// (semantic). Only trailing parameters may be left out of a call.
+    RequiredParameterAfterDefault {
+        /// The parameter without a default.
+        name: String,
+    },
     /// A `YIELD` of a field a local procedure does not output, such as
     /// `DEFINE PROCEDURE p() :: (a) { … } CALL p() YIELD b` (semantic).
     ///
@@ -530,6 +537,10 @@ impl fmt::Display for ErrorKind {
             ErrorKind::UnknownProcedureField { field } => {
                 write!(f, "the procedure has no output field `{field}`")
             }
+            ErrorKind::RequiredParameterAfterDefault { name } => write!(
+                f,
+                "parameter `{name}` has no default but follows a parameter with a default"
+            ),
             ErrorKind::DuplicateLocalDefinition { name, first_span } => write!(
                 f,
                 "local function or procedure `{name}` is already defined (first defined at {first_span:?})"

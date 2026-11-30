@@ -98,6 +98,9 @@ pub(crate) enum StructuralError {
         first_span: Span,
         span: Span,
     },
+    /// A local definition parameter without a default after one with a
+    /// default.
+    RequiredParameterAfterDefault { name: String, span: Span },
 }
 
 impl StructuralError {
@@ -165,6 +168,9 @@ impl StructuralError {
                 name: name.clone(),
                 first_span: *first_span,
             },
+            Self::RequiredParameterAfterDefault { name, .. } => {
+                ErrorKind::RequiredParameterAfterDefault { name: name.clone() }
+            }
         }
     }
 
@@ -187,7 +193,8 @@ impl StructuralError {
             | Self::ProcedureNotFound { span, .. }
             | Self::VariableTypeConflict { span, .. }
             | Self::UnknownProcedureField { span, .. }
-            | Self::DuplicateLocalDefinition { span, .. } => *span,
+            | Self::DuplicateLocalDefinition { span, .. }
+            | Self::RequiredParameterAfterDefault { span, .. } => *span,
         }
     }
 }

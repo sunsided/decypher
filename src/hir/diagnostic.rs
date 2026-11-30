@@ -141,6 +141,14 @@ pub enum HirDiagnostic {
         /// Location of the duplicate definition.
         second: Span,
     },
+    /// A local definition parameter without a default after one with a
+    /// default (`DEFINE FUNCTION f(a = 1, b) = …`).
+    RequiredParameterAfterDefault {
+        /// The parameter without a default.
+        name: String,
+        /// Source location of that parameter.
+        span: Span,
+    },
     /// A function a strict [`crate::sema::Catalog`] does not know.
     UnknownFunction {
         /// The dot-joined function name.
@@ -267,6 +275,9 @@ impl From<crate::sema::StructuralError> for HirDiagnostic {
                 first: first_span,
                 second: span,
             },
+            E::RequiredParameterAfterDefault { name, span } => {
+                HirDiagnostic::RequiredParameterAfterDefault { name, span }
+            }
         }
     }
 }
@@ -342,6 +353,9 @@ impl HirDiagnostic {
                     first_span: *first,
                 }
             }
+            HirDiagnostic::RequiredParameterAfterDefault { name, .. } => {
+                ErrorKind::RequiredParameterAfterDefault { name: name.clone() }
+            }
             HirDiagnostic::UnionColumnMismatch { .. } => ErrorKind::UnionColumnMismatch,
             HirDiagnostic::UnknownFunction { name, .. } => {
                 ErrorKind::UnknownFunction { name: name.clone() }
@@ -393,6 +407,7 @@ impl HirDiagnostic {
             HirDiagnostic::VariableTypeConflict { span, .. } => *span,
             HirDiagnostic::UnknownProcedureField { span, .. } => *span,
             HirDiagnostic::DuplicateLocalDefinition { second, .. } => *second,
+            HirDiagnostic::RequiredParameterAfterDefault { span, .. } => *span,
             HirDiagnostic::UnknownFunction { span, .. } => *span,
             HirDiagnostic::ProcedureNotFound { span, .. } => *span,
             HirDiagnostic::InvalidArgumentType { span, .. } => *span,
