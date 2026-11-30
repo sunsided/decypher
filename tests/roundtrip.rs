@@ -1735,3 +1735,28 @@ fn rt_in_transactions_options() {
         decypher::parse(format!("{call} IN CONCURRENTLY TRANSACTIONS RETURN x").as_str()).is_err()
     );
 }
+
+/// Round-trip `rt optional call`: `OPTIONAL CALL` for procedures and
+/// subqueries (#170).
+///
+/// Unit: `ToCypher::to_cypher` / `parse`
+/// Precondition: A standalone, an in-query and a subquery `OPTIONAL CALL`,
+///               and `OPTIONAL MATCH` next to them.
+/// Expectation: Each prints as written and round-trips.
+#[test]
+fn rt_optional_call() {
+    for query in [
+        "OPTIONAL CALL db.labels() YIELD label RETURN label;",
+        "MATCH (n) OPTIONAL CALL db.labels() YIELD label RETURN n, label;",
+        "MATCH (n) OPTIONAL CALL { WITH n MATCH (n)-->(m) RETURN m } RETURN n, m;",
+        "OPTIONAL CALL db.labels();",
+        // `OPTIONAL CALL (` is a subquery scope; a procedure has a name.
+        "MATCH (n) OPTIONAL CALL (n) { MATCH (n)-->(m) RETURN m } RETURN m;",
+        "OPTIONAL CALL db.labels() YIELD label WHERE label <> 'A' RETURN label;",
+        "MATCH (n) OPTIONAL MATCH (n)-->(m) RETURN m;",
+    ] {
+        roundtrip(query);
+        let emitted = decypher::parse(query).unwrap().to_cypher();
+        check!(emitted == query, "query: {query}");
+    }
+}

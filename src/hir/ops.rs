@@ -297,6 +297,9 @@ pub struct DeleteOp {
 /// `CALL { subquery } [IN TRANSACTIONS …]` operation.
 #[derive(Debug, Clone)]
 pub struct CallSubqueryOp {
+    /// `true` for `OPTIONAL CALL { … }`: a row whose subquery returns nothing
+    /// is kept, with the exported bindings `null`.
+    pub optional: bool,
     /// Bindings from the outer scope imported into the subquery.
     pub imported_bindings: Vec<BindingId>,
     /// Outer-query bindings for the columns the subquery returns.
@@ -349,6 +352,9 @@ pub enum OnErrorBehavior {
 /// `CALL procedure() YIELD …` operation.
 #[derive(Debug, Clone)]
 pub struct CallProcedureOp {
+    /// `true` for `OPTIONAL CALL`: a row whose call yields nothing is kept,
+    /// with the yielded bindings `null`.
+    pub optional: bool,
     /// The interned procedure name.
     pub procedure: FunctionId,
     /// The positional argument expressions.

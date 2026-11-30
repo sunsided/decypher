@@ -1327,6 +1327,9 @@ impl ToCypher for ExistsInner {
 
 impl ToCypher for StandaloneCall {
     fn write_cypher(&self, w: &mut dyn fmt::Write) -> fmt::Result {
+        if self.optional {
+            write!(w, "OPTIONAL ")?;
+        }
         write!(w, "CALL ")?;
         self.call.write_cypher(w)?;
         if let Some(yield_spec) = &self.yield_items {
@@ -1339,6 +1342,9 @@ impl ToCypher for StandaloneCall {
 
 impl ToCypher for InQueryCall {
     fn write_cypher(&self, w: &mut dyn fmt::Write) -> fmt::Result {
+        if self.optional {
+            write!(w, "OPTIONAL ")?;
+        }
         write!(w, "CALL ")?;
         self.call.write_cypher(w)?;
         if let Some(yield_items) = &self.yield_items {
@@ -1589,6 +1595,9 @@ impl ToCypher for ForeachUpdate {
 
 impl ToCypher for CallSubquery {
     fn write_cypher(&self, w: &mut dyn fmt::Write) -> fmt::Result {
+        if self.optional {
+            write!(w, "OPTIONAL ")?;
+        }
         write!(w, "CALL ")?;
         match &self.scope {
             None => {}

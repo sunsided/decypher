@@ -37,6 +37,11 @@ are marked **Breaking** below.
   `REPORT STATUS AS s` (binding `s` in the outer query) and Cypher 25's
   `DISJOINT BY AUTO | NONE | (exprs)`. `InTransactions` (AST and HIR) gains
   `concurrency`, `retry`, `report_status` and `disjoint_by` (#169).
+- **Breaking:** `OPTIONAL CALL` for procedures and subqueries (Neo4j's
+  `callClause` and `subqueryClause`). `StandaloneCall`, `InQueryCall` and
+  `CallSubquery` gain `optional`, and so do the HIR's `CallProcedureOp` and
+  `CallSubqueryOp`: a row whose call yields nothing is kept, with `null`s
+  (#170).
 
 ### Fixed
 
