@@ -759,6 +759,7 @@ fn analyze_function_catalog() {
         "RETURN vector([1, 2, 3], 3, INT8) AS v, vector_norm([1], MANHATTAN) AS n",
         "RETURN vector_distance([1], [2], EUCLIDEAN) AS d",
         "MATCH (n) RETURN property_exists(n, name) AS e",
+        "MATCH (n) RETURN property_exists(n, `my key`) AS e, property_exists(n, row) AS r",
     ] {
         check!(ok(query), "query: {query}");
     }

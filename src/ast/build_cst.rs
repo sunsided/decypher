@@ -2157,16 +2157,18 @@ fn build_function_invocation(f: FunctionInvocation) -> Result<ast_c::Expression>
         },
         _ => None,
     };
+    // A keyword is never escaped; a property key may be (`` `my key` ``).
+    let key_argument = matches!(name_parts.as_slice(), [name] if name.name.eq_ignore_ascii_case("property_exists"));
     if let Some(index) = keyword_argument
-        && let Some(ast_c::Expression::Variable(_)) = args.get(index)
+        && let Some(ast_c::Expression::Variable(variable)) = args.get(index)
         && let Some(token) = f
             .arguments()
             .nth(index)
             .and_then(|a| a.syntax().first_token())
-            .filter(|t| t.kind() != SyntaxKind::ESCAPED_IDENT)
+            .filter(|t| key_argument || t.kind() != SyntaxKind::ESCAPED_IDENT)
     {
         args[index] = ast_c::Expression::Literal(ast_c::Literal::String(ast_c::StringLiteral {
-            value: token.text().to_owned(),
+            value: variable.name.name.clone(),
             span: token_span(&token),
             raw: Some(token.text().to_owned()),
         }));
