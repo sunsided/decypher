@@ -123,6 +123,14 @@ pub enum HirDiagnostic {
         /// Source location of the conflicting use.
         span: Span,
     },
+    /// A `YIELD`ed field that a local procedure does not output
+    /// (`DEFINE PROCEDURE p() :: (a) { … } CALL p() YIELD b`).
+    UnknownProcedureField {
+        /// The field that was yielded.
+        field: String,
+        /// Source location of the field in `YIELD`.
+        span: Span,
+    },
     /// A local function or procedure whose name an earlier definition in
     /// the query already has (`DEFINE FUNCTION f() = 1 DEFINE FUNCTION f() = 2`).
     DuplicateLocalDefinition {
@@ -132,6 +140,14 @@ pub enum HirDiagnostic {
         first: Span,
         /// Location of the duplicate definition.
         second: Span,
+    },
+    /// A local definition parameter without a default after one with a
+    /// default (`DEFINE FUNCTION f(a = 1, b) = …`).
+    RequiredParameterAfterDefault {
+        /// The parameter without a default.
+        name: String,
+        /// Source location of that parameter.
+        span: Span,
     },
     /// A function a strict [`crate::sema::Catalog`] does not know.
     UnknownFunction {
@@ -248,6 +264,9 @@ impl From<crate::sema::StructuralError> for HirDiagnostic {
                 used_as,
                 span,
             },
+            E::UnknownProcedureField { field, span } => {
+                HirDiagnostic::UnknownProcedureField { field, span }
+            }
             E::DuplicateLocalDefinition {
                 name,
                 first_span,
@@ -257,6 +276,9 @@ impl From<crate::sema::StructuralError> for HirDiagnostic {
                 first: first_span,
                 second: span,
             },
+            E::RequiredParameterAfterDefault { name, span } => {
+                HirDiagnostic::RequiredParameterAfterDefault { name, span }
+            }
         }
     }
 }
@@ -321,11 +343,19 @@ impl HirDiagnostic {
                 bound_as: *bound_as,
                 used_as: *used_as,
             },
+            HirDiagnostic::UnknownProcedureField { field, .. } => {
+                ErrorKind::UnknownProcedureField {
+                    field: field.clone(),
+                }
+            }
             HirDiagnostic::DuplicateLocalDefinition { name, first, .. } => {
                 ErrorKind::DuplicateLocalDefinition {
                     name: name.clone(),
                     first_span: *first,
                 }
+            }
+            HirDiagnostic::RequiredParameterAfterDefault { name, .. } => {
+                ErrorKind::RequiredParameterAfterDefault { name: name.clone() }
             }
             HirDiagnostic::UnionColumnMismatch { .. } => ErrorKind::UnionColumnMismatch,
             HirDiagnostic::UnknownFunction { name, .. } => {
@@ -376,7 +406,9 @@ impl HirDiagnostic {
             HirDiagnostic::NonDeterministicAggregate { span } => *span,
             HirDiagnostic::PatternExpressionOutsidePredicate { span } => *span,
             HirDiagnostic::VariableTypeConflict { span, .. } => *span,
+            HirDiagnostic::UnknownProcedureField { span, .. } => *span,
             HirDiagnostic::DuplicateLocalDefinition { second, .. } => *second,
+            HirDiagnostic::RequiredParameterAfterDefault { span, .. } => *span,
             HirDiagnostic::UnknownFunction { span, .. } => *span,
             HirDiagnostic::ProcedureNotFound { span, .. } => *span,
             HirDiagnostic::InvalidArgumentType { span, .. } => *span,

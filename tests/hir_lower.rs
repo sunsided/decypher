@@ -1483,6 +1483,152 @@ fn analyze_duplicate_local_definitions() {
     }
 }
 
+/// Calls to local functions and procedures are checked against their
+/// definitions like calls to built-ins (#223).
+///
+/// Unit: `sema::analyze()`, `hir::lower::lower()`
+/// Precondition: Calls with too few and too many arguments, with and
+///               without defaults; an argument of a type its parameter does
+///               not declare; a declared result type used where it does not
+///               fit; a `YIELD` of a field a procedure does not declare or
+///               return; calls to an outer definition from a `CALL { … }`
+///               body and from a function body; matching calls.
+/// Expectation: Each bad call reports `InvalidNumberOfArguments`,
+///              `InvalidArgumentType` or `UnknownProcedureField`, in analysis
+///              and in the HIR diagnostics; the matching calls report none
+///              of them.
+#[test]
+fn analyze_local_calls() {
+    use decypher::{ErrorKind, ValueTypes};
+
+    let call_errors = |query: &str| {
+        let ast = decypher::parse(query).unwrap();
+        let checked = |errors: Vec<decypher::CypherError>| {
+            errors
+                .into_iter()
+                .map(|e| e.kind)
+                .filter(|kind| {
+                    matches!(
+                        kind,
+                        ErrorKind::InvalidNumberOfArguments { .. }
+                            | ErrorKind::InvalidArgumentType { .. }
+                            | ErrorKind::UnknownProcedureField { .. }
+                    )
+                })
+                .collect::<Vec<_>>()
+        };
+        let sema = decypher::sema::analyze(&ast).err().map(|d| d.errors);
+        let hir = decypher::hir::lower::lower(&ast, &LowerConfig::default())
+            .err()
+            .map(|d| d.errors);
+        let sema = checked(sema.unwrap_or_default());
+        check!(sema == checked(hir.unwrap_or_default()), "query: {query}");
+        sema
+    };
+    let arity = |name: &str, min: u16, max: u16, found: u16| ErrorKind::InvalidNumberOfArguments {
+        name: name.into(),
+        min,
+        max: Some(max),
+        found,
+    };
+    let unknown_field = |field: &str| ErrorKind::UnknownProcedureField {
+        field: field.into(),
+    };
+
+    for (query, expected) in [
+        (
+            "DEFINE FUNCTION f(a, b) = a + b RETURN f(1) AS r",
+            arity("f()", 2, 2, 1),
+        ),
+        (
+            "DEFINE FUNCTION f(a, b) = a + b RETURN f(1, 2, 3) AS r",
+            arity("f()", 2, 2, 3),
+        ),
+        (
+            "DEFINE FUNCTION f(a, b = 1) = a + b RETURN f() AS r",
+            arity("f()", 1, 2, 0),
+        ),
+        (
+            "DEFINE FUNCTION f(a, b = 1) = a + b RETURN f(1, 2, 3) AS r",
+            arity("f()", 1, 2, 3),
+        ),
+        (
+            "DEFINE PROCEDURE p(n) :: (m) { RETURN n AS m } CALL p(1, 2) YIELD m RETURN m",
+            arity("p", 1, 1, 2),
+        ),
+        (
+            "DEFINE PROCEDURE p(n) :: (m) { RETURN n AS m } CALL p(1) YIELD nope RETURN nope",
+            unknown_field("nope"),
+        ),
+        // Without declared outputs, the body's columns are the fields.
+        (
+            "DEFINE PROCEDURE p() { RETURN 1 AS a } CALL p() YIELD b RETURN b",
+            unknown_field("b"),
+        ),
+        // A call in a `CALL { … }` body or a function body reaches the
+        // outer definition.
+        (
+            "DEFINE FUNCTION f(a) = a CALL { RETURN f() AS x } RETURN x",
+            arity("f()", 1, 1, 0),
+        ),
+        (
+            "DEFINE FUNCTION f(a) = a DEFINE FUNCTION g() = f(1, 2) RETURN g() AS x",
+            arity("f()", 1, 1, 2),
+        ),
+    ] {
+        check!(call_errors(query) == vec![expected], "query: {query}");
+    }
+
+    // Declared types are checked, and give a call its result type.
+    for (query, found) in [
+        (
+            "DEFINE FUNCTION f(x :: INTEGER) = x RETURN f('a') AS r",
+            ValueTypes::STRING,
+        ),
+        (
+            "DEFINE FUNCTION f() :: STRING = 'a' RETURN NOT f() AS r",
+            ValueTypes::STRING,
+        ),
+        (
+            "DEFINE PROCEDURE p(n :: LIST<INTEGER>) { RETURN n AS m } \
+             CALL p(true) YIELD m RETURN m",
+            ValueTypes::BOOLEAN,
+        ),
+    ] {
+        let errors = call_errors(query);
+        check!(
+            matches!(errors.as_slice(), [ErrorKind::InvalidArgumentType { found: f, .. }] if *f == found),
+            "query: {query}, got: {errors:?}"
+        );
+    }
+
+    for query in [
+        "DEFINE FUNCTION f(x :: INTEGER, y :: STRING = 'a') :: INTEGER = x \
+         RETURN f(1) + f(2, 'b') AS r",
+        // An integer is a valid float argument.
+        "DEFINE FUNCTION f(x :: FLOAT) = x RETURN f(1) AS r",
+        "DEFINE FUNCTION f(x :: INTEGER | STRING) = x RETURN f('a') AS r",
+        "DEFINE PROCEDURE p(n :: INTEGER) :: (m :: INTEGER) { RETURN n + 1 AS m } \
+         CALL p(1) YIELD m AS k RETURN k",
+        "DEFINE PROCEDURE p() { RETURN 1 AS a } CALL p() YIELD a RETURN a",
+        // Columns that are not known are not checked.
+        "DEFINE PROCEDURE p() { MATCH (n) RETURN * } CALL p() YIELD n RETURN n",
+        "DEFINE PROCEDURE p() { MATCH (n) SET n.x = 1 } CALL p() YIELD x RETURN x",
+        // A local function hides a built-in, here one of a different arity.
+        "DEFINE FUNCTION abs(x, y) = x RETURN abs(1, 2) AS r",
+        "DEFINE FUNCTION f(a) = a CALL { RETURN f(1) AS x } RETURN x",
+    ] {
+        let errors = call_errors(query);
+        check!(errors.is_empty(), "query: {query}, got: {errors:?}");
+    }
+    // Only trailing parameters may have a default.
+    let ast = decypher::parse("DEFINE FUNCTION f(a = 1, b) = a + b RETURN f(1, 2) AS r").unwrap();
+    let err = decypher::sema::analyze(&ast).unwrap_err().to_string();
+    check!(err.contains("parameter `b` has no default"), "error: {err}");
+    let ast = decypher::parse("DEFINE FUNCTION f(a, b = 1) = a + b RETURN f(1) AS r").unwrap();
+    check!(decypher::sema::analyze(&ast).is_ok());
+}
+
 /// `MATCH (n) SET n[$key] = $value RETURN n` lowers to a SetDynamicProperty item.
 ///
 /// Unit: `analyze()`

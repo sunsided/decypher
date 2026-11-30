@@ -27,8 +27,27 @@ are marked **Breaking** below.
     EUCLIDEAN)` and `vector_norm(…, EUCLIDEAN)`, and the key of
     `property_exists(n, key)`, are strings that print as written; they were
     read as variables (#182).
+
 ### Fixed
 
+- **Breaking:** a local function or procedure name may be defined only once
+  per query, as in Neo4j: a second `DEFINE FUNCTION` or `DEFINE PROCEDURE`
+  of the same name is a `DuplicateLocalDefinition` error, also in a nested
+  or sibling query body, and also when one is a function and the other a
+  procedure. A local definition may still shadow a built-in. Local names
+  are case-sensitive, so a call `F()` no longer resolves to a local `f`.
+  New variants: `ErrorKind::DuplicateLocalDefinition` and
+  `hir::HirDiagnostic::DuplicateLocalDefinition` (#224).
+- **Breaking:** calls to local functions and procedures are checked against
+  their definitions, as calls to built-ins are: the argument count
+  (`InvalidNumberOfArguments`; parameters with a default are optional),
+  arguments against declared parameter types (`InvalidArgumentType`), and
+  `YIELD` fields against the declared outputs, or else the columns of the
+  body's `RETURN` (the new `ErrorKind::UnknownProcedureField` and
+  `hir::HirDiagnostic::UnknownProcedureField`). A declared result type is
+  the type of the call. A parameter without a default after one with a
+  default is reported (the new `ErrorKind::RequiredParameterAfterDefault`
+  and `hir::HirDiagnostic::RequiredParameterAfterDefault`) (#223).
 - A conditional query whose branches do not all return, such as
   `WHEN $p THEN RETURN 1 AS x ELSE CREATE ()`, is a `UnionColumnMismatch`, as
   Neo4j requires the same number and names of columns in every `WHEN`/`ELSE`
@@ -101,14 +120,6 @@ are marked **Breaking** below.
 - The removed parameter syntax `{name}` is a syntax error (expected `:`)
   with a hint to write `$name`; it was an internal error, "missing value".
   A map entry without `:` is the same syntax error (#184).
-- **Breaking:** a local function or procedure name may be defined only once
-  per query, as in Neo4j: a second `DEFINE FUNCTION` or `DEFINE PROCEDURE`
-  of the same name is a `DuplicateLocalDefinition` error, also in a nested
-  or sibling query body, and also when one is a function and the other a
-  procedure. A local definition may still shadow a built-in. Local names
-  are case-sensitive, so a call `F()` no longer resolves to a local `f`.
-  New variants: `ErrorKind::DuplicateLocalDefinition` and
-  `hir::HirDiagnostic::DuplicateLocalDefinition` (#224).
 
 ### Added
 
