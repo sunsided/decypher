@@ -270,6 +270,9 @@ are marked **Breaking** below.
 
 ### Fixed
 
+- An empty `CALL { }` or `COLLECT { }` body is a syntax error ("expected
+  subquery clause"); it was an internal error, "query is missing clauses".
+
 - **Breaking:** `CALL { … }` without a scope clause sees only the outer
   variables its leading importing `WITH` names, as the Cypher 25 and
   Cypher 5 manuals require ("Variables from the outer scope must be
