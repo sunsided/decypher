@@ -1160,6 +1160,7 @@ impl ToCypher for Expression {
             Expression::CaseOperand { .. } => Ok(()),
             Expression::Case(c) => c.write_cypher(w),
             Expression::ListComprehension(lc) => lc.write_cypher(w),
+            Expression::MapComprehension(mc) => mc.write_cypher(w),
             Expression::PatternComprehension(pc) => pc.write_cypher(w),
             Expression::All(fe) => {
                 write!(w, "ALL(")?;
@@ -1384,6 +1385,28 @@ impl ToCypher for ListComprehension {
             map.write_cypher(w)?;
         }
         write!(w, "]")
+    }
+}
+
+impl ToCypher for MapComprehension {
+    fn write_cypher(&self, w: &mut dyn fmt::Write) -> fmt::Result {
+        write!(w, "{{")?;
+        if let Some(key_variable) = &self.key_variable {
+            key_variable.write_cypher(w)?;
+            write!(w, ": ")?;
+        }
+        self.variable.write_cypher(w)?;
+        write!(w, " IN ")?;
+        self.source.write_cypher(w)?;
+        if let Some(filter) = &self.filter {
+            write!(w, " WHERE ")?;
+            filter.write_cypher(w)?;
+        }
+        write!(w, " | ")?;
+        self.key.write_cypher(w)?;
+        write!(w, ": ")?;
+        self.value.write_cypher(w)?;
+        write!(w, "}}")
     }
 }
 

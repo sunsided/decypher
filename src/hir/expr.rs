@@ -99,6 +99,25 @@ pub enum ExprKind {
         predicate: Option<ExprId>,
     },
 
+    /// A map comprehension `{var IN list [WHERE pred] | key: value}` or
+    /// `{key_var: var IN map [WHERE pred] | key: value}`.
+    MapComprehension {
+        /// The variable bound to each entry's key in the map form, or `None`
+        /// for the list form.
+        key_variable: Option<BindingId>,
+        /// The variable bound to each list element, or to each entry's value
+        /// in the map form.
+        variable: BindingId,
+        /// The source list or map.
+        source: ExprId,
+        /// Optional `WHERE` filter.
+        filter: Option<ExprId>,
+        /// The key of each result entry.
+        key: ExprId,
+        /// The value of each result entry.
+        value: ExprId,
+    },
+
     /// `reduce(accumulator = init, variable IN list | expression)`, or
     /// Cypher 25's `allReduce(…, predicate)`.
     Reduce {

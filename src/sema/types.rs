@@ -35,9 +35,10 @@ use crate::ast::procedure::{InQueryCall, ProcedureInvocation, StandaloneCall};
 use crate::ast::query::*;
 use crate::ast::visit::{
     Visit, walk_call_subquery, walk_create, walk_delete, walk_exists_inner, walk_expression,
-    walk_filter_expression, walk_foreach, walk_in_query_call, walk_list_comprehension, walk_match,
-    walk_merge, walk_node_pattern, walk_pattern_comprehension, walk_reduce_expression,
-    walk_relationship_detail, walk_relationship_pattern, walk_standalone_call, walk_unwind,
+    walk_filter_expression, walk_foreach, walk_in_query_call, walk_list_comprehension,
+    walk_map_comprehension, walk_match, walk_merge, walk_node_pattern, walk_pattern_comprehension,
+    walk_reduce_expression, walk_relationship_detail, walk_relationship_pattern,
+    walk_standalone_call, walk_unwind,
 };
 use crate::error::{Span, ValueTypes, VariableKind};
 
@@ -434,7 +435,7 @@ impl<'a> TypeChecker<'a> {
             Expression::ListComprehension(_)
             | Expression::PatternComprehension(_)
             | Expression::CollectSubquery(_) => Ty::list_of(T::ANY),
-            Expression::MapProjection(_) => Ty::of(T::MAP),
+            Expression::MapProjection(_) | Expression::MapComprehension(_) => Ty::of(T::MAP),
             Expression::Parameter(_)
             | Expression::PropertyLookup { .. }
             | Expression::CaseOperand { .. }
@@ -736,6 +737,24 @@ impl<'ast> Visit<'ast> for TypeChecker<'_> {
                 this.expect_predicate(predicate, "WHERE");
             }
             walk_list_comprehension(this, node);
+        });
+    }
+
+    fn visit_map_comprehension(&mut self, node: &'ast MapComprehension) {
+        // The map form binds an entry's key and value, the list form an element.
+        let element = match &node.key_variable {
+            Some(_) => Ty::ANY,
+            None => self.type_of(&node.source).element(),
+        };
+        self.nested(|this| {
+            if let Some(key_variable) = &node.key_variable {
+                this.shadow(key_variable, Ty::of(ValueTypes::STRING));
+            }
+            this.shadow(&node.variable, element);
+            if let Some(predicate) = &node.filter {
+                this.expect_predicate(predicate, "WHERE");
+            }
+            walk_map_comprehension(this, node);
         });
     }
 
