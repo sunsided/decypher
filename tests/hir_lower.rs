@@ -620,6 +620,71 @@ fn analyze_call_subquery_scope() {
     check!(analyze("MATCH (n) CALL (q) { RETURN 1 AS x } RETURN x").is_err());
 }
 
+/// A simple `CASE` with an extended `WHEN` lowers as a searched one: the
+/// extended operand tests the `CASE` operand, a plain one compares with `=`
+/// (#166).
+///
+/// Unit: `analyze()`
+/// Precondition: `CASE 7 WHEN 1 THEN … WHEN > 5 THEN …`, and a `CASE` whose
+///               alternatives are all plain values.
+/// Expectation: No scrutinee; both `WHEN`s are comparisons whose left operand
+///              is the literal 7, with `=` and `>`. A plain simple `CASE`
+///              keeps its scrutinee.
+#[test]
+fn analyze_extended_case() {
+    use decypher::hir::expr::ComparisonOperator;
+    let hir = analyze("RETURN CASE 7 WHEN 1 THEN 'a' WHEN > 5 THEN 'b' END AS x").unwrap();
+    let ExprKind::Case(case) = find_first_project_expression(&hir) else {
+        panic!("expected a CASE");
+    };
+    check!(case.scrutinee.is_none());
+    let ops: Vec<_> = case
+        .alternatives
+        .iter()
+        .map(|alt| match &hir.arenas.expressions.get(alt.when).kind {
+            ExprKind::Comparison { left, operators } => {
+                check!(matches!(
+                    hir.arenas.expressions.get(*left).kind,
+                    ExprKind::Literal(HirLiteral::Integer(7))
+                ));
+                operators[0].0
+            }
+            other => panic!("expected a comparison, got {other:?}"),
+        })
+        .collect();
+    check!(ops == vec![ComparisonOperator::Eq, ComparisonOperator::Gt]);
+
+    let hir = analyze("RETURN CASE 7 WHEN 1 THEN 'a' END AS x").unwrap();
+    let ExprKind::Case(case) = find_first_project_expression(&hir) else {
+        panic!("expected a CASE");
+    };
+    check!(case.scrutinee.is_some());
+}
+
+/// A `CaseOperand` outside a simple `CASE`, which only a hand-built AST can
+/// hold, is a lowering error, not a panic (#166).
+///
+/// Unit: `hir::lower::lower()`
+/// Precondition: `RETURN 1 AS x` with the literal replaced by a `CaseOperand`.
+/// Expectation: `Err`.
+#[test]
+fn lower_stray_case_operand_is_an_error() {
+    use decypher::ast::Expression;
+    use decypher::ast::visit::VisitMut;
+
+    struct Replace;
+    impl VisitMut for Replace {
+        fn visit_expression(&mut self, node: &mut Expression) {
+            *node = Expression::CaseOperand {
+                span: decypher::Span::new(7, 8),
+            };
+        }
+    }
+    let mut query = decypher::parse("RETURN 1 AS x").unwrap();
+    Replace.visit_query(&mut query);
+    check!(decypher::hir::lower::lower(&query, &LowerConfig::default()).is_err());
+}
+
 /// `MATCH (n) SET n[$key] = $value RETURN n` lowers to a SetDynamicProperty item.
 ///
 /// Unit: `analyze()`

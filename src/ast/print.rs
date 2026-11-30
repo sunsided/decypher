@@ -971,6 +971,8 @@ impl ToCypher for Expression {
             }
             Expression::FunctionCall(fi) => fi.write_cypher(w),
             Expression::CountStar { .. } => write!(w, "COUNT(*)"),
+            // Written as nothing: `WHEN > 0` (see `CaseExpression`).
+            Expression::CaseOperand { .. } => Ok(()),
             Expression::Case(c) => c.write_cypher(w),
             Expression::ListComprehension(lc) => lc.write_cypher(w),
             Expression::PatternComprehension(pc) => pc.write_cypher(w),
@@ -1168,8 +1170,9 @@ impl ToCypher for CaseExpression {
             scrutinee.write_cypher(w)?;
         }
         for alt in &self.alternatives {
-            write!(w, " WHEN ")?;
-            alt.when.write_cypher(w)?;
+            // An extended `WHEN` starts with its empty `CaseOperand`, so its
+            // text starts with the space before the operator.
+            write!(w, " WHEN {}", alt.when.to_cypher().trim_start())?;
             write!(w, " THEN ")?;
             alt.then.write_cypher(w)?;
         }

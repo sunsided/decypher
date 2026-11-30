@@ -309,6 +309,9 @@ pub enum SyntaxKind {
     PROCEDURE_NAME,
     CASE_EXPR,
     CASE_ALTERNATIVE,
+    // The empty operand of an extended `WHEN` (`CASE x WHEN > 0 …`): the
+    // `CASE` operand the predicate after it tests.
+    CASE_OPERAND,
     // `(a, b)`, `(*)` or `()` after `CALL`: the variables a subquery imports.
     SUBQUERY_SCOPE,
     LIST_COMPREHENSION,
