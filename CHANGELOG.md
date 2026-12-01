@@ -303,6 +303,8 @@ are marked **Breaking** below.
   `WHEN :: T`, or `WHEN IS NOT TYPED T` when negated, which Cypher 5 and
   Cypher 25 both accept. It printed `WHEN IS :: T`, which Cypher 5 reads as
   a cast of a variable `IS`.
+- The oracle's Neo4j 5 server is pinned to `neo4j:5.26.34-community`, so its
+  answers do not move with patch releases.
 - `EXPLAIN`, `PROFILE` and `CYPHER …` before a statement are kept and
   printed. They were dropped, so a printed `EXPLAIN MATCH (n) DETACH DELETE
   n` deleted for real.
