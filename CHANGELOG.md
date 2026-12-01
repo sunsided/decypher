@@ -285,6 +285,11 @@ are marked **Breaking** below.
 
 ### Fixed
 
+- `analyze` and `sema::analyze` no longer reject queries that the Neo4j
+  oracle showed Neo4j accepts:
+  - a relationship variable used twice in one `MATCH` pattern
+    (`MATCH (a)-[r]->()-[r]->(a) RETURN r`), which matches nothing;
+    `CREATE` and `MERGE` still may not re-bind one;
 - `EXPLAIN`, `PROFILE` and `CYPHER …` before a statement are kept and
   printed. They were dropped, so a printed `EXPLAIN MATCH (n) DETACH DELETE
   n` deleted for real.

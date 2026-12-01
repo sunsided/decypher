@@ -5,7 +5,6 @@
 //! - `EXISTS`, `COUNT` and `COLLECT` subqueries do not update the graph.
 //! - A relationship created by `CREATE` or `MERGE` has exactly one type and
 //!   a single hop; one created by `CREATE` is directed.
-//! - A `MATCH` pattern uses each relationship variable once.
 //! - `DELETE` targets are nodes, relationships or paths, not label checks.
 //! - `WITH` items other than variables are aliased.
 //! - `SKIP` and `LIMIT` take a constant, non-negative integer.
@@ -410,24 +409,9 @@ impl<'ast> Visit<'ast> for StructureChecker<'_> {
         walk_when(self, node);
     }
 
+    // A relationship variable used twice in one `MATCH` pattern is valid:
+    // Neo4j accepts it, and relationship uniqueness makes it match nothing.
     fn visit_match(&mut self, node: &'ast Match) {
-        let mut seen: Vec<&str> = Vec::new();
-        for part in &node.pattern.parts {
-            for rel in relationships(&part.anonymous.element) {
-                let Some(var) = rel.detail.as_ref().and_then(|d| d.variable.as_ref()) else {
-                    continue;
-                };
-                if seen.contains(&var.name.name.as_str()) {
-                    self.errors
-                        .push(StructuralError::InvalidRelationshipPattern {
-                            reason: "a MATCH pattern cannot use the same relationship twice",
-                            span: var.name.span,
-                        });
-                } else {
-                    seen.push(&var.name.name);
-                }
-            }
-        }
         self.visit_pattern(&node.pattern);
         if let Some(predicate) = &node.where_clause {
             self.visit_predicate(predicate);

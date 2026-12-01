@@ -1,3 +1,4 @@
 # Known openCypher TCK failures; see tests/tck.rs.
 # Format: <check> <query id>  # <error> | <query>
 # Regenerate with: TCK_BLESS=1 cargo test --test tck
+reject 60b584b185cac627  # analyze accepts it | MATCH (a)-[r]->()-[r]->(a) RETURN r

@@ -1993,6 +1993,38 @@ fn analyze_quantified_group_variables_are_lists() {
     check!(errors.to_string().lines().count() == 1, "errors: {errors}");
 }
 
+/// A `MATCH` pattern may use one relationship variable twice, as Neo4j
+/// accepts (it matches nothing); `CREATE` and `MERGE` may not re-bind one.
+///
+/// Unit: `analyze()` and `sema::analyze()`
+/// Precondition: `r` twice in one `MATCH` pattern, in one and in two parts,
+///               and twice in a `CREATE` and a `MERGE`.
+/// Expectation: Both analyzers accept the `MATCH` queries and reject the
+///              updating ones.
+#[test]
+fn analyze_accepts_relationship_twice_in_match() {
+    for query in [
+        "MATCH (a)-[r]->()-[r]->(a) RETURN r",
+        "MATCH (a)-[r]->(), ()-[r]->(a) RETURN r",
+    ] {
+        check!(analyze(query).is_ok(), "query: {query}");
+        check!(
+            decypher::sema::analyze(&decypher::parse(query).unwrap()).is_ok(),
+            "query: {query}"
+        );
+    }
+    for query in [
+        "CREATE (a)-[r:T]->(b)-[r:T]->(c)",
+        "MERGE (a)-[r:T]->(b)-[r:T]->(c)",
+    ] {
+        check!(analyze(query).is_err(), "query: {query}");
+        check!(
+            decypher::sema::analyze(&decypher::parse(query).unwrap()).is_err(),
+            "query: {query}"
+        );
+    }
+}
+
 /// `MATCH (n) SET n[$key] = $value RETURN n` lowers to a SetDynamicProperty item.
 ///
 /// Unit: `analyze()`
@@ -2938,8 +2970,6 @@ fn analyze_reports_structural_errors() {
         "CREATE (a)<-[:FOO]->(b)",
         "MATCH (a), (b) MERGE (a)-[NO_COLON]->(b)",
         "MERGE (a)-[:FOO*2]->(b)",
-        "MATCH (a)-[r]->()-[r]->(a) RETURN r",
-        "MATCH (a)-[r]->(), ()-[r]->(a) RETURN r",
     ] {
         let err = analyze(query).unwrap_err();
         check!(
