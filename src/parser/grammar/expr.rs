@@ -3313,10 +3313,12 @@ fn skip_stray_tokens(p: &mut Parser, stop: impl Fn(&Parser) -> bool) {
 /// `(n:A)`. Neo4j rejects `IS` mixed with `:` there (`(n IS A:B)`,
 /// `(n:A IS B)`).
 fn parse_node_pattern_labels(p: &mut Parser) {
-    let is = p.at(SyntaxKind::KW_IS);
+    // Which form the labels started with: a later label in the other form
+    // is the mix Neo4j rejects.
+    let started_with_is = p.at(SyntaxKind::KW_IS);
     let mut first = true;
     while p.at(SyntaxKind::COLON) || p.at(SyntaxKind::KW_IS) {
-        if !first && is {
+        if !first && started_with_is {
             report_colon_after_is(p);
         } else if !first && p.at(SyntaxKind::KW_IS) {
             p.error_here(&[Expected::Symbol(Cow::Borrowed(":"))]);
