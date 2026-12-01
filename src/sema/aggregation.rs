@@ -179,15 +179,16 @@ pub(crate) fn implicit_grouping_keys(
     let keys = grouping_keys(items, is_aggregate);
     items
         .iter()
-        .filter_map(|item| ungrouped_references(&item.expression, &keys, star, is_aggregate))
+        .filter_map(|item| ungrouped_references(&item.expression, &keys, false, star, is_aggregate))
         .collect()
 }
 
 /// For each `ORDER BY` item of an aggregating projection that contains an
 /// aggregate, the references it makes outside its aggregate calls that are
-/// neither grouping keys nor columns of the projection, with the sort item's
-/// span (`RETURN n.a + n.b, count(*) ORDER BY n.a + n.b + count(*)` yields
-/// `n.a` and `n.b`).
+/// neither projected non-aggregate expressions nor columns of the
+/// projection, with the sort item's span (`RETURN n.a, count(*) ORDER BY
+/// n.b + count(*)` yields `n.b`; `RETURN n.a + n.b, count(*) ORDER BY
+/// n.a + n.b + count(*)` nothing).
 pub(crate) fn implicit_grouping_keys_in_order(
     items: &[ProjectionItem],
     star: bool,
@@ -200,7 +201,13 @@ pub(crate) fn implicit_grouping_keys_in_order(
     {
         return Vec::new();
     }
-    let mut keys = grouping_keys(items, is_aggregate);
+    // Unlike an item, a sort key may use any projected non-aggregate
+    // expression (`me.age + you.age`), as it reads that item's column.
+    let mut keys: HashSet<String> = items
+        .iter()
+        .filter(|item| !item.expression.contains_aggregate(is_aggregate))
+        .map(|item| unparenthesized(&item.expression).to_cypher())
+        .collect();
     keys.extend(
         items
             .iter()
@@ -213,7 +220,7 @@ pub(crate) fn implicit_grouping_keys_in_order(
     order
         .items
         .iter()
-        .filter_map(|sort| ungrouped_references(&sort.expression, &keys, star, is_aggregate))
+        .filter_map(|sort| ungrouped_references(&sort.expression, &keys, true, star, is_aggregate))
         .collect()
 }
 
@@ -234,9 +241,11 @@ fn grouping_keys(
 
 /// The references `expr` makes outside its aggregate calls that are not in
 /// `keys`, with its span, if it contains an aggregate and any such reference.
+/// With `whole_keys`, any sub-expression, not only a reference, may be a key.
 fn ungrouped_references(
     expr: &Expression,
     keys: &HashSet<String>,
+    whole_keys: bool,
     star: bool,
     is_aggregate: &dyn Fn(&FunctionInvocation) -> bool,
 ) -> Option<(Span, Vec<String>)> {
@@ -247,6 +256,7 @@ fn ungrouped_references(
         is_aggregate,
         star,
         keys,
+        whole_keys,
         locals: Vec::new(),
         found: Vec::new(),
     };
@@ -282,6 +292,8 @@ struct UngroupedReferences<'a> {
     star: bool,
     /// The printed grouping-key expressions.
     keys: &'a HashSet<String>,
+    /// Whether any sub-expression may be a key, not only a reference.
+    whole_keys: bool,
     /// Variables bound inside the expression (comprehensions, `reduce`).
     locals: Vec<String>,
     /// The printed offending references, in order of appearance.
@@ -365,6 +377,8 @@ impl<'ast> Visit<'ast> for UngroupedReferences<'_> {
             | Expression::Exists(_)
             | Expression::CountSubquery(_)
             | Expression::CollectSubquery(_) => {}
+            // A whole key expression (`me.age + you.age` in `ORDER BY`).
+            _ if self.whole_keys && self.keys.contains(&node.to_cypher()) => {}
             _ => walk_expression(self, node),
         }
     }

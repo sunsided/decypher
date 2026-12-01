@@ -10,6 +10,12 @@ are marked **Breaking** below.
 
 ### Added
 
+- **Breaking:** planner hints after a `MATCH` pattern (Neo4j's `hint`):
+  `USING [TEXT | RANGE | POINT | BTREE] INDEX [SEEK] n:A(x, …)`,
+  `USING JOIN ON n, …` and `USING SCAN n:A` (`USING EXPAND …` is a syntax
+  error, as Neo4j rejects it). `Match`
+  gains `hints: Vec<Hint>`; the HIR leaves them out, as they do not change
+  the result, but reports a hint on an unknown variable (#172).
 - An opt-in oracle test, `tests/neo4j_oracle.rs`, checks with `EXPLAIN`
   that real Neo4j 5.26 and 2026.x servers (from `docker-compose.yml`) agree
   with `parse` and `analyze` on every test query, and accept the printed
@@ -56,12 +62,6 @@ are marked **Breaking** below.
   `DISTINCT`), reports a non-aggregating item that is no key, and reports
   keys that are not projected, or items computed from the keys, as
   unsupported (#183).
-- **Breaking:** planner hints after a `MATCH` pattern (Neo4j's `hint`):
-  `USING [TEXT | RANGE | POINT | BTREE] INDEX [SEEK] n:A(x, …)`,
-  `USING JOIN ON n, …` and `USING SCAN n:A` (`USING EXPAND …` is a syntax
-  error, as Neo4j rejects it). `Match`
-  gains `hints: Vec<Hint>`; the HIR leaves them out, as they do not change
-  the result, but reports a hint on an unknown variable (#172).
 - `OFFSET` as Cypher 25's spelling of `SKIP` (printed as `SKIP`), and
   `ORDER BY` / `SKIP` / `LIMIT` as a clause of their own (Neo4j's
   `orderBySkipLimitClause`): `MATCH (n) ORDER BY n.x LIMIT 5 RETURN n`. Such
@@ -299,6 +299,26 @@ are marked **Breaking** below.
   scope (`CALL () { … }` takes them); a named path in `INSERT`; and
   `USING EXPAND` hints. The printer adds the parentheses these now need
   (`(x IS NULL) + 1`, `a + (NOT b)`, `(n:A):B`).
+- `analyze` and `sema::analyze` no longer reject queries that the Neo4j
+  oracle showed Neo4j accepts:
+  - a relationship variable used twice in one `MATCH` pattern
+    (`MATCH (a)-[r]->()-[r]->(a) RETURN r`), which matches nothing;
+    `CREATE` and `MERGE` still may not re-bind one;
+  - a dynamic relationship type `$(…)` or `$all(…)` in `CREATE` and `MERGE`,
+    which is one type (`$any(…)`, `A|B` and no type are still errors);
+  - in an aggregating projection, an `ORDER BY` that adds an aggregate to a
+    projected expression (`RETURN me.age + you.age, count(*) ORDER BY
+    me.age + you.age + count(*)`), which reads that item's column;
+  - in an aggregating projection, an `ORDER BY` aggregate that is no item,
+    whose arguments read the incoming variables (`WITH a.x % 3 AS m,
+    min(a.y) AS lo ORDER BY sum(a.y)`), as Neo4j 2026.x accepts. The HIR's
+    `Aggregate` operation computes it into a hidden binding for the `Sort`.
+- `to_cypher` prints an extended `WHEN` type test of a simple `CASE` as
+  `WHEN :: T`, or `WHEN IS NOT TYPED T` when negated, which Cypher 5 and
+  Cypher 25 both accept. It printed `WHEN IS :: T`, which Cypher 5 reads as
+  a cast of a variable `IS`.
+- The oracle's Neo4j 5 server is pinned to `neo4j:5.26.34-community`, so its
+  answers do not move with patch releases.
 - `EXPLAIN`, `PROFILE` and `CYPHER …` before a statement are kept and
   printed. They were dropped, so a printed `EXPLAIN MATCH (n) DETACH DELETE
   n` deleted for real.

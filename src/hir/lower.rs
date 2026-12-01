@@ -151,6 +151,10 @@ struct LoweringContext<'cfg> {
     /// While lowering the `ORDER BY` of a `DISTINCT` or aggregating
     /// projection: each item's printed expression and its column.
     projected_columns: Vec<(String, BindingId)>,
+    /// From an aggregating projection until its `ORDER BY` is lowered: the
+    /// printed aggregate calls of the `ORDER BY` that are no item, and the
+    /// hidden bindings the `Aggregate` operation computes them into.
+    sort_aggregates: Vec<(String, BindingId)>,
     /// The operands of the simple `CASE` expressions being lowered, innermost
     /// last: an extended `WHEN` (`WHEN > 0`) tests the last one.
     case_operands: Vec<Expression>,
@@ -344,6 +348,7 @@ impl<'cfg> LoweringContext<'cfg> {
             current_part_ops: Vec::new(),
             config,
             projected_columns: Vec::new(),
+            sort_aggregates: Vec::new(),
             case_operands: Vec::new(),
             local_names: Vec::new(),
             path_variables: Vec::new(),
@@ -1078,8 +1083,13 @@ impl<'cfg> LoweringContext<'cfg> {
         };
         let outer = self.scope_stack.mark();
         let scope = self.scope_stack.push_scope(&mut self.arenas);
-        let columns =
-            self.lower_projection(passed_through, &w.items, distinct, BindingKind::WithAlias);
+        let columns = self.lower_projection(
+            passed_through,
+            &w.items,
+            w.order.as_ref(),
+            distinct,
+            BindingKind::WithAlias,
+        );
         self.scope_stack.hide_outer();
 
         self.lower_order_skip_limit(
@@ -1133,7 +1143,13 @@ impl<'cfg> LoweringContext<'cfg> {
         let mut result_columns: Vec<BindingId> = visible.iter().map(|&(_, id)| id).collect();
         let outer = self.scope_stack.mark();
         let scope = self.scope_stack.push_scope(&mut self.arenas);
-        let columns = self.lower_projection(visible, &r.items, distinct, BindingKind::ReturnAlias);
+        let columns = self.lower_projection(
+            visible,
+            &r.items,
+            r.order.as_ref(),
+            distinct,
+            BindingKind::ReturnAlias,
+        );
         self.scope_stack.hide_outer();
 
         self.lower_order_skip_limit(
@@ -1179,6 +1195,8 @@ impl<'cfg> LoweringContext<'cfg> {
             }
             let narrow = distinct || self.has_any_aggregate(items);
             let sort_items = self.lower_after_projection(items, columns, narrow, outer, |this| {
+                let sort_aggregates = std::mem::take(&mut this.sort_aggregates);
+                this.projected_columns.extend(sort_aggregates);
                 order
                     .items
                     .iter()
@@ -2673,10 +2691,16 @@ impl<'cfg> LoweringContext<'cfg> {
     /// `count(n) + 1`), each into its own binding. A following `Project`
     /// then computes those larger expressions from the aggregate bindings
     /// and applies `DISTINCT`.
+    ///
+    /// The aggregate calls of `order` that are no item (`ORDER BY sum(a.x)`)
+    /// are computed by the `Aggregate` operation too, over the incoming
+    /// variables, into hidden bindings that the sort reads (see
+    /// [`Self::sort_aggregates`]).
     fn lower_projection(
         &mut self,
         passed_through: Vec<(String, BindingId)>,
         items: &[crate::ast::clause::ProjectionItem],
+        order: Option<&Order>,
         distinct: bool,
         kind: BindingKind,
     ) -> Vec<BindingId> {
@@ -2773,6 +2797,27 @@ impl<'cfg> LoweringContext<'cfg> {
             columns.push((column, pi.column()));
         }
 
+        // Neo4j 2026.x groups the rows for these as for the items, so their
+        // arguments see the incoming variables, not the columns.
+        let item_texts: Vec<String> = items.iter().map(|pi| pi.expression.to_cypher()).collect();
+        let mut sort_aggregates: Vec<(String, FunctionId, Vec<ExprId>, bool, Span)> = Vec::new();
+        for sort in order.iter().flat_map(|order| &order.items) {
+            let calls = sort
+                .expression
+                .clone()
+                .extract_aggregates(&|fc| self.is_aggregate_call(fc), &|_| String::new());
+            for call in calls {
+                let text = call.to_cypher();
+                if item_texts.contains(&text) || sort_aggregates.iter().any(|(t, ..)| *t == text) {
+                    continue;
+                }
+                let (function, args, d) = self
+                    .lower_aggregate_call(&call)
+                    .expect("extracted expression is an aggregate call");
+                sort_aggregates.push((text, function, args, d, expr_span(&call)));
+            }
+        }
+
         let mut grouping_keys = pass_through(self);
         let mut aggregates = Vec::new();
         let mut computed = Vec::new();
@@ -2819,6 +2864,23 @@ impl<'cfg> LoweringContext<'cfg> {
                 alias,
             });
         }
+        let mut hidden = Vec::new();
+        for (i, (text, function, args, distinct, span)) in sort_aggregates.into_iter().enumerate() {
+            let alias = self.scope_stack.bind(
+                &mut self.arenas,
+                &format!(" sort aggregate {i}"),
+                BindingKind::Value,
+                span,
+            );
+            aggregates.push(AggregateItem {
+                function,
+                args,
+                distinct,
+                alias,
+            });
+            hidden.push(alias);
+            self.sort_aggregates.push((text, alias));
+        }
         self.projected_columns = key_columns;
         let computed: Vec<_> = computed
             .into_iter()
@@ -2859,6 +2921,15 @@ impl<'cfg> LoweringContext<'cfg> {
             .collect();
         let aliases = items.iter().map(|item| item.alias).collect();
         projected.extend(items);
+        // Keep the hidden sort aggregates for the `Sort` after this. Each
+        // group is one row, so they do not change what `DISTINCT` keeps.
+        projected.extend(hidden.into_iter().map(|alias| ProjectionItem {
+            expression: self.arenas.expressions.alloc(HirExpr {
+                kind: ExprKind::Binding(alias),
+                span: Span::new(0, 0),
+            }),
+            alias,
+        }));
         self.current_part_ops.push(Operation::Project(ProjectOp {
             items: projected,
             distinct,

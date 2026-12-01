@@ -23,7 +23,7 @@ x-neo4j: &neo4j
 services:
   neo4j5:
     <<: *neo4j
-    image: neo4j:5.26-community
+    image: neo4j:5.26.34-community
     ports:
       - "17474:7474"
       - "17687:7687"

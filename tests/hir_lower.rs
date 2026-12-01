@@ -1993,6 +1993,205 @@ fn analyze_quantified_group_variables_are_lists() {
     check!(errors.to_string().lines().count() == 1, "errors: {errors}");
 }
 
+/// A `MATCH` pattern may use one relationship variable twice, as Neo4j
+/// accepts (it matches nothing); `CREATE` and `MERGE` may not re-bind one.
+///
+/// Unit: `analyze()` and `sema::analyze()`
+/// Precondition: `r` twice in one `MATCH` pattern, in one and in two parts,
+///               and twice in a `CREATE` and a `MERGE`.
+/// Expectation: Both analyzers accept the `MATCH` queries and reject the
+///              updating ones.
+#[test]
+fn analyze_accepts_relationship_twice_in_match() {
+    for query in [
+        "MATCH (a)-[r]->()-[r]->(a) RETURN r",
+        "MATCH (a)-[r]->(), ()-[r]->(a) RETURN r",
+    ] {
+        check!(analyze(query).is_ok(), "query: {query}");
+        check!(
+            decypher::sema::analyze(&decypher::parse(query).unwrap()).is_ok(),
+            "query: {query}"
+        );
+    }
+    for query in [
+        "CREATE (a)-[r:T]->(b)-[r:T]->(c)",
+        "MERGE (a)-[r:T]->(b)-[r:T]->(c)",
+    ] {
+        check!(analyze(query).is_err(), "query: {query}");
+        check!(
+            decypher::sema::analyze(&decypher::parse(query).unwrap()).is_err(),
+            "query: {query}"
+        );
+    }
+}
+
+/// A dynamic relationship type `$(…)` or `$all(…)` is exactly one type for
+/// `CREATE` and `MERGE`; `$any(…)`, `A|B` and no type are not.
+///
+/// Unit: `analyze()` and `sema::analyze()`
+/// Precondition: `CREATE` and `MERGE` with dynamic, alternative and missing
+///               relationship types.
+/// Expectation: The dynamic `$(…)` / `$all(…)` types are accepted; the others
+///              are `InvalidRelationshipPattern` errors.
+#[test]
+fn analyze_accepts_dynamic_type_in_create_and_merge() {
+    use decypher::ErrorKind;
+    for query in [
+        "MATCH (a {id: $from}), (b {id: $to}) CREATE (a)-[r:$( $type )]->(b) RETURN r",
+        "MATCH (a), (b) MERGE (a)-[r:$($type)]->(b) RETURN r",
+        "MATCH (a), (b) CREATE (a)-[r:$all($type)]->(b) RETURN r",
+    ] {
+        check!(analyze(query).is_ok(), "query: {query}");
+        check!(
+            decypher::sema::analyze(&decypher::parse(query).unwrap()).is_ok(),
+            "query: {query}"
+        );
+    }
+    for query in [
+        "MATCH (a), (b) CREATE (a)-[r:$any($type)]->(b)",
+        "MATCH (a), (b) MERGE (a)-[r:$any($type)]->(b)",
+        "CREATE (a)-[r:A|B]->(b)",
+        "MERGE (a)-[r]->(b)",
+    ] {
+        let err = analyze(query).unwrap_err();
+        check!(
+            matches!(err.kind, ErrorKind::InvalidRelationshipPattern { .. }),
+            "query: {query}, got: {err}"
+        );
+        check!(
+            decypher::sema::analyze(&decypher::parse(query).unwrap()).is_err(),
+            "query: {query}"
+        );
+    }
+}
+
+/// In an aggregating `RETURN`, `ORDER BY` may combine a projected
+/// non-aggregate expression with an aggregate; the expression reads the
+/// item's column.
+///
+/// Unit: `analyze()` and `sema::analyze()`
+/// Precondition: TCK `ReturnOrderBy6 [5]`, which Neo4j accepts.
+/// Expectation: Both analyzers accept it, and the sort key adds the first
+///              item's column to the count's.
+#[test]
+fn analyze_order_by_projected_expression_with_aggregate() {
+    let query = "MATCH (me: Person)--(you: Person) RETURN me.age + you.age, count(*) AS cnt \
+                 ORDER BY me.age + you.age + count(*)";
+    check!(decypher::sema::analyze(&decypher::parse(query).unwrap()).is_ok());
+    let hir = analyze(query).unwrap();
+    let ops = &hir.parts[0].operations;
+    let aggregate = ops
+        .iter()
+        .find_map(|op| match op {
+            Operation::Aggregate(a) => Some(a),
+            _ => None,
+        })
+        .expect("expected an Aggregate operation");
+    let sort = ops
+        .iter()
+        .find_map(|op| match op {
+            Operation::Sort(s) => Some(s),
+            _ => None,
+        })
+        .expect("expected a Sort operation");
+    let ExprKind::Binary { left, right, .. } =
+        hir.arenas.expressions.get(sort.items[0].expression).kind
+    else {
+        panic!("expected a binary sort key");
+    };
+    let key = aggregate.grouping_keys[0].alias;
+    let count = aggregate.aggregates[0].alias;
+    check!(matches!(hir.arenas.expressions.get(left).kind, ExprKind::Binding(b) if b == key));
+    check!(matches!(hir.arenas.expressions.get(right).kind, ExprKind::Binding(b) if b == count));
+}
+
+/// The aggregate calls in the `ORDER BY` of an aggregating `WITH` see the
+/// variables the `WITH` read, as Neo4j 2026.x accepts; other sort keys
+/// still see only the columns.
+///
+/// Unit: `analyze()` and `sema::analyze()`
+/// Precondition: TCK `WithOrderBy4 [13]` / `[14]` queries, sorting by an
+///               aggregate that is no item, and one sorting by `a.num`.
+/// Expectation: Both analyzers accept the first two, and the `Aggregate`
+///              operation computes the sort aggregate into a hidden binding
+///              that the sort reads; the third is an error.
+#[test]
+fn analyze_order_by_aggregate_sees_incoming_variables() {
+    for query in [
+        "MATCH (a:A) WITH a.num2 % 3 AS mod, min(a.num + a.num2) AS min \
+         ORDER BY sum(a.num + a.num2) LIMIT 2 RETURN mod, min",
+        "MATCH (a:A) WITH a, a.num + a.num2 AS sum WITH a.num2 % 3 AS mod, min(sum) AS min \
+         ORDER BY sum(sum) LIMIT 2 RETURN mod, min",
+    ] {
+        check!(
+            decypher::sema::analyze(&decypher::parse(query).unwrap()).is_ok(),
+            "query: {query}"
+        );
+        let hir = analyze(query).unwrap();
+        let ops = &hir.parts[hir.parts.len() - 2].operations;
+        let aggregate = ops
+            .iter()
+            .find_map(|op| match op {
+                Operation::Aggregate(a) => Some(a),
+                _ => None,
+            })
+            .expect("expected an Aggregate operation");
+        check!(aggregate.aggregates.len() == 2, "query: {query}");
+        let sort = ops
+            .iter()
+            .find_map(|op| match op {
+                Operation::Sort(s) => Some(s),
+                _ => None,
+            })
+            .expect("expected a Sort operation");
+        let hidden = aggregate.aggregates[1].alias;
+        check!(
+            matches!(
+                hir.arenas.expressions.get(sort.items[0].expression).kind,
+                ExprKind::Binding(b) if b == hidden
+            ),
+            "query: {query}"
+        );
+    }
+    let query = "MATCH (a:A) WITH a.num2 % 3 AS mod, min(a.num) AS min ORDER BY a.num RETURN mod";
+    check!(analyze(query).is_err());
+    check!(decypher::sema::analyze(&decypher::parse(query).unwrap()).is_err());
+}
+
+/// A hidden `ORDER BY` aggregate survives the `Project` that computes the
+/// items around aggregates, so the `Sort` after it can read it.
+///
+/// Unit: `analyze()`
+/// Precondition: An aggregating `RETURN` with a computed item
+///               (`count(*) + 1`) sorted by an aggregate that is no item.
+/// Expectation: The `Project` carries the hidden aggregate binding, and the
+///              `Sort` reads it.
+#[test]
+fn analyze_order_by_aggregate_passes_project() {
+    let hir = analyze("MATCH (a:A) RETURN a.x AS x, count(*) + 1 AS c ORDER BY sum(a.y)").unwrap();
+    let ops = &hir.parts[0].operations;
+    let hidden = ops
+        .iter()
+        .find_map(|op| match op {
+            Operation::Aggregate(a) => a.aggregates.last().map(|item| item.alias),
+            _ => None,
+        })
+        .expect("expected an Aggregate operation");
+    let project = find_project_operation(ops);
+    check!(project.items.iter().any(|item| item.alias == hidden));
+    let sort = ops
+        .iter()
+        .find_map(|op| match op {
+            Operation::Sort(s) => Some(s),
+            _ => None,
+        })
+        .expect("expected a Sort operation");
+    check!(matches!(
+        hir.arenas.expressions.get(sort.items[0].expression).kind,
+        ExprKind::Binding(b) if b == hidden
+    ));
+}
+
 /// `MATCH (n) SET n[$key] = $value RETURN n` lowers to a SetDynamicProperty item.
 ///
 /// Unit: `analyze()`
@@ -2761,27 +2960,25 @@ fn analyze_reports_misplaced_aggregates() {
     }
 }
 
-/// Aggregating `ORDER BY` items may not use implicit grouping keys either.
+/// Aggregating `ORDER BY` items may not use implicit grouping keys either,
+/// but may use a projected expression whole.
 ///
 /// Unit: `analyze()`
-/// Precondition: TCK `ReturnOrderBy6 [5]` / `WithOrderBy4 [20]` queries and
-///               a valid `ORDER BY` over a grouping key and a column.
-/// Expectation: `AggregationMix` for the first two; success for the third.
+/// Precondition: An `ORDER BY` using part of a projected expression next to
+///               an aggregate, and valid ones using a whole projected
+///               expression, a grouping key and a column.
+/// Expectation: `AggregationMix` for the first; success for the others.
 #[test]
 fn analyze_reports_implicit_grouping_keys_in_order_by() {
     use decypher::ErrorKind;
-    for query in [
-        "MATCH (me)--(you) RETURN me.age + you.age, count(*) AS cnt \
-         ORDER BY me.age + you.age + count(*)",
-        "MATCH (me)--(you) WITH me.age + you.age AS s, count(*) AS cnt \
-         ORDER BY me.age + you.age + count(*) RETURN *",
-    ] {
-        let err = analyze(query).unwrap_err();
-        check!(
-            matches!(err.kind, ErrorKind::AggregationMix { .. }),
-            "query: {query}, got: {err}"
-        );
-    }
+    let query = "MATCH (me)--(you) RETURN me.age + you.age, count(*) AS cnt \
+         ORDER BY me.age + count(*)";
+    let err = analyze(query).unwrap_err();
+    check!(
+        matches!(err.kind, ErrorKind::AggregationMix { .. }),
+        "query: {query}, got: {err}"
+    );
+    analyze("MATCH (me)--(you) WITH me.age + you.age AS s, count(*) AS cnt ORDER BY me.age + you.age + count(*) RETURN *").unwrap();
     analyze("MATCH (n) RETURN n.k AS k, count(*) AS c ORDER BY k, c + count(*)").unwrap();
 }
 
@@ -2938,8 +3135,6 @@ fn analyze_reports_structural_errors() {
         "CREATE (a)<-[:FOO]->(b)",
         "MATCH (a), (b) MERGE (a)-[NO_COLON]->(b)",
         "MERGE (a)-[:FOO*2]->(b)",
-        "MATCH (a)-[r]->()-[r]->(a) RETURN r",
-        "MATCH (a)-[r]->(), ()-[r]->(a) RETURN r",
     ] {
         let err = analyze(query).unwrap_err();
         check!(

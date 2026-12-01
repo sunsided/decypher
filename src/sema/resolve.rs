@@ -62,6 +62,10 @@ struct NameResolver<'a> {
     /// aggregates or is `DISTINCT`: its printed item expressions, which stand
     /// for their columns there (`RETURN n.a, count(*) ORDER BY n.a`).
     projected: Vec<String>,
+    /// While visiting the `ORDER BY` of an aggregating projection: the scope
+    /// the projection read, which the arguments of its aggregate calls see
+    /// (`WITH a.x AS x, count(*) AS c ORDER BY sum(a.y)`).
+    grouped: Option<ScopeStack>,
     /// While entering the body of a `CALL { … }` without a scope clause: the
     /// scope each branch of its first query starts with, holding what its
     /// importing `WITH` imports.
@@ -76,6 +80,7 @@ impl<'a> NameResolver<'a> {
             scopes: ScopeStack::new(),
             catalog,
             projected: Vec::new(),
+            grouped: None,
             branch_scopes: None,
         }
     }
@@ -134,6 +139,15 @@ impl<'a> NameResolver<'a> {
         visit(self);
         self.projected = outer_projected;
         self.scopes = columns;
+    }
+
+    /// Visits the `ORDER BY` of a projection; if it is `aggregating`, the
+    /// arguments of its aggregate calls see `before`, the scope the
+    /// projection read, as Neo4j 2026.x accepts.
+    fn visit_grouped_order(&mut self, before: &ScopeStack, aggregating: bool, order: &Order) {
+        let outer = std::mem::replace(&mut self.grouped, aggregating.then(|| before.clone()));
+        self.visit_order(order);
+        self.grouped = outer;
     }
 
     /// Emit a semantic error, converting it to a [`CypherError`] first.
@@ -296,7 +310,7 @@ impl<'ast> Visit<'ast> for NameResolver<'_> {
                 &before,
                 &node.items,
                 aggregating || node.distinct,
-                |this| this.visit_order(order),
+                |this| this.visit_grouped_order(&before, aggregating, order),
             );
         }
         if let Some(skip) = &node.skip {
@@ -339,10 +353,13 @@ impl<'ast> Visit<'ast> for NameResolver<'_> {
             let _ = self.scopes.bind(&name, SymbolKind::ReturnAlias, span);
         }
         if let Some(order) = &node.order {
-            let narrow = node.distinct || self.has_aggregate(&node.items);
-            self.visit_after_projection(&before, &node.items, narrow, |this| {
-                this.visit_order(order)
-            });
+            let aggregating = self.has_aggregate(&node.items);
+            self.visit_after_projection(
+                &before,
+                &node.items,
+                node.distinct || aggregating,
+                |this| this.visit_grouped_order(&before, aggregating, order),
+            );
         }
         if let Some(skip) = &node.skip {
             self.visit_expression(skip);
@@ -485,6 +502,7 @@ impl<'ast> Visit<'ast> for NameResolver<'_> {
         // A subquery body does not refer to the columns of an enclosing
         // projection by repeating its expressions.
         let outer_projected = std::mem::take(&mut self.projected);
+        let outer_grouped = self.grouped.take();
         for definition in &node.definitions {
             self.visit_local_definition(definition);
         }
@@ -497,6 +515,7 @@ impl<'ast> Visit<'ast> for NameResolver<'_> {
             self.visit_regular_query(part);
         }
         self.projected = outer_projected;
+        self.grouped = outer_grouped;
     }
 
     fn visit_local_definition(&mut self, node: &'ast LocalDefinition) {
@@ -727,9 +746,24 @@ impl<'ast> Visit<'ast> for NameResolver<'_> {
     }
 
     fn visit_expression(&mut self, node: &'ast Expression) {
-        if self.projected.is_empty() || !self.projected.contains(&node.to_cypher()) {
-            walk_expression(self, node);
+        if !self.projected.is_empty() && self.projected.contains(&node.to_cypher()) {
+            return;
         }
+        let aggregate = match node {
+            Expression::CountStar { .. } => true,
+            Expression::FunctionCall(fc) => self.catalog.is_aggregate_call(fc),
+            _ => false,
+        };
+        if aggregate && let Some(grouped) = self.grouped.take() {
+            // The call's arguments see the grouped rows, not the columns.
+            let columns = std::mem::replace(&mut self.scopes, grouped);
+            let projected = std::mem::take(&mut self.projected);
+            walk_expression(self, node);
+            self.projected = projected;
+            self.grouped = Some(std::mem::replace(&mut self.scopes, columns));
+            return;
+        }
+        walk_expression(self, node);
     }
 
     fn visit_variable(&mut self, node: &'ast crate::ast::names::Variable) {
