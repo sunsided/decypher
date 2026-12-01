@@ -1307,14 +1307,21 @@ impl ToCypher for Expression {
                 negated,
                 type_name,
                 ..
-            } => {
-                write_left(operand, Prec::PREDICATE, w)?;
-                write!(w, " IS ")?;
-                if *negated {
-                    write!(w, "NOT ")?;
+            } => match (&**operand, negated) {
+                // An extended `WHEN` of `CASE x`: Cypher 5 reads `WHEN IS ::`
+                // and `WHEN IS NOT ::` as other things, so use the forms both
+                // Cypher 5 and Cypher 25 accept.
+                (Expression::CaseOperand { .. }, false) => write!(w, ":: {type_name}"),
+                (Expression::CaseOperand { .. }, true) => write!(w, "IS NOT TYPED {type_name}"),
+                _ => {
+                    write_left(operand, Prec::PREDICATE, w)?;
+                    write!(w, " IS ")?;
+                    if *negated {
+                        write!(w, "NOT ")?;
+                    }
+                    write!(w, ":: {type_name}")
                 }
-                write!(w, ":: {type_name}")
-            }
+            },
             Expression::IsNull {
                 operand, negated, ..
             } => {

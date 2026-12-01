@@ -299,6 +299,10 @@ are marked **Breaking** below.
     whose arguments read the incoming variables (`WITH a.x % 3 AS m,
     min(a.y) AS lo ORDER BY sum(a.y)`), as Neo4j 2026.x accepts. The HIR's
     `Aggregate` operation computes it into a hidden binding for the `Sort`.
+- `to_cypher` prints an extended `WHEN` type test of a simple `CASE` as
+  `WHEN :: T`, or `WHEN IS NOT TYPED T` when negated, which Cypher 5 and
+  Cypher 25 both accept. It printed `WHEN IS :: T`, which Cypher 5 reads as
+  a cast of a variable `IS`.
 - `EXPLAIN`, `PROFILE` and `CYPHER …` before a statement are kept and
   printed. They were dropped, so a printed `EXPLAIN MATCH (n) DETACH DELETE
   n` deleted for real.
