@@ -58,7 +58,8 @@ are marked **Breaking** below.
   unsupported (#183).
 - **Breaking:** planner hints after a `MATCH` pattern (Neo4j's `hint`):
   `USING [TEXT | RANGE | POINT | BTREE] INDEX [SEEK] n:A(x, …)`,
-  `USING JOIN ON n, …`, `USING SCAN n:A` and `USING EXPAND …`. `Match`
+  `USING JOIN ON n, …` and `USING SCAN n:A` (`USING EXPAND …` is a syntax
+  error, as Neo4j rejects it). `Match`
   gains `hints: Vec<Hint>`; the HIR leaves them out, as they do not change
   the result, but reports a hint on an unknown variable (#172).
 - `OFFSET` as Cypher 25's spelling of `SKIP` (printed as `SKIP`), and
@@ -290,7 +291,8 @@ are marked **Breaking** below.
   tighter than the predicate before it (`x IS NULL + 1`, `x :: INT + 1`,
   `1 IS :: INT:A`) or than a `NOT` after it (`a + NOT b`, `a = NOT b`); a
   label predicate on a label predicate (`n:A IS B`, `n IS A IS B`); `IS`
-  mixed with `:` (`n IS A:B`, `SET n IS A:B`, `REMOVE n IS A:B`); a bare
+  mixed with `:` (`n IS A:B`, `(n IS A:B)`, `(n:A IS B)`, `SET n IS A:B`,
+  `REMOVE n IS A:B`); a bare
   `CALL` or `SHOW`; an index or constraint name after `IF NOT EXISTS`;
   `CREATE BTREE INDEX` and `CREATE CONSTRAINT … ON …`, removed in Neo4j 5;
   `NEXT`, `WHEN` or a braced query directly in `CALL { … }` without a

@@ -2073,20 +2073,7 @@ fn parse_node_pattern_for_atom(p: &mut Parser) {
         p.builder.finish_node();
         p.skip_trivia();
     }
-    // `(n IS Person)` (GQL) is `(n:Person)`.
-    while p.at(SyntaxKind::COLON) || p.at(SyntaxKind::KW_IS) {
-        p.start_node(SyntaxKind::NODE_LABELS);
-        p.bump();
-        p.skip_trivia();
-        parse_label_expression(
-            p,
-            SyntaxKind::NODE_LABEL,
-            SyntaxKind::LABEL_NAME,
-            SyntaxKind::DYNAMIC_LABEL,
-        );
-        p.builder.finish_node();
-        p.skip_trivia();
-    }
+    parse_node_pattern_labels(p);
     if p.at(SyntaxKind::L_BRACE) {
         p.start_node(SyntaxKind::PROPERTIES);
         p.start_node(SyntaxKind::MAP_LITERAL);
@@ -3322,6 +3309,33 @@ fn skip_stray_tokens(p: &mut Parser, stop: impl Fn(&Parser) -> bool) {
     p.builder.finish_node();
 }
 
+/// The labels of a node pattern: `(n:A:B)`, or `(n IS A)` (GQL), which is
+/// `(n:A)`. Neo4j rejects `IS` mixed with `:` there (`(n IS A:B)`,
+/// `(n:A IS B)`).
+fn parse_node_pattern_labels(p: &mut Parser) {
+    let is = p.at(SyntaxKind::KW_IS);
+    let mut first = true;
+    while p.at(SyntaxKind::COLON) || p.at(SyntaxKind::KW_IS) {
+        if !first && is {
+            report_colon_after_is(p);
+        } else if !first && p.at(SyntaxKind::KW_IS) {
+            p.error_here(&[Expected::Symbol(Cow::Borrowed(":"))]);
+        }
+        first = false;
+        p.start_node(SyntaxKind::NODE_LABELS);
+        p.bump();
+        p.skip_trivia();
+        parse_label_expression(
+            p,
+            SyntaxKind::NODE_LABEL,
+            SyntaxKind::LABEL_NAME,
+            SyntaxKind::DYNAMIC_LABEL,
+        );
+        p.builder.finish_node();
+        p.skip_trivia();
+    }
+}
+
 /// The label after a `:` in `SET n:A` / `REMOVE n:A`, or a dynamic one,
 /// `SET n:$(expr)`. A missing one is reported here; skipping it silently
 /// accepted `SET n:` and printed `SET n`.
@@ -3827,20 +3841,7 @@ fn parse_node_pattern(p: &mut Parser) {
         p.builder.finish_node();
         p.skip_trivia();
     }
-    // `(n IS Person)` (GQL) is `(n:Person)`.
-    while p.at(SyntaxKind::COLON) || p.at(SyntaxKind::KW_IS) {
-        p.start_node(SyntaxKind::NODE_LABELS);
-        p.bump();
-        p.skip_trivia();
-        parse_label_expression(
-            p,
-            SyntaxKind::NODE_LABEL,
-            SyntaxKind::LABEL_NAME,
-            SyntaxKind::DYNAMIC_LABEL,
-        );
-        p.builder.finish_node();
-        p.skip_trivia();
-    }
+    parse_node_pattern_labels(p);
     if p.at(SyntaxKind::L_BRACE) {
         p.start_node(SyntaxKind::PROPERTIES);
         p.start_node(SyntaxKind::MAP_LITERAL);

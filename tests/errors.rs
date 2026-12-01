@@ -1154,17 +1154,34 @@ fn test_error_count_is_capped() {
 /// valid query next to each still parses.
 ///
 /// Unit: `parse()`
-/// Precondition: A label or type predicate chained onto a predicate, a
+/// Precondition: Queries that openCypher or Neo4j 5.26 accepts; a label or
+///               type predicate chained onto a predicate, a
 ///               `NOT` or a postfix predicate as the operand of a tighter
 ///               operator, `IS` mixed with `:`, a bare `CALL` or `SHOW`, an
 ///               index or constraint name after `IF NOT EXISTS`, `BTREE`
 ///               indexes, `CREATE CONSTRAINT … ON`, `NEXT`, `WHEN` or a
 ///               braced query in `CALL { … }`, a named path in `INSERT`, and
 ///               `USING EXPAND`; each with a valid neighbour.
-/// Expectation: Each invalid query is an `UnexpectedToken` error, with the
+/// Expectation: The accepted queries parse; each invalid query is an
+///              `UnexpectedToken` error, with the
 ///              help note where one is given; each neighbour parses.
 #[test]
 fn test_rejects_what_neither_opencypher_nor_neo4j_accepts() {
+    // Kept: openCypher or Neo4j 5.26 accepts these.
+    for query in [
+        "MATCH (n) RETURN n IS A + [1]",
+        "MATCH (n) RETURN n:A + [1]",
+        "RETURN x IN [1] IN [true]",
+        "RETURN x STARTS WITH 'a' IS NULL",
+        "WITH 1 AS not RETURN 1 + not AS x",
+        "WITH 1 AS all RETURN all UNION RETURN 1 AS all",
+        "WITH 1 AS all RETURN all NEXT RETURN 1 AS y",
+        "CREATE RANGE INDEX r FOR (n:A) ON (n.x) OPTIONS {indexProvider: 'range-1.0'}",
+        "MATCH (n) RETURN n SKIP -1",
+        "MATCH (n) RETURN n LIMIT 1.5",
+    ] {
+        check!(parse(query).is_ok(), "query: {query}");
+    }
     for (query, help, neighbour) in [
         ("RETURN 1 IS :: INT:a:b", None, "RETURN (1 IS :: INT):a:b"),
         ("RETURN x :: INT + 1", None, "RETURN (x :: INT) + 1"),
@@ -1205,6 +1222,12 @@ fn test_rejects_what_neither_opencypher_nor_neo4j_accepts() {
             "MATCH (n) REMOVE n:A:B",
         ),
         ("CALL", None, "CALL db.labels"),
+        (
+            "MATCH (n IS A:B) RETURN n",
+            Some("IS A&B"),
+            "MATCH (n IS A&B) RETURN n",
+        ),
+        ("MATCH (n:A IS B) RETURN n", None, "MATCH (n:A:B) RETURN n"),
         ("CALL db.", None, "CALL db.labels()"),
         ("SHOW", None, "SHOW INDEXES"),
         ("SHOW;", None, "SHOW USERS"),
