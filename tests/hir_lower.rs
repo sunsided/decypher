@@ -2025,6 +2025,46 @@ fn analyze_accepts_relationship_twice_in_match() {
     }
 }
 
+/// A dynamic relationship type `$(…)` or `$all(…)` is exactly one type for
+/// `CREATE` and `MERGE`; `$any(…)`, `A|B` and no type are not.
+///
+/// Unit: `analyze()` and `sema::analyze()`
+/// Precondition: `CREATE` and `MERGE` with dynamic, alternative and missing
+///               relationship types.
+/// Expectation: The dynamic `$(…)` / `$all(…)` types are accepted; the others
+///              are `InvalidRelationshipPattern` errors.
+#[test]
+fn analyze_accepts_dynamic_type_in_create_and_merge() {
+    use decypher::ErrorKind;
+    for query in [
+        "MATCH (a {id: $from}), (b {id: $to}) CREATE (a)-[r:$( $type )]->(b) RETURN r",
+        "MATCH (a), (b) MERGE (a)-[r:$($type)]->(b) RETURN r",
+        "MATCH (a), (b) CREATE (a)-[r:$all($type)]->(b) RETURN r",
+    ] {
+        check!(analyze(query).is_ok(), "query: {query}");
+        check!(
+            decypher::sema::analyze(&decypher::parse(query).unwrap()).is_ok(),
+            "query: {query}"
+        );
+    }
+    for query in [
+        "MATCH (a), (b) CREATE (a)-[r:$any($type)]->(b)",
+        "MATCH (a), (b) MERGE (a)-[r:$any($type)]->(b)",
+        "CREATE (a)-[r:A|B]->(b)",
+        "MERGE (a)-[r]->(b)",
+    ] {
+        let err = analyze(query).unwrap_err();
+        check!(
+            matches!(err.kind, ErrorKind::InvalidRelationshipPattern { .. }),
+            "query: {query}, got: {err}"
+        );
+        check!(
+            decypher::sema::analyze(&decypher::parse(query).unwrap()).is_err(),
+            "query: {query}"
+        );
+    }
+}
+
 /// `MATCH (n) SET n[$key] = $value RETURN n` lowers to a SetDynamicProperty item.
 ///
 /// Unit: `analyze()`

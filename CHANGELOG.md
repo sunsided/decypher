@@ -290,6 +290,8 @@ are marked **Breaking** below.
   - a relationship variable used twice in one `MATCH` pattern
     (`MATCH (a)-[r]->()-[r]->(a) RETURN r`), which matches nothing;
     `CREATE` and `MERGE` still may not re-bind one;
+  - a dynamic relationship type `$(…)` or `$all(…)` in `CREATE` and `MERGE`,
+    which is one type (`$any(…)`, `A|B` and no type are still errors);
 - `EXPLAIN`, `PROFILE` and `CYPHER …` before a statement are kept and
   printed. They were dropped, so a printed `EXPLAIN MATCH (n) DETACH DELETE
   n` deleted for real.

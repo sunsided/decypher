@@ -3,7 +3,8 @@
 //! - All branches of a `UNION` return the same columns, and a query does not
 //!   mix `UNION` with `UNION ALL`.
 //! - `EXISTS`, `COUNT` and `COLLECT` subqueries do not update the graph.
-//! - A relationship created by `CREATE` or `MERGE` has exactly one type and
+//! - A relationship created by `CREATE` or `MERGE` has exactly one type
+//!   (static, or dynamic other than `$any(…)`) and
 //!   a single hop; one created by `CREATE` is directed.
 //! - `DELETE` targets are nodes, relationships or paths, not label checks.
 //! - `WITH` items other than variables are aliased.
@@ -733,10 +734,16 @@ fn literal_number(expr: &Expression) -> Option<NumberLiteral> {
     }
 }
 
-/// Whether a relationship type expression names exactly one static type.
+/// Whether a relationship type expression names exactly one type: a static
+/// name or a dynamic `$(…)` / `$all(…)` one.
 fn is_single_type(types: &LabelExpression) -> bool {
     match types {
-        LabelExpression::Static(_) => true,
+        // `$(…)` and `$all(…)` name one type at runtime; Neo4j rejects `$any(…)`.
+        LabelExpression::Static(_)
+        | LabelExpression::Dynamic {
+            quantifier: None | Some(DynamicQuantifier::All),
+            ..
+        } => true,
         LabelExpression::Group { inner, .. } => is_single_type(inner),
         _ => false,
     }
