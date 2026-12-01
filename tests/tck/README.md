@@ -23,4 +23,6 @@ openCypher release exists and fails if so.
 
 `tests/tck.rs` runs every query through `parse`, a print/re-parse round trip,
 and `analyze`. `known_failures.txt` lists the current gaps; regenerate it with
-`TCK_BLESS=1 cargo test --test tck`.
+`TCK_BLESS=1 cargo test --test tck`. It also lists, as `reject` entries, the
+queries the TCK expects to fail but Neo4j accepts: decypher accepts what
+either accepts.

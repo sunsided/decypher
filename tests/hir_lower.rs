@@ -2158,6 +2158,40 @@ fn analyze_order_by_aggregate_sees_incoming_variables() {
     check!(decypher::sema::analyze(&decypher::parse(query).unwrap()).is_err());
 }
 
+/// A hidden `ORDER BY` aggregate survives the `Project` that computes the
+/// items around aggregates, so the `Sort` after it can read it.
+///
+/// Unit: `analyze()`
+/// Precondition: An aggregating `RETURN` with a computed item
+///               (`count(*) + 1`) sorted by an aggregate that is no item.
+/// Expectation: The `Project` carries the hidden aggregate binding, and the
+///              `Sort` reads it.
+#[test]
+fn analyze_order_by_aggregate_passes_project() {
+    let hir = analyze("MATCH (a:A) RETURN a.x AS x, count(*) + 1 AS c ORDER BY sum(a.y)").unwrap();
+    let ops = &hir.parts[0].operations;
+    let hidden = ops
+        .iter()
+        .find_map(|op| match op {
+            Operation::Aggregate(a) => a.aggregates.last().map(|item| item.alias),
+            _ => None,
+        })
+        .expect("expected an Aggregate operation");
+    let project = find_project_operation(ops);
+    check!(project.items.iter().any(|item| item.alias == hidden));
+    let sort = ops
+        .iter()
+        .find_map(|op| match op {
+            Operation::Sort(s) => Some(s),
+            _ => None,
+        })
+        .expect("expected a Sort operation");
+    check!(matches!(
+        hir.arenas.expressions.get(sort.items[0].expression).kind,
+        ExprKind::Binding(b) if b == hidden
+    ));
+}
+
 /// `MATCH (n) SET n[$key] = $value RETURN n` lowers to a SetDynamicProperty item.
 ///
 /// Unit: `analyze()`
