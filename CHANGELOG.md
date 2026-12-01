@@ -285,6 +285,18 @@ are marked **Breaking** below.
 
 ### Fixed
 
+- `parse` rejects Cypher that neither openCypher nor Neo4j (5.26 and
+  2026.x) accepts, as the Neo4j oracle found: an operator that binds
+  tighter than the predicate before it (`x IS NULL + 1`, `x :: INT + 1`,
+  `1 IS :: INT:A`) or than a `NOT` after it (`a + NOT b`, `a = NOT b`); a
+  label predicate on a label predicate (`n:A IS B`, `n IS A IS B`); `IS`
+  mixed with `:` (`n IS A:B`, `SET n IS A:B`, `REMOVE n IS A:B`); a bare
+  `CALL` or `SHOW`; an index or constraint name after `IF NOT EXISTS`;
+  `CREATE BTREE INDEX` and `CREATE CONSTRAINT … ON …`, removed in Neo4j 5;
+  `NEXT`, `WHEN` or a braced query directly in `CALL { … }` without a
+  scope (`CALL () { … }` takes them); a named path in `INSERT`; and
+  `USING EXPAND` hints. The printer adds the parentheses these now need
+  (`(x IS NULL) + 1`, `a + (NOT b)`, `(n:A):B`).
 - `EXPLAIN`, `PROFILE` and `CYPHER …` before a statement are kept and
   printed. They were dropped, so a printed `EXPLAIN MATCH (n) DETACH DELETE
   n` deleted for real.

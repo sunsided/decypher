@@ -44,69 +44,71 @@ fn expr_bp(p: &mut Parser, min_bp: Prec) {
 }
 
 fn expr_bp_inner(p: &mut Parser, min_bp: Prec) {
-    // Handle prefix unary operators: NOT, +, -
-    if is_unary_prefix(p) {
-        let op = p.current_kind();
-        let prec = match op {
-            SyntaxKind::KW_NOT => Prec::NOT,
-            _ => Prec::UNARY_ADD_SUB,
-        };
-        let node_kind = match op {
-            SyntaxKind::KW_NOT => SyntaxKind::NOT_EXPR,
-            _ => SyntaxKind::UNARY_ADD_SUB_EXPR,
-        };
+    // Handle prefix unary operators: NOT, +, -. `NOT` binds looser than
+    // comparison, so it cannot start a tighter operand (`a + NOT b`,
+    // `a = NOT b`, `-NOT a`); there `parse_atom` reads it as the variable
+    // `not`, as Neo4j does, and the operand after it is an error.
+    let (prec, node_kind) = if p.at(SyntaxKind::KW_NOT) {
+        (Prec::NOT, SyntaxKind::NOT_EXPR)
+    } else {
+        (Prec::UNARY_ADD_SUB, SyntaxKind::UNARY_ADD_SUB_EXPR)
+    };
+    if is_unary_prefix(p) && prec >= min_bp {
         p.start_node(node_kind);
         p.bump();
         p.skip_trivia();
         expr_bp(p, prec);
         p.builder.finish_node();
+        parse_expr_postfix(p, min_bp, prec);
     } else {
         parse_atom(p);
+        parse_expr_postfix(p, min_bp, Prec::POSTFIX);
     }
-    parse_expr_postfix(p, min_bp);
 }
 
 /// The infix and postfix operators after an operand, as far as `min_bp`
 /// allows. The operand is the previous sibling node: an atom, or the empty
 /// `CASE_OPERAND` of an extended `WHEN` (`CASE x WHEN > 0 …`).
-fn parse_expr_postfix(p: &mut Parser, min_bp: Prec) {
+///
+/// `left` is the level of the operand so far. An operator that binds tighter
+/// than it cannot follow: `x IS NULL + 1` and `1 IS :: INT:A` need
+/// parentheses, as in openCypher and Neo4j, so the loop stops there and the
+/// caller reports the operator.
+fn parse_expr_postfix(p: &mut Parser, min_bp: Prec, mut left: Prec) {
+    // The last operator was a label predicate: `:A` (`Some(false)`) or
+    // `IS A` (`Some(true)`).
+    let mut after_label = None;
     loop {
         p.skip_trivia();
-
-        if let Some((bp, _)) = infix_op_bp(p) {
-            if bp < min_bp {
-                break;
-            }
+        let Some(bp) = postfix_op_bp(p) else {
+            break;
+        };
+        if bp < min_bp || bp > left {
+            break;
+        }
+        left = bp;
+        let label = after_label.take();
+        if infix_op_bp(p).is_some() {
             parse_infix_tail(p, bp);
         } else if p.at(SyntaxKind::DOT) {
-            if Prec::POSTFIX < min_bp {
-                break;
-            }
             parse_property_lookup(p);
         } else if p.at(SyntaxKind::L_BRACKET) {
-            if Prec::POSTFIX < min_bp {
-                break;
-            }
             parse_list_index(p);
         } else if p.at(SyntaxKind::KW_IS) && is_label_predicate_after_is(p) {
-            if Prec::PREDICATE < min_bp {
+            // `n:A IS B` and `n IS A IS B` test a label of a boolean, which
+            // Neo4j rejects.
+            if label.is_some() {
                 break;
             }
             parse_is_label(p);
+            // Neo4j 5 reads `n IS A + [1]` as `(n IS A) + [1]`, like `n:A`.
+            left = Prec::POSTFIX;
+            after_label = Some(true);
         } else if p.at(SyntaxKind::KW_IS) {
-            if Prec::PREDICATE < min_bp {
-                break;
-            }
             parse_is_null(p);
         } else if is_string_op(p) {
-            if Prec::PREDICATE < min_bp {
-                break;
-            }
             parse_string_op(p);
         } else if p.at(SyntaxKind::KW_IN) {
-            if Prec::PREDICATE < min_bp {
-                break;
-            }
             p.start_node(SyntaxKind::LIST_OP_EXPR);
             p.bump();
             p.skip_trivia();
@@ -114,26 +116,57 @@ fn parse_expr_postfix(p: &mut Parser, min_bp: Prec) {
             p.builder.finish_node();
         } else if at_double_colon(p) {
             // `x :: INTEGER`, the bare form of `x IS :: INTEGER`.
-            if Prec::PREDICATE < min_bp {
-                break;
-            }
             p.start_node(SyntaxKind::TYPE_PREDICATE_EXPR);
             p.bump();
             p.expect(SyntaxKind::COLON);
             p.skip_trivia();
             parse_type_expr(p);
             p.builder.finish_node();
-        } else if p.at(SyntaxKind::COLON)
-            && p.key_colon != Some(p.byte_pos)
-            && is_label_check_follow(p)
-        {
-            if Prec::POSTFIX < min_bp {
-                break;
+        } else {
+            if label == Some(true) {
+                report_colon_after_is(p);
             }
             parse_postfix_node_labels(p);
-        } else {
-            break;
+            after_label = Some(false);
         }
+    }
+}
+
+/// Reports the `:` of `n IS A:B`: Neo4j rejects `IS` and `:` mixed between
+/// the labels of one label predicate.
+fn report_colon_after_is(p: &mut Parser) {
+    p.error_here_with_help(
+        &[Expected::Symbol(Cow::Borrowed("&"))],
+        "`IS` and `:` cannot be mixed between labels; write `IS A&B`",
+    );
+}
+
+/// Reports the `:` of `SET n IS A:B` or `REMOVE n IS A:B`: Neo4j takes one
+/// label after `IS` there.
+fn report_colon_after_set_is(p: &mut Parser) {
+    p.error_here_with_help(
+        &[Expected::Symbol(Cow::Borrowed(","))],
+        "`IS` takes one label here; write `n:A:B` for several",
+    );
+}
+
+/// The level of the infix or postfix operator at the cursor, if any.
+fn postfix_op_bp(p: &Parser) -> Option<Prec> {
+    if let Some((bp, _)) = infix_op_bp(p) {
+        Some(bp)
+    } else if p.at(SyntaxKind::DOT) || p.at(SyntaxKind::L_BRACKET) {
+        Some(Prec::POSTFIX)
+    } else if p.at(SyntaxKind::KW_IS)
+        || is_string_op(p)
+        || p.at(SyntaxKind::KW_IN)
+        || at_double_colon(p)
+    {
+        Some(Prec::PREDICATE)
+    } else if p.at(SyntaxKind::COLON) && p.key_colon != Some(p.byte_pos) && is_label_check_follow(p)
+    {
+        Some(Prec::POSTFIX)
+    } else {
+        None
     }
 }
 
@@ -1036,6 +1069,7 @@ pub(crate) fn parse_next_statement(p: &mut Parser, clauses: ParseClauses) -> boo
     };
     p.skip_trivia();
     while p.at_bare_word("NEXT") {
+        report_in_unscoped_call(p);
         p.start_node(SyntaxKind::NEXT);
         p.bump();
         p.skip_trivia();
@@ -1238,6 +1272,7 @@ fn expect_expression(p: &mut Parser) {
 fn parse_regular_query(p: &mut Parser, clauses: ParseClauses) -> bool {
     p.skip_trivia();
     if p.at(SyntaxKind::KW_WHEN) {
+        report_in_unscoped_call(p);
         parse_when_query(p, clauses);
         return true;
     }
@@ -1307,10 +1342,22 @@ fn parse_single_query(p: &mut Parser, clauses: ParseClauses) -> bool {
         }
     }
     if p.at(SyntaxKind::L_BRACE) {
+        report_in_unscoped_call(p);
         parse_query_block(p);
         return true;
     }
     clauses(p)
+}
+
+/// Reports a `NEXT`, `WHEN` or braced query at the top level of the body of
+/// a `CALL { … }` without a scope, which Neo4j rejects (42N3C).
+fn report_in_unscoped_call(p: &mut Parser) {
+    if p.unscoped_call_depth == Some(p.depth) {
+        p.error_here_with_help(
+            &[Expected::Category(Cow::Borrowed("a clause"))],
+            "`CALL { … }` cannot enclose `NEXT`, `WHEN` or `{ … }`; write `CALL () { … }`",
+        );
+    }
 }
 
 /// A braced query, `{ … }`, as a `QUERY_BLOCK` node, within the nesting
@@ -2590,7 +2637,7 @@ fn parse_case_expr(p: &mut Parser) {
                 if at_extended_when(p) {
                     p.start_node(SyntaxKind::CASE_OPERAND);
                     p.builder.finish_node();
-                    parse_expr_postfix(p, Prec::COMPARISON);
+                    parse_expr_postfix(p, Prec::COMPARISON, Prec::POSTFIX);
                 } else {
                     expr_bp(p, Prec::MIN);
                 }
@@ -2661,7 +2708,7 @@ fn parse_match_clause(p: &mut Parser) {
     p.expect(SyntaxKind::KW_MATCH);
     p.skip_trivia();
     parse_match_mode(p);
-    parse_pattern(p);
+    parse_pattern(p, true);
     p.skip_trivia();
     while p.at_bare_word("USING") {
         parse_hint(p);
@@ -2842,6 +2889,16 @@ fn parse_hint(p: &mut Parser) {
         p.skip_trivia();
         name(p);
     } else if p.at_bare_word("EXPAND") {
+        // Neo4j 5 has no `USING EXPAND`; Neo4j 2026 parses it but rejects
+        // it, so it is read only to report it.
+        p.error_here_with_help(
+            &[
+                Expected::Keyword(Cow::Borrowed("INDEX")),
+                Expected::Keyword(Cow::Borrowed("JOIN")),
+                Expected::Keyword(Cow::Borrowed("SCAN")),
+            ],
+            "Neo4j does not support `USING EXPAND` hints",
+        );
         p.bump();
         p.skip_trivia();
         loop {
@@ -3074,9 +3131,10 @@ fn parse_create_clause(p: &mut Parser) {
 /// which is a `CREATE_CLAUSE` too.
 fn parse_create_pattern(p: &mut Parser) {
     p.start_node(SyntaxKind::CREATE_CLAUSE);
+    let insert = p.at_bare_word("INSERT");
     p.bump();
     p.skip_trivia();
-    parse_pattern(p);
+    parse_pattern(p, !insert);
     p.builder.finish_node();
 }
 
@@ -3213,10 +3271,14 @@ fn parse_set_item(p: &mut Parser) {
         p.skip_trivia();
         expr_bp(p, Prec::MIN);
     } else if p.at(SyntaxKind::COLON) || p.at(SyntaxKind::KW_IS) {
-        // `SET n:A:B`, or `SET n IS A:B` (Neo4j's `nodeLabelsIs`), whose `IS`
-        // takes the place of the first `:`.
+        // `SET n:A:B`, or `SET n IS A` (Neo4j's `nodeLabelsIs`), whose `IS`
+        // takes the place of the `:`. `SET n IS A:B` mixes the two.
+        let is = p.at(SyntaxKind::KW_IS);
         let mut first = true;
-        while p.at(SyntaxKind::COLON) || (first && p.at(SyntaxKind::KW_IS)) {
+        while p.at(SyntaxKind::COLON) || (first && is) {
+            if !first && is {
+                report_colon_after_set_is(p);
+            }
             first = false;
             p.start_node(SyntaxKind::NODE_LABELS);
             p.bump();
@@ -3321,7 +3383,8 @@ fn parse_remove_item(p: &mut Parser) {
             ]);
         }
         // `REMOVE n:A:B` removes several labels, as `SET n:A:B` sets them;
-        // `REMOVE n IS A:B` is the same (Neo4j's `nodeLabelsIs`).
+        // `REMOVE n IS A` is `REMOVE n:A` (Neo4j's `nodeLabelsIs`), and
+        // `REMOVE n IS A:B` mixes the two.
         if p.at(SyntaxKind::KW_IS) {
             p.start_node(SyntaxKind::NODE_LABELS);
             p.bump();
@@ -3329,6 +3392,9 @@ fn parse_remove_item(p: &mut Parser) {
             parse_set_or_remove_label(p);
             p.builder.finish_node();
             p.skip_trivia();
+            if p.at(SyntaxKind::COLON) {
+                report_colon_after_set_is(p);
+            }
         }
         while p.at(SyntaxKind::COLON) {
             p.start_node(SyntaxKind::NODE_LABELS);
@@ -3365,13 +3431,22 @@ fn parse_remove_item(p: &mut Parser) {
     p.builder.finish_node();
 }
 
-fn parse_pattern(p: &mut Parser) {
+/// A comma-separated pattern; `named_paths` is false after `INSERT`, which
+/// Neo4j gives no `p = …` paths.
+fn parse_pattern(p: &mut Parser, named_paths: bool) {
     p.start_node(SyntaxKind::PATTERN);
-    parse_pattern_part(p);
-    p.skip_trivia();
-    while p.eat(SyntaxKind::COMMA) {
-        p.skip_trivia();
+    loop {
+        if !named_paths && at_name(p) && p.peek_next_non_trivia() == Some(SyntaxKind::EQ) {
+            p.error_here_with_help(
+                &[Expected::Symbol(Cow::Borrowed("("))],
+                "`INSERT` cannot name a path; use `CREATE` or drop the name",
+            );
+        }
         parse_pattern_part(p);
+        p.skip_trivia();
+        if !p.eat(SyntaxKind::COMMA) {
+            break;
+        }
         p.skip_trivia();
     }
     p.builder.finish_node();
@@ -4113,8 +4188,7 @@ fn parse_procedure_name(p: &mut Parser) {
         if at_name(p) {
             p.bump();
         } else {
-            p.start_node(SyntaxKind::ERROR);
-            p.builder.finish_node();
+            p.expect_one_of(&[Expected::Category(Cow::Borrowed("a procedure name"))]);
         }
         p.builder.finish_node();
         p.skip_trivia();
@@ -4189,7 +4263,8 @@ fn parse_call_subquery(p: &mut Parser) {
     p.bump(); // CALL
     p.skip_trivia();
     // `(a, b)`, `(*)` or `()`: Neo4j's `subqueryScope`.
-    if p.at(SyntaxKind::L_PAREN) {
+    let scoped = p.at(SyntaxKind::L_PAREN);
+    if scoped {
         p.start_node(SyntaxKind::SUBQUERY_SCOPE);
         p.bump();
         p.skip_trivia();
@@ -4212,8 +4287,12 @@ fn parse_call_subquery(p: &mut Parser) {
     if p.at(SyntaxKind::L_BRACE) {
         p.bump();
         p.skip_trivia();
-        // The inner query, with `UNION`, `NEXT` and `WHEN`.
+        // The inner query, with `UNION`, `NEXT` and `WHEN`, the last two only
+        // after a scope; `parse_subquery_body` enters `SUBQUERY_WEIGHT` levels.
+        let outer = p.unscoped_call_depth;
+        p.unscoped_call_depth = (!scoped).then_some(p.depth + SUBQUERY_WEIGHT);
         parse_subquery_body(p);
+        p.unscoped_call_depth = outer;
         p.expect(SyntaxKind::R_BRACE);
     } else {
         p.error_here(&[Expected::Symbol(Cow::Borrowed("{"))]);
@@ -4443,6 +4522,12 @@ fn parse_create_index(p: &mut Parser) {
         || p.at_bare_word("VECTOR")
         || p.at_bare_word("BTREE")
     {
+        if p.at_bare_word("BTREE") {
+            p.error_here_with_help(
+                &[Expected::Keyword(Cow::Borrowed("INDEX"))],
+                "`BTREE` indexes were removed in Neo4j 5; use `RANGE`, `POINT` or `TEXT`",
+            );
+        }
         p.start_node(SyntaxKind::INDEX_KIND);
         p.bump();
         p.builder.finish_node();
@@ -4485,22 +4570,17 @@ fn parse_create_index(p: &mut Parser) {
     p.builder.finish_node();
 }
 
-/// The optional name of an index or constraint and `IF NOT EXISTS`. Neo4j's
-/// grammar puts the name first; `IF NOT EXISTS name`, which decypher
-/// accepted before, is read too. `FOR`, `ON` and `IF` end the name position,
+/// The optional name of an index or constraint and `IF NOT EXISTS`, in this
+/// order, as in Neo4j's grammar. `FOR`, `ON` and `IF` end the name position,
 /// so `CREATE INDEX FOR …` has none.
 fn parse_schema_name_and_if_not_exists(p: &mut Parser) {
-    let leading_if = p.at_keyword(SyntaxKind::KW_IF);
-    if leading_if {
-        parse_if_not_exists(p);
-    }
     let at_name = !p.at_keyword(SyntaxKind::KW_FOR)
         && !p.at_keyword(SyntaxKind::KW_ON)
         && !p.at_keyword(SyntaxKind::KW_IF);
     if at_name && parse_command_name(p) {
         p.skip_trivia();
     }
-    if !leading_if && p.at_keyword(SyntaxKind::KW_IF) {
+    if p.at_keyword(SyntaxKind::KW_IF) {
         parse_if_not_exists(p);
     }
 }
@@ -4689,7 +4769,13 @@ fn parse_create_constraint(p: &mut Parser) {
     p.expect(SyntaxKind::KW_CONSTRAINT);
     p.skip_trivia();
     parse_schema_name_and_if_not_exists(p);
-    if !p.eat(SyntaxKind::KW_ON) {
+    if p.at_keyword(SyntaxKind::KW_ON) {
+        p.error_here_with_help(
+            &[Expected::Keyword(Cow::Borrowed("FOR"))],
+            "`CREATE CONSTRAINT … ON …` was removed in Neo4j 5; write `FOR`",
+        );
+        p.bump();
+    } else {
         p.expect(SyntaxKind::KW_FOR);
     }
     p.skip_trivia();
@@ -4809,11 +4895,13 @@ pub(crate) fn at_admin_command(p: &Parser) -> bool {
         .map(|w| w.to_ascii_uppercase())
         .unwrap_or_default();
     if p.at(SyntaxKind::KW_SHOW) {
-        // The modelled kinds, with nothing between `SHOW` and the kind.
+        // The modelled kinds, with nothing between `SHOW` and the kind. A
+        // bare `SHOW` is left to `parse_show_clause`, which reports it.
         return !matches!(
             next,
-            Some(
-                SyntaxKind::KW_INDEX
+            None | Some(
+                SyntaxKind::SEMICOLON
+                    | SyntaxKind::KW_INDEX
                     | SyntaxKind::KW_INDEXES
                     | SyntaxKind::KW_CONSTRAINT
                     | SyntaxKind::KW_CONSTRAINTS
@@ -4993,11 +5081,11 @@ fn parse_show_kind(p: &mut Parser) {
             p.builder.finish_node();
             p.builder.finish_node();
         }
-    } else {
+    } else if p.current_len() > 0 && !p.at(SyntaxKind::SEMICOLON) {
         // Generic - just bump the token
-        if p.current_len() > 0 {
-            p.bump();
-        }
+        p.bump();
+    } else {
+        p.error_here(&[Expected::Category(Cow::Borrowed("what to show"))]);
     }
     p.builder.finish_node();
 }

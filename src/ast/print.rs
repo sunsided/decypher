@@ -1205,9 +1205,7 @@ impl ToCypher for Expression {
                 write!(w, ".")?;
                 property.write_cypher(w)
             }
-            Expression::NodeLabels { base, labels, .. } => {
-                write_node_labels(w, base, labels, false)
-            }
+            Expression::NodeLabels { base, labels, .. } => write_node_labels(w, base, labels),
             Expression::BinaryOp { op, lhs, rhs, .. } => {
                 let level = binary_level(*op);
                 write_left(lhs, level, w)?;
@@ -2538,22 +2536,17 @@ impl ToCypher for MapProjectionItem {
 
 /// Prints a label check. `n:A:B` and `x IS A` build the same
 /// [`Expression::NodeLabels`], but `:` binds like a property lookup while
-/// `IS` binds like a predicate (looser than `+`), and a `:` chain after a
-/// check stacks a new check on it (`n IS A:B` is `(n IS A):B`). So:
+/// `IS` binds like a predicate (looser than `+`). Neither may follow a
+/// check (`n:A IS B`, `n IS A:B`), as in Neo4j. So:
 ///
 /// - `base:A:B` when `base` binds at least as tightly as a property lookup
 ///   and is not itself a check (its labels would merge with these);
-/// - `base IS A` for a single label otherwise (`-x IS A`, `n:A IS B`);
-/// - for several labels on a check, the inner check in `IS` form followed by
-///   the `:` chain (`n IS A:B:C`).
-///
-/// `force_is` makes the printed check end in an `IS` label, so that a `:`
-/// chain following it cannot merge into it.
+/// - `base IS A` for a single label on another base (`-x IS A`);
+/// - `(base):A:B` otherwise (`(n:A):B`, `(x IS NULL):A:B`).
 fn write_node_labels(
     w: &mut dyn fmt::Write,
     base: &Expression,
     labels: &[LabelExpression],
-    force_is: bool,
 ) -> fmt::Result {
     let write_chain = |w: &mut dyn fmt::Write, labels: &[LabelExpression]| -> fmt::Result {
         for label in labels {
@@ -2567,43 +2560,27 @@ fn write_node_labels(
     if labels.is_empty() {
         return base.write_cypher(w);
     }
-    if !force_is && labels_print_postfix(base) {
+    if labels_print_postfix(base) {
         base.write_cypher(w)?;
         return write_chain(w, labels);
     }
-    // `WHEN IS A:B` of a `CASE x`: the operand prints as nothing, so the
-    // inner check must take the `IS` form.
-    if let Expression::NodeLabels {
-        base: inner_base,
-        labels: inner_labels,
-        ..
-    } = base
-        && starts_with_case_operand(inner_base)
+    if let [label] = labels
+        && !matches!(base, Expression::NodeLabels { .. })
     {
-        write_node_labels(w, inner_base, inner_labels, true)?;
-        return write_chain(w, labels);
-    }
-    if let [label] = labels {
         write_left(base, Prec::PREDICATE, w)?;
         write!(w, " IS ")?;
         return label.write_cypher(w);
     }
-    if let Expression::NodeLabels {
-        base: inner_base,
-        labels: inner_labels,
-        ..
-    } = base
-    {
-        write_node_labels(w, inner_base, inner_labels, true)?;
-        return write_chain(w, labels);
-    }
-    // Several labels on an operator expression: the parser attaches a `:`
-    // chain to the last operand instead, so this does not come from parsing.
-    let (first, rest) = labels.split_first().ok_or(fmt::Error)?;
-    write_left(base, Prec::PREDICATE, w)?;
-    write!(w, " IS ")?;
-    first.write_cypher(w)?;
-    write_chain(w, rest)
+    write_wrapped(base, true, w)?;
+    write_chain(w, labels)
+}
+
+/// Whether a check on `base` prints as `base IS A`, which binds like a
+/// predicate, rather than with a `:` chain (see [`write_node_labels`]).
+fn labels_print_is(base: &Expression, labels: &[LabelExpression]) -> bool {
+    !labels_print_postfix(base)
+        && labels.len() == 1
+        && !matches!(base, Expression::NodeLabels { .. })
 }
 
 /// Whether the labels of a check on `base` print as a postfix `:` chain
@@ -2615,16 +2592,6 @@ fn labels_print_postfix(base: &Expression) -> bool {
         base,
         Expression::NodeLabels { .. } | Expression::CaseOperand { .. }
     ) && left_fits(base, Prec::POSTFIX)
-}
-
-/// Whether `expr` is a label check whose innermost base is the empty operand
-/// of an extended `CASE` alternative.
-fn starts_with_case_operand(expr: &Expression) -> bool {
-    match expr {
-        Expression::CaseOperand { .. } => true,
-        Expression::NodeLabels { base, .. } => starts_with_case_operand(base),
-        _ => false,
-    }
 }
 
 /// Writes `expr`, in parentheses when `wrap` is set.
@@ -2724,7 +2691,9 @@ fn level(expr: &Expression) -> Option<Prec> {
         | Expression::IsNull { .. }
         | Expression::IsTyped { .. }
         | Expression::IsNormalized { .. } => Some(Prec::PREDICATE),
-        Expression::NodeLabels { base, .. } if !labels_print_postfix(base) => Some(Prec::PREDICATE),
+        Expression::NodeLabels { base, labels, .. } if labels_print_is(base, labels) => {
+            Some(Prec::PREDICATE)
+        }
         Expression::NodeLabels { .. }
         | Expression::PropertyLookup { .. }
         | Expression::ListIndex { .. }
@@ -2742,10 +2711,15 @@ fn is_negative(value: &NumberLiteral) -> bool {
 }
 
 /// Whether `expr`, printed bare as the last operand of its parent, stays
-/// whole when the parser reads it at `slot`. A prefix operator always does:
-/// the parser takes one wherever an operand starts (`1 + NOT x`).
+/// whole when the parser reads it at `slot`. A prefix `-` or `+` always
+/// does (`1 * -x`); `NOT` only where the parser takes a `NOT` (`a AND NOT
+/// b`, not `1 + NOT x`).
 fn fits_slot(expr: &Expression, slot: Prec) -> bool {
     match expr {
+        Expression::UnaryOp {
+            op: UnaryOperator::Not,
+            ..
+        } => slot <= Prec::NOT,
         Expression::UnaryOp { .. } => true,
         Expression::Literal(Literal::Number { value, .. }) if is_negative(value) => true,
         _ => level(expr).is_none_or(|l| l >= slot),
@@ -2756,8 +2730,8 @@ fn fits_slot(expr: &Expression, slot: Prec) -> bool {
 /// left operand. The operator goes to the innermost operand still open on
 /// `expr`'s right edge whose slot admits it (`a + b * c` takes `* c` into
 /// `b`), so every such slot must be above `level`. A closed form (`x IS
-/// NULL`, `n.p`, an atom) leaves nothing open: the parser keeps reading
-/// operators after it (`x IS NULL + 1` adds to the predicate).
+/// NULL`, `n.p`, an atom) leaves nothing open, but takes no operator that
+/// binds tighter than itself (`x IS NULL + 1` is no query).
 fn left_fits(expr: &Expression, level: Prec) -> bool {
     let (operand, slot) = match expr {
         Expression::BinaryOp { op, rhs, .. } => (rhs.as_ref(), binary_level(*op).next()),
@@ -2771,7 +2745,7 @@ fn left_fits(expr: &Expression, level: Prec) -> bool {
             None => return true,
         },
         Expression::In { rhs, .. } => (rhs.as_ref(), Prec::ADD_SUB),
-        _ => return true,
+        _ => return self::level(expr).is_none_or(|own| level <= own),
     };
     level < slot && (!fits_slot(operand, slot) || left_fits(operand, level))
 }

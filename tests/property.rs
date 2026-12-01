@@ -74,7 +74,7 @@ fn expr() -> impl Strategy<Value = String> {
             (inner.clone(), inner.clone()).prop_map(|(a, b)| format!("({a} + {b})")),
             (inner.clone(), inner.clone()).prop_map(|(a, b)| format!("({a} = {b})")),
             (inner.clone(), inner.clone()).prop_map(|(a, b)| format!("({a} AND {b})")),
-            inner.clone().prop_map(|a| format!("NOT {a}")),
+            inner.clone().prop_map(|a| format!("(NOT {a})")),
             proptest::collection::vec(scalar_atom(), 0..4)
                 .prop_map(|items| format!("[{}]", items.join(", "))),
         ]
@@ -89,7 +89,7 @@ fn expr_stable() -> impl Strategy<Value = String> {
             (inner.clone(), inner.clone()).prop_map(|(a, b)| format!("({a} + {b})")),
             (inner.clone(), inner.clone()).prop_map(|(a, b)| format!("({a} = {b})")),
             (inner.clone(), inner.clone()).prop_map(|(a, b)| format!("({a} AND {b})")),
-            inner.clone().prop_map(|a| format!("NOT {a}")),
+            inner.clone().prop_map(|a| format!("(NOT {a})")),
             proptest::collection::vec(scalar_atom_stable(), 0..4)
                 .prop_map(|items| format!("[{}]", items.join(", "))),
         ]

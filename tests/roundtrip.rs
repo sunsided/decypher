@@ -1000,15 +1000,10 @@ fn label_checks_print_in_a_form_that_parses_back() {
         ("RETURN -x IS A", "RETURN -x IS A;"),
         ("RETURN a + b IS A", "RETURN a + b IS A;"),
         // A check on a check must not merge into one label list.
-        ("RETURN n:A IS B", "RETURN n:A IS B;"),
-        ("RETURN n IS A:B:C", "RETURN n IS A:B:C;"),
-        (
-            "RETURN 1 IS !A IS !B IS % :C",
-            "RETURN 1:!A IS !B IS % IS C;",
-        ),
-        // After a postfix predicate, a `:` chain checks the whole predicate.
-        ("RETURN x IS NOT NULL:A:B", "RETURN x IS NOT NULL:A:B;"),
-        ("RETURN 1 IS :: INT:a:b", "RETURN 1 IS :: INT:a:b;"),
+        ("RETURN (n:A) IS B", "RETURN (n:A):B;"),
+        // A `:` chain on a postfix predicate needs parentheses.
+        ("RETURN (x IS NOT NULL):A:B", "RETURN (x IS NOT NULL):A:B;"),
+        ("RETURN (1 IS :: INT):a:b", "RETURN (1 IS :: INT):a:b;"),
     ] {
         // Without its source text, the item prints in the printer's form.
         let mut ast = parse(query).unwrap();
@@ -1023,7 +1018,7 @@ fn label_checks_print_in_a_form_that_parses_back() {
         assert_eq!(tree(query), tree(first.as_str()), "tree of {query}");
     }
     // `tree` sees nesting: a check on a check is not one check with two labels.
-    assert_ne!(tree("RETURN n IS A:B"), tree("RETURN n:A:B"));
+    assert_ne!(tree("RETURN (n IS A):B"), tree("RETURN n:A:B"));
 }
 
 /// The AST of `query` as `Debug` text without source positions and
@@ -1308,7 +1303,7 @@ fn trim_keywords_stay_names() {
         "both[0] + CASE WHEN from THEN from.name END",
         "both[0] STARTS WITH from.name",
         "both(x) ENDS WITH from",
-        "leading[0] + NOT from.ok",
+        "leading[0] AND NOT from.ok",
         "leading(x).contains",
         "trailing[0] IN from.list",
         "both(x) IS NULL",
@@ -1417,17 +1412,11 @@ fn rt_schema_commands() {
             "CREATE LOOKUP INDEX l FOR ()-[r]-() ON EACH type(r);",
         ),
         (
-            "CREATE BTREE INDEX b FOR (n:A) ON (n.x);",
-            "CREATE BTREE INDEX b FOR (n:A) ON (n.x);",
-        ),
-        // The name may also follow `IF NOT EXISTS`, as decypher accepted
-        // before; it prints first, as in Neo4j's grammar.
-        (
-            "CREATE INDEX IF NOT EXISTS i FOR (n:A) ON (n.x);",
+            "CREATE INDEX i IF NOT EXISTS FOR (n:A) ON (n.x);",
             "CREATE INDEX i IF NOT EXISTS FOR (n:A) ON (n.x);",
         ),
         (
-            "CREATE CONSTRAINT IF NOT EXISTS c FOR (n:A) REQUIRE n.x IS UNIQUE;",
+            "CREATE CONSTRAINT c IF NOT EXISTS FOR (n:A) REQUIRE n.x IS UNIQUE;",
             "CREATE CONSTRAINT c IF NOT EXISTS FOR (n:A) REQUIRE n.x IS UNIQUE;",
         ),
         (
@@ -1463,7 +1452,7 @@ fn rt_schema_commands() {
             "CREATE CONSTRAINT c FOR ()-[r:R]-() REQUIRE r.x IS RELATIONSHIP UNIQUE;",
         ),
         (
-            "CREATE CONSTRAINT c ON (n:A) REQUIRE n.x IS KEY OPTIONS {indexProvider: 'range-1.0'};",
+            "CREATE CONSTRAINT c FOR (n:A) REQUIRE n.x IS KEY OPTIONS {indexProvider: 'range-1.0'};",
             "CREATE CONSTRAINT c FOR (n:A) REQUIRE n.x IS KEY OPTIONS {indexProvider: 'range-1.0'};",
         ),
     ] {
@@ -1800,11 +1789,11 @@ fn rt_parenthesized_path_where() {
     }
 }
 
-/// Round-trip `rt query hints`: `USING INDEX`, `SCAN`, `JOIN` and `EXPAND`
-/// after a `MATCH` pattern (#172).
+/// Round-trip `rt query hints`: `USING INDEX`, `SCAN` and `JOIN` after a
+/// `MATCH` pattern (#172).
 ///
 /// Unit: `ToCypher::to_cypher` / `parse`
-/// Precondition: Each hint of Neo4j's `hint` rule, and two hints in a row.
+/// Precondition: Each hint that Neo4j accepts, and two hints in a row.
 /// Expectation: Each prints as written and round-trips.
 #[test]
 fn rt_query_hints() {
@@ -1813,31 +1802,21 @@ fn rt_query_hints() {
         "MATCH (n:A) USING TEXT INDEX SEEK n:A(name, age) RETURN n;",
         "MATCH (n:A)-->(m:B) USING JOIN ON n, m RETURN n;",
         "MATCH (n:A) USING SCAN n:A RETURN n;",
-        "MATCH (a)-[r]->(b) USING EXPAND ALL FROM a TO b VIA r, INTO VIA r RETURN a;",
         "MATCH (n:A) USING INDEX n:A(x) USING SCAN n:A RETURN n;",
-        "MATCH (a)-[r]->(b) USING EXPAND INTO VIA r RETURN a;",
     ] {
         roundtrip(query);
         let emitted = decypher::parse(query).unwrap().to_cypher();
         check!(emitted == query, "query: {query}");
     }
-    // Keywords in any case; one mode per step.
+    // Keywords in any case.
     let emitted = decypher::parse("MATCH (n:A) using index SeEk n:A(x) RETURN n")
         .unwrap()
         .to_cypher();
     check!(emitted == "MATCH (n:A) USING INDEX SEEK n:A(x) RETURN n;");
-    let emitted = decypher::parse(
-        "MATCH (a:A)-[r]->(b) using join on a using scan a:A using expand all from a to b via r RETURN a",
-    )
-    .unwrap()
-    .to_cypher();
-    check!(
-        emitted
-            == "MATCH (a:A)-[r]->(b) USING JOIN ON a USING SCAN a:A USING EXPAND ALL FROM a TO b VIA r RETURN a;"
-    );
-    check!(
-        decypher::parse("MATCH (a)-[r]->(b) USING EXPAND INTO ALL FROM a TO b RETURN a").is_err()
-    );
+    let emitted = decypher::parse("MATCH (a:A)-[r]->(b) using join on a using scan a:A RETURN a")
+        .unwrap()
+        .to_cypher();
+    check!(emitted == "MATCH (a:A)-[r]->(b) USING JOIN ON a USING SCAN a:A RETURN a;");
 }
 
 /// Round-trip `rt offset and order by clause`: `OFFSET` is `SKIP`, and
@@ -2010,18 +1989,15 @@ fn rt_dynamic_any_all() {
 /// `SET n:A` and `REMOVE n:A` (#177).
 ///
 /// Unit: `ToCypher::to_cypher` / `parse`
-/// Precondition: Neo4j's `SetLabelsIs` / `RemoveLabelsIs`, with more labels
-///               after the first and a dynamic one.
-/// Expectation: Each prints with `:` and round-trips; `IS` only replaces
-///              the first `:`.
+/// Precondition: Neo4j's `SetLabelsIs` / `RemoveLabelsIs`, with a static
+///               and a dynamic label.
+/// Expectation: Each prints with `:` and round-trips.
 #[test]
 fn rt_set_remove_is() {
     for (query, printed) in [
         ("MATCH (n) SET n IS A;", "MATCH (n) SET n:A;"),
-        ("MATCH (n) SET n IS A:B;", "MATCH (n) SET n:A:B;"),
         ("MATCH (n) SET n IS $('A');", "MATCH (n) SET n:$('A');"),
         ("MATCH (n) REMOVE n IS A;", "MATCH (n) REMOVE n:A;"),
-        ("MATCH (n) REMOVE n IS A:B;", "MATCH (n) REMOVE n:A:B;"),
     ] {
         let emitted = decypher::parse(query).unwrap().to_cypher();
         check!(emitted == printed, "query: {query}");
@@ -2197,7 +2173,6 @@ fn rt_insert_and_nodetach() {
             "MATCH (n) WITH n AS insert MATCH (insert)--(m) RETURN m;",
             "MATCH (n) WITH n AS insert MATCH (insert)--(m) RETURN m;",
         ),
-        ("INSERT p = (a:A)-[:R]->(b);", "INSERT p = (a:A)-[:R]->(b);"),
     ] {
         let emitted = decypher::parse(query).unwrap().to_cypher();
         check!(emitted == printed, "query: {query}");
@@ -2777,8 +2752,8 @@ fn rt_query_composition() {
             "{ MATCH (n) RETURN n } UNION { MATCH (m) RETURN m AS n };",
         ),
         (
-            "CALL { WITH 1 AS a RETURN a NEXT RETURN a + 1 AS b } RETURN b",
-            "CALL { WITH 1 AS a RETURN a NEXT RETURN a + 1 AS b } RETURN b;",
+            "CALL () { WITH 1 AS a RETURN a NEXT RETURN a + 1 AS b } RETURN b",
+            "CALL () { WITH 1 AS a RETURN a NEXT RETURN a + 1 AS b } RETURN b;",
         ),
         (
             "{{RETURN 1 AS x} NEXT RETURN x} UNION ALL USE h {RETURN 2 AS x} NEXT RETURN x",
@@ -2814,7 +2789,7 @@ fn rt_query_composition() {
     for query in [
         "RETURN 1 AS x WHEN true THEN RETURN 2 AS x",
         "RETURN 1 AS x NEXT",
-        "CALL { RETURN 1 AS x NEXT } RETURN x",
+        "CALL () { RETURN 1 AS x NEXT } RETURN x",
     ] {
         check!(decypher::parse(query).is_err(), "query: {query}");
     }
@@ -2958,8 +2933,8 @@ fn unparenthesized(query: &str) -> decypher::Query {
 /// Precondition: Queries whose parentheses carry meaning, with every
 /// `Parenthesized` node removed from the AST, as when a tool builds it.
 /// Expectation: The printed query parses back, after the same removal, to
-/// the same structure; a closed form such as `x IS NULL` stays bare on the
-/// left of `+`, as the parser reads it.
+/// the same structure; a closed form such as `x IS NULL` and a `NOT` keep
+/// their parentheses as an operand of a tighter operator.
 #[cfg(feature = "serde")]
 #[test]
 fn rt_precedence_without_parenthesized_nodes() {
@@ -2984,9 +2959,11 @@ fn rt_precedence_without_parenthesized_nodes() {
         ("RETURN a = (b = c) AS x", "RETURN a = (b = c) AS x;"),
         ("RETURN (a < b) < c AS x", "RETURN (a < b) < c AS x;"),
         (
-            "RETURN (a + NOT b) = c AS x",
-            "RETURN (a + NOT b) = c AS x;",
+            "RETURN (a + (NOT b)) = c AS x",
+            "RETURN a + (NOT b) = c AS x;",
         ),
+        ("RETURN a = (NOT b) AS x", "RETURN a = (NOT b) AS x;"),
+        ("RETURN a AND (NOT b) AS x", "RETURN a AND NOT b AS x;"),
         ("RETURN (a AND b):A AS x", "RETURN (a AND b) IS A AS x;"),
         (
             "RETURN a STARTS WITH (b STARTS WITH c) AS x",
@@ -2997,7 +2974,16 @@ fn rt_precedence_without_parenthesized_nodes() {
             "RETURN 1 + (x IS NULL) AS x",
             "RETURN 1 + (x IS NULL) AS x;",
         ),
-        ("RETURN (x IS NULL) + 1 AS x", "RETURN x IS NULL + 1 AS x;"),
+        (
+            "RETURN (x IS NULL) + 1 AS x",
+            "RETURN (x IS NULL) + 1 AS x;",
+        ),
+        ("RETURN (x IS NULL) = y AS x", "RETURN x IS NULL = y AS x;"),
+        ("RETURN (n:A) IS B AS x", "RETURN (n:A):B AS x;"),
+        (
+            "RETURN (x IS NULL):A:B AS x",
+            "RETURN (x IS NULL):A:B AS x;",
+        ),
         ("RETURN a + (b * c) AS x", "RETURN a + b * c AS x;"),
         (
             "RETURN (-9223372036854775808)[0] AS x",
@@ -3015,16 +3001,15 @@ fn rt_precedence_without_parenthesized_nodes() {
 /// A label check in an extended `CASE` alternative prints with `IS`.
 ///
 /// Unit: `ToCypher for CaseExpression`
-/// Precondition: `CASE n WHEN IS A …` with one label, a `:` chain after the
-/// first label, a disjunction and two checks in one `WHEN`.
+/// Precondition: `CASE n WHEN IS A …` with one label, a conjunction, a
+/// disjunction and two checks in one `WHEN`.
 /// Expectation: Each prints as written (`WHEN :A` does not parse) and
 /// round-trips.
 #[test]
 fn rt_case_when_is_label() {
     for query in [
         "MATCH (n) RETURN CASE n WHEN IS A THEN 1 END AS x;",
-        "MATCH (n) RETURN CASE n WHEN IS A:B THEN 1 END AS x;",
-        "MATCH (n) RETURN CASE n WHEN IS A:B:C THEN 1 END AS x;",
+        "MATCH (n) RETURN CASE n WHEN IS A&B THEN 1 END AS x;",
         "MATCH (n) RETURN CASE n WHEN IS A|B THEN 1 END AS x;",
         "MATCH (n) RETURN CASE n WHEN IS A THEN 1 WHEN IS B THEN 1 END AS x;",
     ] {
@@ -3559,9 +3544,9 @@ fn rt_clause_starts_after_use_call_and_return() {
     }
     queries.extend(
         [
-            "CALL { RETURN 1 AS x NEXT RETURN x } RETURN x",
+            "CALL () { RETURN 1 AS x NEXT RETURN x } RETURN x",
             "CALL { RETURN 1 AS x UNION RETURN 2 AS x } RETURN x",
-            "CALL { WHEN true THEN RETURN 1 AS x } RETURN x",
+            "CALL () { WHEN true THEN RETURN 1 AS x } RETURN x",
             // After `RETURN` only a query may follow, or the projection's
             // own `OFFSET`.
             "WITH 1 AS all RETURN all NEXT RETURN 1 AS y",
