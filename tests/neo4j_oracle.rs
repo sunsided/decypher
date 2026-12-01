@@ -348,6 +348,13 @@ fn load_baseline() -> BTreeSet<(String, String, String)> {
         .collect()
 }
 
+/// decypher agrees with real Neo4j servers on which queries are valid.
+///
+/// Unit: `parse()`, `analyze()` and `ToCypher::to_cypher()`
+/// Precondition: `NEO4J5_URL` and/or `NEO4J25_URL` point at running servers;
+///               otherwise the test returns at once.
+/// Expectation: Every disagreement with Neo4j's `EXPLAIN` verdict is listed in
+///              `tests/neo4j_oracle_baseline.txt`, and every listed one occurs.
 #[test]
 fn neo4j_oracle() {
     let servers = servers();
@@ -376,7 +383,12 @@ fn neo4j_oracle() {
         for (kind, id, message) in findings {
             counts.entry(kind).or_insert_with(|| vec![0; servers.len()])[i] += 1;
             if kind == "unknown" {
-                let _ = writeln!(unknown, "{} {id}: {message}", server.name);
+                let _ = writeln!(
+                    unknown,
+                    "{} {id}: {message} | {}",
+                    server.name,
+                    one_line(&corpus[&id], 100)
+                );
             }
             if BASELINE_KINDS.contains(&kind) {
                 found.insert((server.name.to_owned(), kind.to_owned(), id), message);
