@@ -285,6 +285,26 @@ are marked **Breaking** below.
 
 ### Fixed
 
+- `analyze` and `sema::analyze` no longer reject queries that the Neo4j
+  oracle showed Neo4j accepts:
+  - a relationship variable used twice in one `MATCH` pattern
+    (`MATCH (a)-[r]->()-[r]->(a) RETURN r`), which matches nothing;
+    `CREATE` and `MERGE` still may not re-bind one;
+  - a dynamic relationship type `$(…)` or `$all(…)` in `CREATE` and `MERGE`,
+    which is one type (`$any(…)`, `A|B` and no type are still errors);
+  - in an aggregating projection, an `ORDER BY` that adds an aggregate to a
+    projected expression (`RETURN me.age + you.age, count(*) ORDER BY
+    me.age + you.age + count(*)`), which reads that item's column;
+  - in an aggregating projection, an `ORDER BY` aggregate that is no item,
+    whose arguments read the incoming variables (`WITH a.x % 3 AS m,
+    min(a.y) AS lo ORDER BY sum(a.y)`), as Neo4j 2026.x accepts. The HIR's
+    `Aggregate` operation computes it into a hidden binding for the `Sort`.
+- `to_cypher` prints an extended `WHEN` type test of a simple `CASE` as
+  `WHEN :: T`, or `WHEN IS NOT TYPED T` when negated, which Cypher 5 and
+  Cypher 25 both accept. It printed `WHEN IS :: T`, which Cypher 5 reads as
+  a cast of a variable `IS`.
+- The oracle's Neo4j 5 server is pinned to `neo4j:5.26.34-community`, so its
+  answers do not move with patch releases.
 - `EXPLAIN`, `PROFILE` and `CYPHER …` before a statement are kept and
   printed. They were dropped, so a printed `EXPLAIN MATCH (n) DETACH DELETE
   n` deleted for real.

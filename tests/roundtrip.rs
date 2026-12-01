@@ -1603,7 +1603,7 @@ fn rt_extended_case() {
         ),
         (
             "RETURN CASE 1 WHEN :: INTEGER THEN 1 WHEN IS TYPED FLOAT THEN 2 END AS x;",
-            "RETURN CASE 1 WHEN IS :: INTEGER THEN 1 WHEN IS :: FLOAT THEN 2 END AS x;",
+            "RETURN CASE 1 WHEN :: INTEGER THEN 1 WHEN :: FLOAT THEN 2 END AS x;",
         ),
         (
             "RETURN CASE 'a' WHEN IS NORMALIZED THEN 1 END AS x;",
@@ -1624,8 +1624,8 @@ fn rt_extended_case() {
         ("RETURN 1 :: INTEGER AS x;", "RETURN 1 IS :: INTEGER AS x;"),
         // Comments are trivia in the lookahead, but `::` is one token.
         (
-            "RETURN CASE 1 WHEN /* c */ :: INTEGER THEN 1 END AS x;",
-            "RETURN CASE 1 WHEN IS :: INTEGER THEN 1 END AS x;",
+            "RETURN CASE 1 WHEN :: INTEGER THEN 1 END AS x;",
+            "RETURN CASE 1 WHEN :: INTEGER THEN 1 END AS x;",
         ),
         (
             "WITH 1 AS `in` RETURN CASE 1 WHEN in /* c */ THEN 1 END AS x;",
@@ -3759,5 +3759,44 @@ fn rt_nested_map_comprehension_keys() {
         let printed = parse(query).unwrap().to_cypher();
         check!(printed == query);
         roundtrip(query);
+    }
+}
+
+/// An extended `WHEN` type test prints in a form that Cypher 5 and Cypher 25
+/// both accept: `WHEN :: T`, or `WHEN IS NOT TYPED T` when negated. Cypher 5
+/// reads `WHEN IS :: T` as a cast of a variable `IS`.
+///
+/// Unit: `ToCypher` (extended `CASE` alternatives)
+/// Precondition: Aliased `CASE` items with every extended `WHEN` form, so the
+///               item prints from the AST, not as written.
+/// Expectation: The type tests print as `::` / `IS NOT TYPED`, the null and
+///              normalization tests as written, and each round-trips.
+#[test]
+fn rt_extended_when_type_test_forms() {
+    for (query, expected) in [
+        (
+            "RETURN CASE 1 WHEN :: INTEGER THEN 1 END AS x;",
+            "RETURN CASE 1 WHEN :: INTEGER THEN 1 END AS x;",
+        ),
+        (
+            "RETURN CASE 1 WHEN :: INTEGER THEN 1 WHEN IS TYPED FLOAT THEN 2 END AS x;",
+            "RETURN CASE 1 WHEN :: INTEGER THEN 1 WHEN :: FLOAT THEN 2 END AS x;",
+        ),
+        (
+            "RETURN CASE 1 WHEN IS NOT TYPED STRING THEN 1 WHEN IS NOT TYPED INTEGER THEN 2 END AS x;",
+            "RETURN CASE 1 WHEN IS NOT TYPED STRING THEN 1 WHEN IS NOT TYPED INTEGER THEN 2 END AS x;",
+        ),
+        (
+            "RETURN CASE 'a' WHEN IS NULL THEN 1 WHEN IS NOT NULL THEN 2 WHEN IS NORMALIZED THEN 3 WHEN IS NOT NFKD NORMALIZED THEN 4 END AS x;",
+            "RETURN CASE 'a' WHEN IS NULL THEN 1 WHEN IS NOT NULL THEN 2 WHEN IS NORMALIZED THEN 3 WHEN IS NOT NFKD NORMALIZED THEN 4 END AS x;",
+        ),
+        (
+            "RETURN 1 IS :: INTEGER AS a, 1 IS NOT TYPED STRING AS b;",
+            "RETURN 1 IS :: INTEGER AS a, 1 IS NOT :: STRING AS b;",
+        ),
+    ] {
+        let printed = parse(query).unwrap().to_cypher();
+        check!(printed == expected);
+        roundtrip(expected);
     }
 }

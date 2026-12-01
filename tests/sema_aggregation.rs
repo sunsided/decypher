@@ -121,23 +121,36 @@ fn star_variables_are_grouping_keys() {
 }
 
 /// The aggregating `ORDER BY` items of an aggregating projection follow the
-/// same rule, with the projection's columns counting as grouping keys
-/// (openCypher TCK `ReturnOrderBy6`, `WithOrderBy4`).
+/// same rule, with the projection's columns and whole projected expressions
+/// counting as grouping keys (as Neo4j accepts `ReturnOrderBy6 [5]`).
 ///
 /// Unit: `sema::analyze()`
-/// Precondition: `ORDER BY` repeating a complex grouping expression next to
-///               an aggregate, and `ORDER BY` over columns and keys.
-/// Expectation: The first is rejected naming the implicit keys; the others
+/// Precondition: `ORDER BY` using part of a complex grouping expression next
+///               to an aggregate, and `ORDER BY` over the whole expression,
+///               columns and keys.
+/// Expectation: The first is rejected naming the implicit key; the others
 ///              pass.
 #[test]
 fn order_by_implicit_grouping_keys_are_rejected() {
     let query = "MATCH (me)--(you) RETURN me.age + you.age, count(*) AS cnt \
-                 ORDER BY me.age + you.age + count(*)";
+                 ORDER BY me.age + count(*)";
+    // `sema::analyze` also reports `me` unresolved, so check the rule alone.
+    let mut diagnostics = decypher::Diagnostics { errors: Vec::new() };
+    decypher::sema::check_aggregation(&parse(query).unwrap(), &mut diagnostics);
+    let found: Vec<_> = diagnostics
+        .errors
+        .iter()
+        .map(|e| e.kind().clone())
+        .collect();
     assert_eq!(
-        non_grouping(query, &Catalog::default()),
-        vec!["me.age", "you.age"]
+        found,
+        vec![ErrorKind::AggregationMix {
+            non_grouping: vec!["me.age".to_owned()]
+        }]
     );
     for query in [
+        "MATCH (me)--(you) RETURN me.age + you.age, count(*) AS cnt \
+         ORDER BY me.age + you.age + count(*)",
         "MATCH (n) RETURN n.k, count(*) AS c ORDER BY n.k + count(*)",
         "MATCH (n) RETURN n.k AS k, count(*) AS c ORDER BY c + count(*), k",
         "MATCH (n) WITH n, count(*) AS c ORDER BY n.x + count(*) RETURN n",
