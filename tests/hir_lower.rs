@@ -2065,6 +2065,46 @@ fn analyze_accepts_dynamic_type_in_create_and_merge() {
     }
 }
 
+/// In an aggregating `RETURN`, `ORDER BY` may combine a projected
+/// non-aggregate expression with an aggregate; the expression reads the
+/// item's column.
+///
+/// Unit: `analyze()` and `sema::analyze()`
+/// Precondition: TCK `ReturnOrderBy6 [5]`, which Neo4j accepts.
+/// Expectation: Both analyzers accept it, and the sort key adds the first
+///              item's column to the count's.
+#[test]
+fn analyze_order_by_projected_expression_with_aggregate() {
+    let query = "MATCH (me: Person)--(you: Person) RETURN me.age + you.age, count(*) AS cnt \
+                 ORDER BY me.age + you.age + count(*)";
+    check!(decypher::sema::analyze(&decypher::parse(query).unwrap()).is_ok());
+    let hir = analyze(query).unwrap();
+    let ops = &hir.parts[0].operations;
+    let aggregate = ops
+        .iter()
+        .find_map(|op| match op {
+            Operation::Aggregate(a) => Some(a),
+            _ => None,
+        })
+        .expect("expected an Aggregate operation");
+    let sort = ops
+        .iter()
+        .find_map(|op| match op {
+            Operation::Sort(s) => Some(s),
+            _ => None,
+        })
+        .expect("expected a Sort operation");
+    let ExprKind::Binary { left, right, .. } =
+        hir.arenas.expressions.get(sort.items[0].expression).kind
+    else {
+        panic!("expected a binary sort key");
+    };
+    let key = aggregate.grouping_keys[0].alias;
+    let count = aggregate.aggregates[0].alias;
+    check!(matches!(hir.arenas.expressions.get(left).kind, ExprKind::Binding(b) if b == key));
+    check!(matches!(hir.arenas.expressions.get(right).kind, ExprKind::Binding(b) if b == count));
+}
+
 /// `MATCH (n) SET n[$key] = $value RETURN n` lowers to a SetDynamicProperty item.
 ///
 /// Unit: `analyze()`
@@ -2833,27 +2873,25 @@ fn analyze_reports_misplaced_aggregates() {
     }
 }
 
-/// Aggregating `ORDER BY` items may not use implicit grouping keys either.
+/// Aggregating `ORDER BY` items may not use implicit grouping keys either,
+/// but may use a projected expression whole.
 ///
 /// Unit: `analyze()`
-/// Precondition: TCK `ReturnOrderBy6 [5]` / `WithOrderBy4 [20]` queries and
-///               a valid `ORDER BY` over a grouping key and a column.
-/// Expectation: `AggregationMix` for the first two; success for the third.
+/// Precondition: An `ORDER BY` using part of a projected expression next to
+///               an aggregate, and valid ones using a whole projected
+///               expression, a grouping key and a column.
+/// Expectation: `AggregationMix` for the first; success for the others.
 #[test]
 fn analyze_reports_implicit_grouping_keys_in_order_by() {
     use decypher::ErrorKind;
-    for query in [
-        "MATCH (me)--(you) RETURN me.age + you.age, count(*) AS cnt \
-         ORDER BY me.age + you.age + count(*)",
-        "MATCH (me)--(you) WITH me.age + you.age AS s, count(*) AS cnt \
-         ORDER BY me.age + you.age + count(*) RETURN *",
-    ] {
-        let err = analyze(query).unwrap_err();
-        check!(
-            matches!(err.kind, ErrorKind::AggregationMix { .. }),
-            "query: {query}, got: {err}"
-        );
-    }
+    let query = "MATCH (me)--(you) RETURN me.age + you.age, count(*) AS cnt \
+         ORDER BY me.age + count(*)";
+    let err = analyze(query).unwrap_err();
+    check!(
+        matches!(err.kind, ErrorKind::AggregationMix { .. }),
+        "query: {query}, got: {err}"
+    );
+    analyze("MATCH (me)--(you) WITH me.age + you.age AS s, count(*) AS cnt ORDER BY me.age + you.age + count(*) RETURN *").unwrap();
     analyze("MATCH (n) RETURN n.k AS k, count(*) AS c ORDER BY k, c + count(*)").unwrap();
 }
 

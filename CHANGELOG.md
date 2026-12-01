@@ -292,6 +292,9 @@ are marked **Breaking** below.
     `CREATE` and `MERGE` still may not re-bind one;
   - a dynamic relationship type `$(…)` or `$all(…)` in `CREATE` and `MERGE`,
     which is one type (`$any(…)`, `A|B` and no type are still errors);
+  - in an aggregating projection, an `ORDER BY` that adds an aggregate to a
+    projected expression (`RETURN me.age + you.age, count(*) ORDER BY
+    me.age + you.age + count(*)`), which reads that item's column;
 - `EXPLAIN`, `PROFILE` and `CYPHER …` before a statement are kept and
   printed. They were dropped, so a printed `EXPLAIN MATCH (n) DETACH DELETE
   n` deleted for real.

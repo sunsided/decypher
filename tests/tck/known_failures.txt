@@ -2,3 +2,4 @@
 # Format: <check> <query id>  # <error> | <query>
 # Regenerate with: TCK_BLESS=1 cargo test --test tck
 reject 60b584b185cac627  # analyze accepts it | MATCH (a)-[r]->()-[r]->(a) RETURN r
+reject a3f099025f98a2f6  # analyze accepts it | MATCH (me: Person)--(you: Person) RETURN me.age + you.age, count(*) AS cnt ORDER BY me.age + you.age…
