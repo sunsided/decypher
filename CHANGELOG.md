@@ -295,6 +295,10 @@ are marked **Breaking** below.
   - in an aggregating projection, an `ORDER BY` that adds an aggregate to a
     projected expression (`RETURN me.age + you.age, count(*) ORDER BY
     me.age + you.age + count(*)`), which reads that item's column;
+  - in an aggregating projection, an `ORDER BY` aggregate that is no item,
+    whose arguments read the incoming variables (`WITH a.x % 3 AS m,
+    min(a.y) AS lo ORDER BY sum(a.y)`), as Neo4j 2026.x accepts. The HIR's
+    `Aggregate` operation computes it into a hidden binding for the `Sort`.
 - `EXPLAIN`, `PROFILE` and `CYPHER …` before a statement are kept and
   printed. They were dropped, so a printed `EXPLAIN MATCH (n) DETACH DELETE
   n` deleted for real.

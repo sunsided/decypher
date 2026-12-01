@@ -2105,6 +2105,59 @@ fn analyze_order_by_projected_expression_with_aggregate() {
     check!(matches!(hir.arenas.expressions.get(right).kind, ExprKind::Binding(b) if b == count));
 }
 
+/// The aggregate calls in the `ORDER BY` of an aggregating `WITH` see the
+/// variables the `WITH` read, as Neo4j 2026.x accepts; other sort keys
+/// still see only the columns.
+///
+/// Unit: `analyze()` and `sema::analyze()`
+/// Precondition: TCK `WithOrderBy4 [13]` / `[14]` queries, sorting by an
+///               aggregate that is no item, and one sorting by `a.num`.
+/// Expectation: Both analyzers accept the first two, and the `Aggregate`
+///              operation computes the sort aggregate into a hidden binding
+///              that the sort reads; the third is an error.
+#[test]
+fn analyze_order_by_aggregate_sees_incoming_variables() {
+    for query in [
+        "MATCH (a:A) WITH a.num2 % 3 AS mod, min(a.num + a.num2) AS min \
+         ORDER BY sum(a.num + a.num2) LIMIT 2 RETURN mod, min",
+        "MATCH (a:A) WITH a, a.num + a.num2 AS sum WITH a.num2 % 3 AS mod, min(sum) AS min \
+         ORDER BY sum(sum) LIMIT 2 RETURN mod, min",
+    ] {
+        check!(
+            decypher::sema::analyze(&decypher::parse(query).unwrap()).is_ok(),
+            "query: {query}"
+        );
+        let hir = analyze(query).unwrap();
+        let ops = &hir.parts[hir.parts.len() - 2].operations;
+        let aggregate = ops
+            .iter()
+            .find_map(|op| match op {
+                Operation::Aggregate(a) => Some(a),
+                _ => None,
+            })
+            .expect("expected an Aggregate operation");
+        check!(aggregate.aggregates.len() == 2, "query: {query}");
+        let sort = ops
+            .iter()
+            .find_map(|op| match op {
+                Operation::Sort(s) => Some(s),
+                _ => None,
+            })
+            .expect("expected a Sort operation");
+        let hidden = aggregate.aggregates[1].alias;
+        check!(
+            matches!(
+                hir.arenas.expressions.get(sort.items[0].expression).kind,
+                ExprKind::Binding(b) if b == hidden
+            ),
+            "query: {query}"
+        );
+    }
+    let query = "MATCH (a:A) WITH a.num2 % 3 AS mod, min(a.num) AS min ORDER BY a.num RETURN mod";
+    check!(analyze(query).is_err());
+    check!(decypher::sema::analyze(&decypher::parse(query).unwrap()).is_err());
+}
+
 /// `MATCH (n) SET n[$key] = $value RETURN n` lowers to a SetDynamicProperty item.
 ///
 /// Unit: `analyze()`
