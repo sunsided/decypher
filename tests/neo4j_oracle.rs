@@ -128,6 +128,26 @@ fn base64(bytes: &[u8]) -> String {
     out
 }
 
+/// The hand-written base64 matches RFC 4648, padding included.
+///
+/// Unit: `base64`
+/// Precondition: Inputs of length 0 to 4 and the compose login.
+/// Expectation: The standard encodings (`Zg==`, `Zm8=`, `Zm9v`, `Zm9vYg==`).
+#[test]
+fn base64_matches_rfc_4648() {
+    for (input, encoded) in [
+        ("", ""),
+        ("f", "Zg=="),
+        ("fo", "Zm8="),
+        ("foo", "Zm9v"),
+        ("foob", "Zm9vYg=="),
+        ("user:pass", "dXNlcjpwYXNz"),
+        ("neo4j:decypher-oracle", "bmVvNGo6ZGVjeXBoZXItb3JhY2xl"),
+    ] {
+        assert2::check!(base64(input.as_bytes()) == encoded, "input: {input}");
+    }
+}
+
 /// `query` as an `EXPLAIN` statement, so that Neo4j never runs it. A leading
 /// `PROFILE` becomes `EXPLAIN`, as Neo4j rejects both together.
 fn explain(query: &str) -> String {
