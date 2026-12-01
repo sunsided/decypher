@@ -13,7 +13,14 @@ license = "EUPL-1.2 OR MIT OR Apache-2.0"
 keywords = ["sql", "cypher", "graph", "parser", "opencypher"]
 categories = ["parser-implementations"]
 # The vendored openCypher TCK corpus (Apache-2.0, ~5 MB) is test-only.
-exclude = ["tests/tck/", "tests/tck.rs", "bindings/"]
+exclude = [
+    "tests/tck/",
+    "tests/tck.rs",
+    "tests/neo4j_oracle.rs",
+    "tests/neo4j_oracle_baseline.txt",
+    "docker-compose.yml",
+    "bindings/",
+]
 
 [workspace]
 members = [".", "bindings/wasm"]
@@ -43,6 +50,10 @@ rustdoc-args = ["--cfg", "docsrs"]
 
 [[test]]
 name = "hir_lower"
+required-features = ["hir"]
+
+[[test]]
+name = "neo4j_oracle"
 required-features = ["hir"]
 
 [[test]]

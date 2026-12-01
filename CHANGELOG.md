@@ -10,6 +10,11 @@ are marked **Breaking** below.
 
 ### Added
 
+- An opt-in oracle test, `tests/neo4j_oracle.rs`, checks with `EXPLAIN`
+  that real Neo4j 5.26 and 2026.x servers (from `docker-compose.yml`) agree
+  with `parse` and `analyze` on every test query, and accept the printed
+  form. Known disagreements are kept in `tests/neo4j_oracle_baseline.txt`;
+  `task test:neo4j` runs it, and so does CI.
 - `js-safe-integers` feature: with `serde`, AST integers beyond
   ±(2^53 − 1) serialise as decimal strings. The wasm bindings enable it.
 - **Breaking:** Cypher 25's interpolated strings, `s'Hello {name}!'` and

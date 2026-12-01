@@ -150,6 +150,22 @@ if (!result.ok) console.error(result.errors[0].rendered);
 
 Contributions of any size are welcome! Please feel free to submit issues or PRs.
 
+### Checking against Neo4j
+
+`tests/neo4j_oracle.rs` asks real Neo4j servers (5.26 for Cypher 5, 2026.x for
+Cypher 25) whether they accept each test query, and compares their answer with
+decypher's. It is opt-in and needs Docker:
+
+```sh
+docker compose up -d --wait
+NEO4J5_URL=http://localhost:17474 NEO4J25_URL=http://localhost:27474 \
+  cargo test --test neo4j_oracle -- --nocapture
+docker compose down -v
+```
+
+`task test:neo4j` runs all three steps. Known disagreements are listed in
+`tests/neo4j_oracle_baseline.txt`; set `NEO4J_ORACLE_BLESS=1` to regenerate it.
+
 ## License
 
 This library code is triple-licensed under **EUPL-1.2**, **MIT**, or **Apache-2.0**; choose whichever suits your use case best.

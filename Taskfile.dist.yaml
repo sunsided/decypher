@@ -79,6 +79,16 @@ tasks:
     cmds:
       - "{{.CARGO}} test --no-default-features"
 
+  test:neo4j:
+    desc: Check decypher against real Neo4j 5.26 and 2026.x servers (needs Docker)
+    env:
+      NEO4J5_URL: http://localhost:17474
+      NEO4J25_URL: http://localhost:27474
+    cmds:
+      - docker compose up -d --wait
+      - defer: docker compose down -v
+      - "{{.CARGO}} test --test neo4j_oracle -- --nocapture {{.CLI_ARGS}}"
+
   fuzz:
     desc: Build fuzz targets with default fuzz features
     cmds:
