@@ -167,9 +167,9 @@ Deno) at the web build.
 The tarball is self-contained, so you can hand it to anyone:
 
 ```sh
-npm install ./sunsided-decypher-0.4.2.tgz
+npm install ./sunsided-decypher-0.5.0.tgz
 # or reference it from package.json:
-#   "dependencies": { "@sunsided/decypher": "file:../path/to/sunsided-decypher-0.4.2.tgz" }
+#   "dependencies": { "@sunsided/decypher": "file:../path/to/sunsided-decypher-0.5.0.tgz" }
 ```
 
 While working on the bindings themselves, depend on the build directory

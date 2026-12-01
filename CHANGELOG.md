@@ -8,6 +8,26 @@ are marked **Breaking** below.
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-01
+
+The Cypher 25 / GQL release, checked against real Neo4j servers. decypher
+now parses the Cypher 25 query language: `FILTER`, `LET`, `FOR`,
+`GROUP BY`, `NEXT`, `WHEN … THEN … ELSE`, braced queries, `SEARCH`, map
+comprehensions, `allReduce`, interpolated strings, `DEFINE FUNCTION` and
+`DEFINE PROCEDURE`, plus the remaining Neo4j 5 gaps: planner hints, match
+and path modes, `OFFSET`, `INSERT`, `USE GRAPH`, keyword names, digit
+separators and administration commands. A whole-repository audit fixed
+crashes, quadratic parsing, dropped `EXPLAIN`/`PROFILE` prefixes, clause
+reordering, `CALL { }` imports, `FOREACH` lowering, `VisitMut`, printer
+quoting and precedence, and the npm release workflow. A new opt-in oracle
+(`task test:neo4j`) compares decypher with Neo4j 5.26 and 2026.10 on about
+5,000 queries; decypher accepts whatever openCypher or Neo4j accepts.
+
+Many AST, HIR and error types changed; every such change is marked
+**Breaking** below. Notably, a query is now `Statement { options, body }`,
+each query part holds one ordered `clauses` list, schema command names are
+`CommandName`, and the serde/npm JSON follows these shapes.
+
 ### Added
 
 - **Breaking:** planner hints after a `MATCH` pattern (Neo4j's `hint`):
@@ -1085,7 +1105,8 @@ versioning from here on, so there are no breaking changes within 0.2.x
 See the [GitHub releases](https://github.com/sunsided/decypher/releases) for
 0.2.0-alpha.6 and earlier.
 
-[Unreleased]: https://github.com/sunsided/decypher/compare/v0.4.2...HEAD
+[Unreleased]: https://github.com/sunsided/decypher/compare/v0.5.0...HEAD
+[0.5.0]: https://github.com/sunsided/decypher/compare/v0.4.2...v0.5.0
 [0.4.2]: https://github.com/sunsided/decypher/compare/v0.4.1...v0.4.2
 [0.4.1]: https://github.com/sunsided/decypher/compare/v0.4.0...v0.4.1
 [0.4.0]: https://github.com/sunsided/decypher/compare/v0.3.0...v0.4.0
