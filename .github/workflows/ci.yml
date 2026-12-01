@@ -60,6 +60,29 @@ jobs:
       - name: Run tests
         run: cargo test --all-features --locked
 
+  neo4j-oracle:
+    name: Neo4j oracle (5.26, 2026.x)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
+      - name: Start Neo4j servers
+        run: docker compose up -d --wait
+      - name: Run the oracle
+        env:
+          NEO4J5_URL: http://localhost:17474
+          NEO4J25_URL: http://localhost:27474
+        run: cargo test --test neo4j_oracle --locked -- --nocapture
+      - name: Show Neo4j logs
+        if: failure()
+        run: docker compose logs --tail 200
+      - name: Stop Neo4j servers
+        if: always()
+        run: docker compose down -v
+
   msrv:
     name: cargo check (MSRV 1.94)
     runs-on: ubuntu-latest

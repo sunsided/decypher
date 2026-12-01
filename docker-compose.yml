@@ -1,0 +1,39 @@
+# Neo4j servers for the opt-in oracle test `tests/neo4j_oracle.rs`.
+#
+#   docker compose up -d --wait
+#   NEO4J5_URL=http://localhost:17474 NEO4J25_URL=http://localhost:27474 \
+#     cargo test --test neo4j_oracle -- --nocapture
+#   docker compose down -v
+#
+# The password is a fixed test value: these servers hold no data and only
+# run locally and in CI.
+x-neo4j: &neo4j
+  environment: &neo4j-env
+    NEO4J_AUTH: neo4j/decypher-oracle
+    NEO4J_server_memory_heap_initial__size: 512m
+    NEO4J_server_memory_heap_max__size: 512m
+    NEO4J_server_memory_pagecache_size: 64m
+  healthcheck:
+    test: ["CMD-SHELL", "wget -q --spider http://localhost:7474 || exit 1"]
+    interval: 5s
+    timeout: 5s
+    retries: 30
+    start_period: 10s
+
+services:
+  neo4j5:
+    <<: *neo4j
+    image: neo4j:5.26-community
+    ports:
+      - "17474:7474"
+      - "17687:7687"
+  neo4j25:
+    <<: *neo4j
+    image: neo4j:2026.10.2-community
+    environment:
+      <<: *neo4j-env
+      # Already the default since 2026.x; set so that the dialect is explicit.
+      NEO4J_db_query_default__language: CYPHER_25
+    ports:
+      - "27474:7474"
+      - "27687:7687"

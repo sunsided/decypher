@@ -10,18 +10,9 @@ use decypher::ErrorKind;
 use decypher::cst::AstNode;
 use decypher::syntax::SyntaxKind;
 
-/// The queries of a `tests/suite-*.cypher` file. Each query follows a
-/// `// title` line.
-fn suite_queries(source: &str) -> Vec<String> {
-    format!("\n{source}")
-        .split("\n// ")
-        .skip(1)
-        .filter_map(|block| {
-            let query = block.get(block.find('\n')?..)?.trim();
-            (!query.is_empty()).then(|| query.to_string())
-        })
-        .collect()
-}
+#[path = "common/corpus.rs"]
+mod corpus;
+use corpus::{roundtrip_queries, suite_queries};
 
 /// Every variant of `query` with one non-trivia token removed.
 fn token_deletions(query: &str) -> Vec<String> {
@@ -36,19 +27,6 @@ fn token_deletions(query: &str) -> Vec<String> {
             let (start, end) = (usize::from(range.start()), usize::from(range.end()));
             format!("{}{}", &query[..start], &query[end..])
         })
-        .collect()
-}
-
-/// The string literals of `tests/roundtrip.rs` that parse: the schema
-/// commands, `SHOW` and `CALL` forms that the suites lack. A literal with an
-/// escape is skipped, as its source text differs from its value.
-fn roundtrip_queries() -> Vec<String> {
-    include_str!("roundtrip.rs")
-        .split('"')
-        .skip(1)
-        .step_by(2)
-        .filter(|s| !s.contains('\\') && decypher::parse(*s).is_ok())
-        .map(str::to_string)
         .collect()
 }
 
