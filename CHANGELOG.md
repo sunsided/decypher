@@ -10,7 +10,7 @@ are marked **Breaking** below.
 
 ## [0.5.0] - 2026-12-01
 
-The Cypher 25 / GQL release, checked against real Neo4j servers. decypher
+The Cypher 25 / GQL release, checked against real Neo4j servers. `decypher`
 now parses the Cypher 25 query language: `FILTER`, `LET`, `FOR`,
 `GROUP BY`, `NEXT`, `WHEN … THEN … ELSE`, braced queries, `SEARCH`, map
 comprehensions, `allReduce`, interpolated strings, `DEFINE FUNCTION` and
@@ -21,7 +21,7 @@ crashes, quadratic parsing, dropped `EXPLAIN`/`PROFILE` prefixes, clause
 reordering, `CALL { }` imports, `FOREACH` lowering, `VisitMut`, printer
 quoting and precedence, and the npm release workflow. A new opt-in oracle
 (`task test:neo4j`) compares decypher with Neo4j 5.26 and 2026.10 on about
-5,000 queries; decypher accepts whatever openCypher or Neo4j accepts.
+5,000 queries; `decypher` accepts whatever openCypher or Neo4j accepts.
 
 Many AST, HIR and error types changed; every such change is marked
 **Breaking** below. Notably, a query is now `Statement { options, body }`,
