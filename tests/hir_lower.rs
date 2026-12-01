@@ -1153,7 +1153,7 @@ fn analyze_query_composition() {
     check!(input.parent == Some(hir.parts[0].output_scope));
 
     for query in [
-        "CALL { WITH 1 AS a RETURN a NEXT RETURN a + 1 AS b } RETURN b",
+        "CALL () { WITH 1 AS a RETURN a NEXT RETURN a + 1 AS b } RETURN b",
         "{ MATCH (n) RETURN n } UNION { MATCH (m) RETURN m AS n } NEXT RETURN n",
         "USE g { MATCH (n) RETURN n }",
     ] {
@@ -1338,7 +1338,7 @@ fn analyze_local_definitions() {
 /// Unit: `analyze()`, `sema::analyze()`
 /// Precondition: A branch that returns next to one that does not, in either
 ///               order, after `ELSE` or without it, followed by `NEXT`, and
-///               nested in `CALL { … }`, `EXISTS { … }` and a `NEXT` chain;
+///               nested in `CALL () { … }`, `EXISTS { … }` and a `NEXT` chain;
 ///               branches that all return `x`; branches that return nothing.
 /// Expectation: Mixed branches are a `UnionColumnMismatch` in both entry
 ///              points; the other queries have no such error.
@@ -1357,7 +1357,7 @@ fn analyze_when_branch_returns() {
         "WHEN $p THEN RETURN 1 AS x WHEN $q THEN CREATE ()",
         "WHEN $p THEN RETURN * ELSE CREATE ()",
         "WHEN $p THEN RETURN 1 AS x ELSE CREATE () NEXT RETURN x",
-        "CALL { WHEN $p THEN RETURN 1 AS x ELSE CREATE () } RETURN x",
+        "CALL () { WHEN $p THEN RETURN 1 AS x ELSE CREATE () } RETURN x",
         "MATCH (n) WHERE EXISTS { WHEN $p THEN MATCH (n)-->(m) RETURN m ELSE MATCH (n) } RETURN n",
         "RETURN 1 AS y NEXT WHEN $p THEN RETURN y AS x ELSE CREATE ()",
     ] {
@@ -1377,7 +1377,7 @@ fn analyze_when_branch_returns() {
         "WHEN $p THEN RETURN 1 AS x WHEN $q THEN RETURN 2 AS x",
         "WHEN $p THEN CREATE () ELSE CREATE ()",
         "WHEN $p THEN CREATE () WHEN $q THEN MERGE ()",
-        "CALL { WHEN $p THEN RETURN 1 AS x ELSE RETURN 2 AS x } RETURN x",
+        "CALL () { WHEN $p THEN RETURN 1 AS x ELSE RETURN 2 AS x } RETURN x",
     ] {
         check!(sema_kinds(query).is_empty(), "query: {query}");
         // `WHEN` has no HIR form yet; it must fail for that reason alone.

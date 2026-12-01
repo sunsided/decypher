@@ -1148,3 +1148,156 @@ fn test_error_count_is_capped() {
         .collect();
     check!(noted == vec![63]);
 }
+
+/// Queries that neither openCypher nor Neo4j (5.26 and 2026.x) accepts are
+/// syntax errors, found by the Neo4j oracle (`tests/neo4j_oracle.rs`); the
+/// valid query next to each still parses.
+///
+/// Unit: `parse()`
+/// Precondition: Queries that openCypher or Neo4j 5.26 accepts; a label or
+///               type predicate chained onto a predicate, a
+///               `NOT` or a postfix predicate as the operand of a tighter
+///               operator, `IS` mixed with `:`, a bare `CALL` or `SHOW`, an
+///               index or constraint name after `IF NOT EXISTS`, `BTREE`
+///               indexes, `CREATE CONSTRAINT … ON`, `NEXT`, `WHEN` or a
+///               braced query in `CALL { … }`, a named path in `INSERT`, and
+///               `USING EXPAND`; each with a valid neighbour.
+/// Expectation: The accepted queries parse; each invalid query is an
+///              `UnexpectedToken` error, with the
+///              help note where one is given; each neighbour parses.
+#[test]
+fn test_rejects_what_neither_opencypher_nor_neo4j_accepts() {
+    // Kept: openCypher or Neo4j 5.26 accepts these.
+    for query in [
+        "MATCH (n) RETURN n IS A + [1]",
+        "MATCH (n) RETURN n:A + [1]",
+        "RETURN x IN [1] IN [true]",
+        "RETURN x STARTS WITH 'a' IS NULL",
+        "WITH 1 AS not RETURN 1 + not AS x",
+        "WITH 1 AS all RETURN all UNION RETURN 1 AS all",
+        "WITH 1 AS all RETURN all NEXT RETURN 1 AS y",
+        "CREATE RANGE INDEX r FOR (n:A) ON (n.x) OPTIONS {indexProvider: 'range-1.0'}",
+        "MATCH (n) RETURN n SKIP -1",
+        "MATCH (n) RETURN n LIMIT 1.5",
+    ] {
+        check!(parse(query).is_ok(), "query: {query}");
+    }
+    for (query, help, neighbour) in [
+        ("RETURN 1 IS :: INT:a:b", None, "RETURN (1 IS :: INT):a:b"),
+        ("RETURN x :: INT + 1", None, "RETURN (x :: INT) + 1"),
+        (
+            "MATCH (n) RETURN n:A IS B",
+            None,
+            "MATCH (n) RETURN n:A IS NULL",
+        ),
+        (
+            "MATCH (n) RETURN n IS A IS B",
+            None,
+            "MATCH (n) RETURN n IS A IS NULL",
+        ),
+        ("RETURN (a + NOT b) = c", None, "RETURN NOT a = b"),
+        ("RETURN a = NOT b", None, "RETURN a AND NOT b"),
+        ("RETURN -NOT a", None, "RETURN NOT -a"),
+        ("RETURN x IS NULL + 1", None, "RETURN (x IS NULL) + 1"),
+        ("RETURN x IS NOT NULL * 2", None, "RETURN x IS NULL AND y"),
+        ("RETURN x IS NULL.p", None, "RETURN x IS NULL = true"),
+        (
+            "MATCH (n) RETURN n IS A:B",
+            Some("IS A&B"),
+            "MATCH (n) RETURN n IS A&B",
+        ),
+        (
+            "MATCH (n) RETURN CASE n WHEN IS A:B THEN 1 END",
+            Some("IS A&B"),
+            "MATCH (n) RETURN CASE n WHEN IS A&B THEN 1 END",
+        ),
+        (
+            "MATCH (n) SET n IS A:B",
+            Some("n:A:B"),
+            "MATCH (n) SET n IS A, n:B",
+        ),
+        (
+            "MATCH (n) REMOVE n IS A:B",
+            Some("n:A:B"),
+            "MATCH (n) REMOVE n:A:B",
+        ),
+        ("CALL", None, "CALL db.labels"),
+        (
+            "MATCH (n IS A:B) RETURN n",
+            Some("IS A&B"),
+            "MATCH (n IS A&B) RETURN n",
+        ),
+        ("MATCH (n:A IS B) RETURN n", None, "MATCH (n:A:B) RETURN n"),
+        ("CALL db.", None, "CALL db.labels()"),
+        ("SHOW", None, "SHOW INDEXES"),
+        ("SHOW;", None, "SHOW USERS"),
+        (
+            "CREATE INDEX IF NOT EXISTS i FOR (n:A) ON (n.x)",
+            None,
+            "CREATE INDEX i IF NOT EXISTS FOR (n:A) ON (n.x)",
+        ),
+        (
+            "CREATE CONSTRAINT IF NOT EXISTS c FOR (n:A) REQUIRE n.x IS UNIQUE",
+            None,
+            "CREATE CONSTRAINT c IF NOT EXISTS FOR (n:A) REQUIRE n.x IS UNIQUE",
+        ),
+        (
+            "CREATE BTREE INDEX b FOR (n:A) ON (n.x)",
+            Some("removed in Neo4j 5"),
+            "CREATE RANGE INDEX b FOR (n:A) ON (n.x)",
+        ),
+        (
+            "CREATE CONSTRAINT c ON (n:A) REQUIRE n.x IS UNIQUE",
+            Some("removed in Neo4j 5"),
+            "CREATE CONSTRAINT c FOR (n:A) REQUIRE n.x IS UNIQUE",
+        ),
+        (
+            "CALL { RETURN 1 AS x NEXT RETURN x } RETURN x",
+            Some("CALL () {"),
+            "CALL () { RETURN 1 AS x NEXT RETURN x } RETURN x",
+        ),
+        (
+            "CALL { WHEN true THEN RETURN 1 AS x } RETURN x",
+            Some("CALL () {"),
+            "CALL () { WHEN true THEN RETURN 1 AS x } RETURN x",
+        ),
+        (
+            "CALL { { RETURN 1 AS x } } RETURN x",
+            Some("CALL () {"),
+            "CALL { CALL () { RETURN 1 AS x NEXT RETURN x } RETURN x } RETURN x",
+        ),
+        (
+            "CALL { RETURN 1 AS x UNION { RETURN 2 AS x } } RETURN x",
+            Some("CALL () {"),
+            "RETURN EXISTS { RETURN 1 AS x NEXT RETURN x } AS e",
+        ),
+        (
+            "INSERT p = (a:A)-[:R]->(b)",
+            Some("INSERT"),
+            "CREATE p = (a:A)-[:R]->(b)",
+        ),
+        ("INSERT (a), p = (b)", Some("INSERT"), "INSERT (a), (b)"),
+        (
+            "MATCH (a)-[r]->(b) USING EXPAND INTO VIA r RETURN a",
+            Some("USING EXPAND"),
+            "MATCH (a)-[r]->(b) USING JOIN ON a RETURN a",
+        ),
+    ] {
+        match parse(query) {
+            Ok(_) => panic!("query parsed: {query}"),
+            Err(err) => {
+                check!(
+                    matches!(err.kind, ErrorKind::UnexpectedToken { .. }),
+                    "query: {query}\nerror: {err}"
+                );
+                if let Some(help) = help {
+                    check!(
+                        err.notes.iter().any(|note| note.message.contains(help)),
+                        "query: {query}\nerror: {err}"
+                    );
+                }
+            }
+        }
+        check!(parse(neighbour).is_ok(), "neighbour: {neighbour}");
+    }
+}

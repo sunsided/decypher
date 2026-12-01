@@ -10,6 +10,12 @@ are marked **Breaking** below.
 
 ### Added
 
+- **Breaking:** planner hints after a `MATCH` pattern (Neo4j's `hint`):
+  `USING [TEXT | RANGE | POINT | BTREE] INDEX [SEEK] n:A(x, …)`,
+  `USING JOIN ON n, …` and `USING SCAN n:A` (`USING EXPAND …` is a syntax
+  error, as Neo4j rejects it). `Match`
+  gains `hints: Vec<Hint>`; the HIR leaves them out, as they do not change
+  the result, but reports a hint on an unknown variable (#172).
 - An opt-in oracle test, `tests/neo4j_oracle.rs`, checks with `EXPLAIN`
   that real Neo4j 5.26 and 2026.x servers (from `docker-compose.yml`) agree
   with `parse` and `analyze` on every test query, and accept the printed
@@ -56,11 +62,6 @@ are marked **Breaking** below.
   `DISTINCT`), reports a non-aggregating item that is no key, and reports
   keys that are not projected, or items computed from the keys, as
   unsupported (#183).
-- **Breaking:** planner hints after a `MATCH` pattern (Neo4j's `hint`):
-  `USING [TEXT | RANGE | POINT | BTREE] INDEX [SEEK] n:A(x, …)`,
-  `USING JOIN ON n, …`, `USING SCAN n:A` and `USING EXPAND …`. `Match`
-  gains `hints: Vec<Hint>`; the HIR leaves them out, as they do not change
-  the result, but reports a hint on an unknown variable (#172).
 - `OFFSET` as Cypher 25's spelling of `SKIP` (printed as `SKIP`), and
   `ORDER BY` / `SKIP` / `LIMIT` as a clause of their own (Neo4j's
   `orderBySkipLimitClause`): `MATCH (n) ORDER BY n.x LIMIT 5 RETURN n`. Such
@@ -285,6 +286,19 @@ are marked **Breaking** below.
 
 ### Fixed
 
+- `parse` rejects Cypher that neither openCypher nor Neo4j (5.26 and
+  2026.x) accepts, as the Neo4j oracle found: an operator that binds
+  tighter than the predicate before it (`x IS NULL + 1`, `x :: INT + 1`,
+  `1 IS :: INT:A`) or than a `NOT` after it (`a + NOT b`, `a = NOT b`); a
+  label predicate on a label predicate (`n:A IS B`, `n IS A IS B`); `IS`
+  mixed with `:` (`n IS A:B`, `(n IS A:B)`, `(n:A IS B)`, `SET n IS A:B`,
+  `REMOVE n IS A:B`); a bare
+  `CALL` or `SHOW`; an index or constraint name after `IF NOT EXISTS`;
+  `CREATE BTREE INDEX` and `CREATE CONSTRAINT … ON …`, removed in Neo4j 5;
+  `NEXT`, `WHEN` or a braced query directly in `CALL { … }` without a
+  scope (`CALL () { … }` takes them); a named path in `INSERT`; and
+  `USING EXPAND` hints. The printer adds the parentheses these now need
+  (`(x IS NULL) + 1`, `a + (NOT b)`, `(n:A):B`).
 - `analyze` and `sema::analyze` no longer reject queries that the Neo4j
   oracle showed Neo4j accepts:
   - a relationship variable used twice in one `MATCH` pattern

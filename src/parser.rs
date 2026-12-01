@@ -80,6 +80,10 @@ pub(crate) struct Parser<'a> {
     /// being parsed (`{x IN l | x.name: x.age}`). This colon is not a label
     /// check. `None` outside a map comprehension key.
     key_colon: Option<usize>,
+    /// The nesting depth of the body of the `CALL { … }` being parsed, the
+    /// form without a scope, whose top level takes no `NEXT`, `WHEN` or
+    /// braced query. `None` outside one.
+    unscoped_call_depth: Option<usize>,
 }
 
 /// How deeply recursive grammar rules (expressions and the subqueries,
@@ -113,6 +117,7 @@ impl<'a> Parser<'a> {
             depth: 0,
             halted: None,
             key_colon: None,
+            unscoped_call_depth: None,
         }
     }
 
@@ -357,6 +362,7 @@ impl<'a> Parser<'a> {
             depth: 0,
             halted: None,
             key_colon: None,
+            unscoped_call_depth: None,
         };
         next.bump();
         next.skip_trivia();
