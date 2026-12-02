@@ -488,7 +488,9 @@ impl<'ast> Visit<'ast> for StructureChecker<'_> {
     }
 
     fn visit_quantifier(&mut self, node: &'ast Quantifier) {
+        // The parser gives no negative bound, but a hand-built AST can.
         let reason = match (node.start, node.end) {
+            (Some(n), _) | (_, Some(n)) if n < 0 => Some("a quantifier bound cannot be negative"),
             (Some(lower), Some(upper)) if lower > upper => {
                 Some("a quantifier's lower bound cannot be above its upper bound")
             }
@@ -516,6 +518,16 @@ impl<'ast> Visit<'ast> for StructureChecker<'_> {
         }
         if let Some(predicate) = &node.where_clause {
             self.visit_predicate(predicate);
+        }
+    }
+
+    fn visit_range_literal(&mut self, node: &'ast RangeLiteral) {
+        // The parser gives no negative bound, but a hand-built AST can.
+        if node.start.is_some_and(|n| n < 0) || node.end.is_some_and(|n| n < 0) {
+            self.errors.push(StructuralError::InvalidPattern {
+                reason: "a variable-length bound cannot be negative",
+                span: node.span,
+            });
         }
     }
 

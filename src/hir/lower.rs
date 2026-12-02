@@ -3270,7 +3270,9 @@ fn as_quantified(element: &PatternElement) -> Option<(&PatternElement, &Quantifi
 
 /// A quantifier or variable-length bound as a `u64`.
 ///
-/// The grammar has no negative bounds, so the `0` fallback is never taken.
+/// The parser gives no negative bound. One in a hand-built AST is reported
+/// by the structural checks, so the query fails; it lowers to 0 here only to
+/// give the lowering a value, without panicking.
 fn hop_bound(bound: Option<i64>) -> Option<u64> {
     bound.map(|b| u64::try_from(b).unwrap_or(0))
 }
