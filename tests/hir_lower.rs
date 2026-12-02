@@ -4057,7 +4057,7 @@ fn analyze_accepts_bounds_up_to_i64_max() {
             .clone()
     };
 
-    for (query, min, upper) in [
+    for (query, lower, upper) in [
         (
             "MATCH (a) ((x)-->(y)){4294967296} (b) RETURN a",
             1 << 32,
@@ -4080,11 +4080,11 @@ fn analyze_accepts_bounds_up_to_i64_max() {
         ),
     ] {
         let pattern = accepted(query);
-        check!(pattern.quantified[0].min == min, "query: {query}");
+        check!(pattern.quantified[0].min == lower, "query: {query}");
         check!(pattern.quantified[0].max == upper, "query: {query}");
     }
 
-    for (query, min, upper) in [
+    for (query, lower, upper) in [
         (
             "MATCH (a)-[*1..4294967296]->(b) RETURN a",
             Some(1),
@@ -4103,7 +4103,11 @@ fn analyze_accepts_bounds_up_to_i64_max() {
     ] {
         let pattern = accepted(query);
         check!(
-            pattern.relationships[0].length == RelationshipLength::Variable { min, max: upper },
+            pattern.relationships[0].length
+                == RelationshipLength::Variable {
+                    min: lower,
+                    max: upper
+                },
             "query: {query}"
         );
     }
