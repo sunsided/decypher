@@ -1729,7 +1729,7 @@ fn analyze_call_subquery_imports_explicitly() {
     check!(imported("MATCH (a), (c) CALL { WITH a MATCH (a)-->(b) RETURN b } RETURN b") == 1);
     check!(imported("MATCH (a), (c) CALL { WITH a, c RETURN 1 AS x } RETURN x") == 2);
     check!(imported("MATCH (a) CALL { WITH 1 AS y RETURN y } RETURN y") == 0);
-    check!(imported("MATCH (a) CALL { WITH * RETURN 1 AS y } RETURN y") == 0);
+    check!(imported("MATCH (a) CALL { WITH * RETURN 1 AS y } RETURN y") == 1);
     check!(imported("MATCH (a), (c) CALL (*) { RETURN a.x AS y } RETURN y") == 2);
     check!(imported("MATCH (a) CALL (a) { WITH a WHERE a.x > 1 RETURN a.x AS y } RETURN y") == 1);
     check!(
@@ -1768,8 +1768,9 @@ fn analyze_call_subquery_imports_explicitly() {
 /// LIMIT" (Cypher 25 manual).
 ///
 /// Unit: `analyze()` and `sema::analyze()` / importing `WITH`
-/// Precondition: Importing `WITH`s that mix in expressions, aliases or `*`,
-///               or have `WHERE`, `ORDER BY`, `SKIP`, `LIMIT` or `DISTINCT`.
+/// Precondition: Importing `WITH`s (also `WITH *`) that mix in expressions or
+///               aliases, or have `WHERE`, `ORDER BY`, `SKIP`, `LIMIT` or
+///               `DISTINCT`.
 /// Expectation: `InvalidClauseComposition` at the `WITH`, from both passes.
 #[test]
 fn analyze_rejects_invalid_importing_with() {
@@ -1777,7 +1778,9 @@ fn analyze_rejects_invalid_importing_with() {
     for query in [
         "MATCH (n) CALL { WITH n, 1 AS x RETURN x } RETURN x",
         "MATCH (n) CALL { WITH n, n.x AS x RETURN x } RETURN x",
-        "MATCH (n) CALL { WITH *, n RETURN n.x AS x } RETURN x",
+        "MATCH (n) CALL { WITH *, n AS m RETURN m.x AS x } RETURN x",
+        "MATCH (n) CALL { WITH * WHERE n.x > 1 RETURN n.x AS x } RETURN x",
+        "MATCH (n) CALL { WITH DISTINCT * RETURN n.x AS x } RETURN x",
         "MATCH (n) CALL { WITH n WHERE n.x > 1 RETURN n.x AS x } RETURN x",
         "MATCH (n) CALL { WITH n ORDER BY n.x RETURN n.x AS x } RETURN x",
         "MATCH (n) CALL { WITH n SKIP 1 RETURN n.x AS x } RETURN x",
@@ -1802,6 +1805,47 @@ fn analyze_rejects_invalid_importing_with() {
             "query: {query}, got: {errors:?}"
         );
     }
+}
+
+/// An importing `WITH *` imports every outer variable; Neo4j 5.26 and 2026.x
+/// accept it alone, followed by direct references, and per `UNION` branch.
+///
+/// Unit: `analyze()` and `sema::analyze()` / importing `WITH *`
+/// Precondition: `CALL { WITH * … }`, `CALL { WITH *, n … }`, `n AS n`, and
+///               a repeated column `CALL { WITH n, n … }`.
+/// Expectation: Both passes accept the first, importing every outer variable,
+///              and both reject `WITH n, n` as a redeclaration.
+#[test]
+fn analyze_call_subquery_imports_star() {
+    let imported = |query: &str| -> usize {
+        let hir = analyze(query).unwrap_or_else(|e| panic!("query: {query}, got: {e}"));
+        let ast = decypher::parse(query).unwrap();
+        let sema = decypher::sema::analyze(&ast);
+        check!(sema.is_ok(), "query: {query}, got: {:?}", sema.err());
+        hir.parts
+            .iter()
+            .flat_map(|part| &part.operations)
+            .find_map(|op| match op {
+                Operation::CallSubquery(call) => Some(call.imported_bindings.len()),
+                _ => None,
+            })
+            .unwrap()
+    };
+    check!(imported("MATCH (n) CALL { WITH * RETURN n.x AS x } RETURN x") == 1);
+    check!(imported("MATCH (n) CALL { WITH *, n RETURN n.x AS x } RETURN x") == 1);
+    check!(imported("MATCH (n), (m) CALL { WITH *, m RETURN m.x AS x } RETURN x") == 2);
+    check!(imported("MATCH (n) CALL { WITH n AS n RETURN n.x AS x } RETURN x") == 1);
+    check!(imported("CALL { WITH * RETURN 1 AS x } RETURN x") == 0);
+    check!(
+        imported(
+            "MATCH (n), (m) CALL { WITH * RETURN n.x AS x UNION WITH m RETURN m.y AS x } RETURN x"
+        ) == 2
+    );
+
+    let query = "MATCH (n) CALL { WITH n, n RETURN n.x AS x } RETURN x";
+    check!(analyze(query).is_err(), "query: {query}");
+    let ast = decypher::parse(query).unwrap();
+    check!(decypher::sema::analyze(&ast).is_err(), "query: {query}");
 }
 
 /// A nested `FOREACH` stays inside the `FOREACH` around it.

@@ -198,7 +198,8 @@ pub struct CallSubquery {
     pub optional: bool,
     /// The variables the subquery imports (`CALL (a, b) { … }`), or `None`
     /// for `CALL { … }`, which imports only the variables its leading
-    /// importing `WITH` names (`CALL { WITH a … }`), or none.
+    /// importing `WITH` names (`CALL { WITH a … }`), every one for
+    /// `CALL { WITH * … }`, or none.
     pub scope: Option<SubqueryScope>,
     /// The inner query body.
     pub query: NextStatement,
@@ -221,21 +222,25 @@ pub enum SubqueryScope {
 impl CallSubquery {
     /// For a `CALL { … }` without a scope clause, the outer variables each
     /// branch of its first query imports with a leading importing `WITH`, in
-    /// branch order; `None` with a scope clause.
+    /// branch order, where `None` means every visible variable (`WITH *`);
+    /// `None` with a scope clause.
     ///
     /// The Cypher 25 manual says: "Variables from the outer scope must be
     /// explicitly imported into the inner scope of the CALL subquery, either
     /// by using a variable scope clause or an importing WITH clause
     /// (deprecated)". A branch without one imports nothing, and "Using the
     /// scope clause disables the deprecated importing WITH clause".
-    pub(crate) fn importing_with_variables(&self) -> Option<Vec<Vec<&Variable>>> {
+    ///
+    /// Neo4j 5.26 and 2026.x accept `CALL { WITH * … }` and `CALL { WITH *,
+    /// n … }` and import every outer variable.
+    pub(crate) fn importing_with_variables(&self) -> Option<Vec<Option<Vec<&Variable>>>> {
         if self.scope.is_some() {
             return None;
         }
-        let imports = self.importing_withs().into_iter().map(|with| {
-            with.map_or_else(Vec::new, |w| {
-                w.items.iter().filter_map(direct_reference).collect()
-            })
+        let imports = self.importing_withs().into_iter().map(|with| match with {
+            Some(w) if w.star => None,
+            Some(w) => Some(w.items.iter().filter_map(direct_reference).collect()),
+            None => Some(Vec::new()),
         });
         Some(imports.collect())
     }
@@ -250,7 +255,7 @@ impl CallSubquery {
             return Vec::new();
         }
         let reason = |w: &With| {
-            if w.star || w.items.iter().any(|item| direct_reference(item).is_none()) {
+            if w.items.iter().any(|item| direct_reference(item).is_none()) {
                 Some("an importing WITH can consist only of direct references to outside variables")
             } else if w.distinct
                 || w.order.is_some()
@@ -275,7 +280,7 @@ impl CallSubquery {
     /// The importing `WITH` of each branch of the first query, if it has
     /// one. It "must be the first clause of a subquery (or the second clause,
     /// if directly following a USE clause)", and it imports when it names
-    /// a variable directly; the manual does not count `WITH *` as importing.
+    /// a variable directly or is `WITH *`, as Neo4j treats it.
     fn importing_withs(&self) -> Vec<Option<&With>> {
         self.query.parts.first().map_or_else(Vec::new, |q| {
             q.branches().into_iter().map(importing_with).collect()
@@ -283,8 +288,9 @@ impl CallSubquery {
     }
 }
 
-/// The leading `WITH` of a query if it names a variable directly, which
-/// makes it an importing `WITH` in a `CALL { … }` without a scope clause.
+/// The leading `WITH` of a query if it is `WITH *` or names a variable
+/// directly, which makes it an importing `WITH` in a `CALL { … }` without
+/// a scope clause.
 fn importing_with(query: &SingleQuery) -> Option<&With> {
     let SingleQueryKind::MultiPart(mp) = &query.kind else {
         return None;
@@ -293,13 +299,15 @@ fn importing_with(query: &SingleQuery) -> Option<&With> {
         .first()
         .filter(|part| part.clauses.is_empty())
         .map(|part| &part.with)
-        .filter(|w| w.items.iter().any(|item| direct_reference(item).is_some()))
+        .filter(|w| w.star || w.items.iter().any(|item| direct_reference(item).is_some()))
 }
 
-/// The variable of a projection item that is a bare variable without `AS`.
+/// The variable of a projection item that is a bare variable, without `AS`
+/// or aliased to its own name (`n AS n`, which Neo4j accepts as importing).
 fn direct_reference(item: &ProjectionItem) -> Option<&Variable> {
     match (&item.expression, &item.alias) {
         (Expression::Variable(v), None) => Some(v),
+        (Expression::Variable(v), Some(alias)) if alias.name.name == v.name.name => Some(v),
         _ => None,
     }
 }
