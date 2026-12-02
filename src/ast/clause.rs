@@ -290,6 +290,10 @@ pub struct With {
     pub distinct: bool,
     /// `true` when `WITH *` (include all current bindings).
     pub star: bool,
+    /// `true` when written as Cypher 25's `LET name = expr, …`. That means
+    /// `WITH *, expr AS name, …`, except that `name` may not be visible yet
+    /// and `expr` may not aggregate.
+    pub let_clause: bool,
     /// Explicitly projected items.
     pub items: Vec<ProjectionItem>,
     /// Optional `ORDER BY` ordering.
@@ -354,6 +358,36 @@ impl ProjectionItem {
             (None, _) => (self.expression_text.clone(), self.expression_span),
         }
     }
+}
+
+/// The result columns that a `WITH` or `RETURN` produces twice, as
+/// `(name, first span, repeated span)`, also counting a column named like one
+/// of `taken`: the visible variables for a `LET`, which may not rebind them
+/// (`MATCH (n) LET n = 1`).
+pub(crate) fn duplicate_columns(
+    taken: impl IntoIterator<Item = (String, Span)>,
+    items: &[ProjectionItem],
+) -> Vec<(String, Span, Span)> {
+    let mut seen: std::collections::HashMap<String, Span> = taken.into_iter().collect();
+    items
+        .iter()
+        .filter_map(|item| {
+            let (name, span) = item.column();
+            match seen.get(&name) {
+                Some(&first) => Some((name, first, span)),
+                None => {
+                    seen.insert(name, span);
+                    None
+                }
+            }
+        })
+        .collect()
+}
+
+/// Whether one of `items` produces a column named `name`. `*` does not pass
+/// such a variable on: in `WITH *, 1 AS n` the item replaces it, as in Neo4j.
+pub(crate) fn redefines(items: &[ProjectionItem], name: &str) -> bool {
+    items.iter().any(|item| item.column().0 == name)
 }
 
 /// `ORDER BY item, …`

@@ -1160,10 +1160,15 @@ fn build_with(c: WithClause) -> Result<ast_c::With> {
         .syntax()
         .children_with_tokens()
         .any(|t| t.kind() == SyntaxKind::KW_WITH);
+    let let_clause = c
+        .syntax()
+        .first_token()
+        .is_some_and(|t| t.kind() == SyntaxKind::IDENT && t.text().eq_ignore_ascii_case("LET"));
     Ok(ast_c::With {
         group_by: proj.group_by,
         distinct: proj.distinct,
         star: proj.star || implicit_star,
+        let_clause,
         items: proj.items,
         order: proj.order,
         skip: proj.skip,

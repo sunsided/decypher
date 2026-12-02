@@ -601,6 +601,7 @@ impl<'cfg> LoweringContext<'cfg> {
                 group_by: ret.group_by.clone(),
                 distinct: ret.distinct,
                 star: ret.star,
+                let_clause: false,
                 items: ret.items.clone(),
                 order: ret.order.clone(),
                 skip: ret.skip.clone(),
@@ -1076,8 +1077,11 @@ impl<'cfg> LoweringContext<'cfg> {
         self.check_group_by(&w.items, w.star, w.group_by.as_ref(), w.span);
         // `GROUP BY` without an aggregate keeps one row per key: `DISTINCT`.
         let distinct = w.distinct || (w.group_by.is_some() && !self.has_any_aggregate(&w.items));
+        let visible = self.scope_stack.visible();
+        let taken = if w.let_clause { &visible[..] } else { &[] };
+        self.report_duplicate_columns(taken, &w.items);
         let passed_through = if w.star {
-            self.scope_stack.visible()
+            drop_redefined(visible, &w.items)
         } else {
             Vec::new()
         };
@@ -1134,8 +1138,9 @@ impl<'cfg> LoweringContext<'cfg> {
         self.check_group_by(&r.items, r.star, r.group_by.as_ref(), r.span);
         // `GROUP BY` without an aggregate keeps one row per key: `DISTINCT`.
         let distinct = r.distinct || (r.group_by.is_some() && !self.has_any_aggregate(&r.items));
+        self.report_duplicate_columns(&[], &r.items);
         let visible = if r.star {
-            self.visible_for_star(r.items.is_empty(), r.span)
+            drop_redefined(self.visible_for_star(r.items.is_empty(), r.span), &r.items)
         } else {
             Vec::new()
         };
@@ -2704,7 +2709,6 @@ impl<'cfg> LoweringContext<'cfg> {
         distinct: bool,
         kind: BindingKind,
     ) -> Vec<BindingId> {
-        self.report_duplicate_columns(items);
         let star = !passed_through.is_empty();
         let is_aggregate = |fc: &FunctionInvocation| self.is_aggregate_call(fc);
         for (span, non_grouping) in crate::sema::implicit_grouping_keys(items, star, &is_aggregate)
@@ -3092,22 +3096,35 @@ impl<'cfg> LoweringContext<'cfg> {
     }
 
     /// Reports projection items that produce the same column name
-    /// (`RETURN 1 AS a, 2 AS a`, `RETURN count(*), count(*)`).
-    fn report_duplicate_columns(&mut self, items: &[crate::ast::clause::ProjectionItem]) {
-        let mut seen: HashMap<String, Span> = HashMap::new();
-        for pi in items {
-            let (name, span) = pi.column();
-            if let Some(&first) = seen.get(&name) {
-                self.diagnostics.push(HirDiagnostic::DuplicateVariable {
-                    name,
-                    first,
-                    second: span,
-                });
-            } else {
-                seen.insert(name, span);
-            }
+    /// (`RETURN 1 AS a, 2 AS a`, `RETURN count(*), count(*)`), also as one
+    /// of the variables in `taken` (the visible ones, for a `LET`).
+    fn report_duplicate_columns(
+        &mut self,
+        taken: &[(String, BindingId)],
+        items: &[crate::ast::clause::ProjectionItem],
+    ) {
+        let taken = taken
+            .iter()
+            .map(|(name, id)| (name.clone(), self.arenas.bindings.get(*id).introduced_at));
+        for (name, first, second) in crate::ast::clause::duplicate_columns(taken, items) {
+            self.diagnostics.push(HirDiagnostic::DuplicateVariable {
+                name,
+                first,
+                second,
+            });
         }
     }
+}
+
+/// The variables `*` passes through, without those an item redefines.
+fn drop_redefined(
+    visible: Vec<(String, BindingId)>,
+    items: &[crate::ast::clause::ProjectionItem],
+) -> Vec<(String, BindingId)> {
+    visible
+        .into_iter()
+        .filter(|(name, _)| !crate::ast::clause::redefines(items, name))
+        .collect()
 }
 
 fn expr_span(expr: &Expression) -> Span {
