@@ -150,23 +150,22 @@ impl<'a> NameResolver<'a> {
         self.grouped = outer;
     }
 
-    /// Emit a semantic error, converting it to a [`CypherError`] first.
     /// Reports projection items that produce the same column name
-    /// (`RETURN 1 AS a, 2 AS a`, `RETURN count(*), count(*)`, `WITH n, n`).
-    fn report_duplicate_columns(&mut self, items: &[ProjectionItem]) {
-        let mut seen: std::collections::HashMap<String, crate::error::Span> =
-            std::collections::HashMap::new();
-        for item in items {
-            let (name, span) = item.column();
-            if let Some(&first_span) = seen.get(&name) {
-                self.emit(SemaError::RedeclaredVariable {
-                    name,
-                    first_span,
-                    redecl_span: span,
-                });
-            } else {
-                seen.insert(name, span);
-            }
+    /// (`RETURN 1 AS a, 2 AS a`, `RETURN count(*), count(*)`, `WITH n, n`)
+    /// and, for a `LET`, a visible variable (`MATCH (n) LET n = 1`).
+    fn report_duplicate_columns(&mut self, let_clause: bool, items: &[ProjectionItem]) {
+        let visible = if let_clause {
+            self.scopes.visible_bindings()
+        } else {
+            Vec::new()
+        };
+        let taken = visible.into_iter().map(|(name, entry)| (name, entry.span));
+        for (name, first_span, redecl_span) in crate::ast::clause::duplicate_columns(taken, items) {
+            self.emit(SemaError::RedeclaredVariable {
+                name,
+                first_span,
+                redecl_span,
+            });
         }
     }
 
@@ -270,15 +269,17 @@ impl<'ast> Visit<'ast> for NameResolver<'_> {
         let mut projected = Vec::new();
 
         if node.star {
+            let redefined = crate::ast::clause::column_names(&node.items);
             projected.extend(
                 self.scopes
                     .visible_bindings()
                     .into_iter()
+                    .filter(|(name, _)| !redefined.contains(name))
                     .map(|(name, entry)| (name, entry.span)),
             );
         }
 
-        self.report_duplicate_columns(&node.items);
+        self.report_duplicate_columns(node.let_clause, &node.items);
         for item in &node.items {
             self.visit_expression(&item.expression);
 
@@ -327,7 +328,7 @@ impl<'ast> Visit<'ast> for NameResolver<'_> {
     }
 
     fn visit_return(&mut self, node: &'ast Return) {
-        self.report_duplicate_columns(&node.items);
+        self.report_duplicate_columns(false, &node.items);
         // All items are evaluated before any alias becomes visible: in
         // `RETURN a.id AS a, a IS NOT NULL AS b` the second `a` is still the
         // matched node.

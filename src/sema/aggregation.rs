@@ -387,11 +387,12 @@ impl<'ast> Visit<'ast> for UngroupedReferences<'_> {
 /// The aggregate calls of `query` in positions that do not allow them, by
 /// dot-joined function name and span.
 ///
-/// Aggregates may appear in `WITH` and `RETURN` items, and in the `WHERE`
-/// and `ORDER BY` of a projection that aggregates. They may not appear
-/// anywhere else (`MATCH … WHERE count(n) > 1`, `CALL p(count(n))`), inside
-/// the arguments of another aggregate (`count(count(*))`), or in the body of
-/// a comprehension (`[x IN list | count(*)]`).
+/// Aggregates may appear in `WITH` and `RETURN` items (not `LET` ones), and
+/// in the `WHERE` and `ORDER BY` of a projection that aggregates. They may
+/// not appear anywhere else (`MATCH … WHERE count(n) > 1`,
+/// `CALL p(count(n))`), inside the arguments of another aggregate
+/// (`count(count(*))`), or in the body of a comprehension
+/// (`[x IN list | count(*)]`).
 pub(crate) fn misplaced_aggregates(
     query: &Query,
     is_aggregate: &dyn Fn(&FunctionInvocation) -> bool,
@@ -422,17 +423,21 @@ impl AggregatePlacement<'_> {
         self.allowed = outer;
     }
 
+    /// Visits a projection; the items of a `LET` (`!items_aggregate`) may
+    /// not aggregate.
     fn visit_projection<'ast>(
         &mut self,
+        items_aggregate: bool,
         items: &'ast [ProjectionItem],
         filters: &[Option<&'ast Expression>],
         order: Option<&'ast Order>,
         counts: &[Option<&'ast Expression>],
     ) {
-        let aggregating = items
-            .iter()
-            .any(|item| item.expression.contains_aggregate(self.is_aggregate));
-        self.with_allowed(true, |this| {
+        let aggregating = items_aggregate
+            && items
+                .iter()
+                .any(|item| item.expression.contains_aggregate(self.is_aggregate));
+        self.with_allowed(items_aggregate, |this| {
             for item in items {
                 this.visit_expression(&item.expression);
             }
@@ -456,6 +461,7 @@ impl AggregatePlacement<'_> {
 impl<'ast> Visit<'ast> for AggregatePlacement<'_> {
     fn visit_with(&mut self, node: &'ast With) {
         self.visit_projection(
+            !node.let_clause,
             &node.items,
             &[node.where_clause.as_ref()],
             node.order.as_ref(),
@@ -465,6 +471,7 @@ impl<'ast> Visit<'ast> for AggregatePlacement<'_> {
 
     fn visit_return(&mut self, node: &'ast Return) {
         self.visit_projection(
+            true,
             &node.items,
             &[],
             node.order.as_ref(),
