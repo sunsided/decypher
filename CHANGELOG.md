@@ -12,9 +12,23 @@ are marked **Breaking** below.
 
 - **Breaking:** `ast::With` has a new `let_clause` field, `true` for a
   Cypher 25 `LET` (#240).
+- **Breaking:** the HIR keeps quantifier bounds, variable-length bounds and
+  path counts as `u64`: `hir::pattern::QuantifiedPattern::{min, max}` and
+  `RelationshipLength::Variable { min, max }` are `u64`, and
+  `PathCount::Fixed` holds a `NonZeroU64` (#246).
 
 ### Fixed
 
+- Quantifier bounds (`{4294967296}`) and path counts (`ANY 4294967296`) are
+  accepted up to `9223372036854775807`, as in Neo4j 5.26 and 2026.x, instead
+  of stopping at `4294967295` (#246).
+- A variable-length bound above `4294967295` (`[*1..4294967296]`) no longer
+  wraps around in the HIR, and one above `9223372036854775807` is reported as
+  a number that is too large instead of being dropped, which made the bound
+  unlimited (#246).
+- `analyze` and `sema::analyze` report a negative quantifier or
+  variable-length bound in a hand-built AST instead of lowering it to `0`
+  (#246).
 - `LET x = …` reports a redeclared variable when `x` is already visible
   (`MATCH (n) LET n = 1`, `LET a = 1 LET a = 2`), and an aggregate in a `LET`
   item is not allowed, as in Neo4j 2026.x (#240).

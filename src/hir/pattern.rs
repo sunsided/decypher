@@ -5,7 +5,7 @@
 //! This representation is easier for an execution engine to process than the
 //! recursive AST form.
 
-use std::num::NonZeroU32;
+use std::num::NonZeroU64;
 
 use super::arena::{BindingId, ExprId, LabelId, ParameterId, RelTypeId};
 
@@ -164,9 +164,9 @@ pub struct QuantifiedPattern {
     /// its only path.
     pub inner: GraphPattern,
     /// The smallest number of repetitions.
-    pub min: u32,
+    pub min: u64,
     /// The largest number of repetitions, or `None` for no limit.
-    pub max: Option<u32>,
+    pub max: Option<u64>,
     /// The outer node where the repetitions start.
     pub left: NodeIndex,
     /// The outer node where the repetitions end.
@@ -209,7 +209,7 @@ pub enum PathSelector {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PathCount {
     /// A count written as an integer, or the `1` of a selector without one.
-    Fixed(NonZeroU32),
+    Fixed(NonZeroU64),
     /// A count given as a parameter (`SHORTEST $k`), known when the query
     /// runs.
     Parameter(ParameterId),
@@ -247,9 +247,9 @@ pub enum RelationshipLength {
     /// Variable number of hops (`*`, `*2..5`, etc.).
     Variable {
         /// Minimum hops (inclusive), or `None` for 0.
-        min: Option<u32>,
+        min: Option<u64>,
         /// Maximum hops (inclusive), or `None` for unbounded.
-        max: Option<u32>,
+        max: Option<u64>,
     },
 }
 

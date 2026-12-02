@@ -4,10 +4,8 @@
 neo4j25 analyze 0a82f0b592cd2746  # variable `n` redeclared (first declared at Span { start: 7, end: 8 }) | MATCH (n) FOREACH (n IN [1] | CREATE (:A))
 neo4j25 analyze 27fefca2fce3e1a4  # string interpolation expects a Boolean, an Integer, a Float, a String, a Point, a temporal value or a Duration, but got … | RETURN s'{ {a: 1} }' AS t
 neo4j25 analyze 2e01ae096e72ab69  # variable `row` redeclared (first declared at Span { start: 7, end: 10 }) | MATCH (row) LOAD CSV FROM 'f' AS row RETURN row
-neo4j25 analyze 3c0c8b5d052dd170  # a quantifier bound must be at most 4294967295 | MATCH (a) ((x)-->(y)){4294967296} (b) RETURN a
 neo4j25 analyze e55ec7941d2d8343  # variable `a` redeclared (first declared at Span { start: 7, end: 8 }) | MATCH (a) FOREACH (x IN [1] | CREATE (a))
 neo4j25 analyze e75a73950e77db41  # an importing WITH can consist only of direct references to outside variables | MATCH (n) CALL { WITH *, n RETURN n.x AS x } RETURN x
-neo4j25 analyze e8cbf812b2fe5dc1  # a path count must be a positive integer of at most 4294967295 | MATCH p = ANY 4294967296 (a)-[*]-(c) RETURN p
 neo4j25 over-accept 03fcfc7e25ce00d1  # SyntaxError: Cannot use index hint `USING INDEX n:A(x)` in this context: Must use the property `x`, that the hint is ref… | MATCH (n:A) USING INDEX n:A(x) USING SCAN n:A RETURN n;
 neo4j25 over-accept 04848331df3c5b55  # SyntaxError: Type mismatch: expected Integer but was List<Integer> (line 1, column 22 (offset: 21)) | RETURN range([0], 1, 1)
 neo4j25 over-accept 057c4b4e871e2788  # SyntaxError: The start or end (or both) is required for a collection slice (line 1, column 25 (offset: 24)) | RETURN [1, 2, 3][..] AS x;
@@ -967,10 +965,8 @@ neo4j25 over-accept-parse ff518245d8fb675e  # SyntaxError: Variable `e` not defi
 neo4j25 over-accept-parse ffa6f348e3d9d167  # SyntaxError: Aggregation column contains implicit grouping expressions. For example, in 'RETURN n.a, n.a + n.b + count(*… | MATCH (me: Person)--(you: Person) WITH count(you.age) AS agg ORDER BY me.age + count(you.age) RETURN *
 neo4j5 analyze 0a82f0b592cd2746  # variable `n` redeclared (first declared at Span { start: 7, end: 8 }) | MATCH (n) FOREACH (n IN [1] | CREATE (:A))
 neo4j5 analyze 2033438bed2ad077  # aggregate function `count` is not allowed here | MATCH (n) SET n.c = count(*)
-neo4j5 analyze 3c0c8b5d052dd170  # a quantifier bound must be at most 4294967295 | MATCH (a) ((x)-->(y)){4294967296} (b) RETURN a
 neo4j5 analyze e55ec7941d2d8343  # variable `a` redeclared (first declared at Span { start: 7, end: 8 }) | MATCH (a) FOREACH (x IN [1] | CREATE (a))
 neo4j5 analyze e75a73950e77db41  # an importing WITH can consist only of direct references to outside variables | MATCH (n) CALL { WITH *, n RETURN n.x AS x } RETURN x
-neo4j5 analyze e8cbf812b2fe5dc1  # a path count must be a positive integer of at most 4294967295 | MATCH p = ANY 4294967296 (a)-[*]-(c) RETURN p
 neo4j5 over-accept 03a1e479294a6bfe  # SyntaxError: Invalid input 'GROUP': expected 'FOREACH', ',', 'ORDER BY', 'CALL', 'CREATE', 'LOAD CSV', 'DELETE', 'DETACH… | MATCH (n) RETURN count(*) AS c GROUP BY ();
 neo4j5 over-accept 03fcfc7e25ce00d1  # SyntaxError: Cannot use index hint `USING INDEX n:A(x)` in this context: Must use the property `x`, that the hint is ref… | MATCH (n:A) USING INDEX n:A(x) USING SCAN n:A RETURN n;
 neo4j5 over-accept 04848331df3c5b55  # SyntaxError: Type mismatch: expected Integer but was List<Integer> (line 1, column 22 (offset: 21)) | RETURN range([0], 1, 1)

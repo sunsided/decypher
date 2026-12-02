@@ -1910,9 +1910,7 @@ fn build_range_literal(rl: RangeLiteral) -> Result<ast_c::RangeLiteral> {
                 SyntaxKind::STAR => seen_star = true,
                 SyntaxKind::DOT_DOT => seen_dot_dot = true,
                 SyntaxKind::INTEGER => {
-                    if let Some(val) = parse_integer(tok.text()) {
-                        record(val, seen_dot_dot)?;
-                    }
+                    record(integer_value(tok.text(), token_span(tok))?, seen_dot_dot)?;
                 }
                 _ => {}
             }
@@ -1921,9 +1919,8 @@ fn build_range_literal(rl: RangeLiteral) -> Result<ast_c::RangeLiteral> {
             for inner in node.children_with_tokens() {
                 if let Some(tok) = inner.as_token()
                     && tok.kind() == SyntaxKind::INTEGER
-                    && let Some(val) = parse_integer(tok.text())
                 {
-                    record(val, seen_dot_dot)?;
+                    record(integer_value(tok.text(), token_span(tok))?, seen_dot_dot)?;
                 }
             }
         }
@@ -2578,23 +2575,9 @@ fn build_number_literal(n: NumberLiteral) -> Result<ast_c::NumberLiteral> {
         .token()
         .ok_or_else(|| internal("missing number token", sp))?;
     let text = tok.text();
-    let invalid = |reason| CypherError {
-        kind: ErrorKind::InvalidNumber {
-            raw: text.to_owned(),
-            reason,
-        },
-        span: sp,
-        source_label: None,
-        notes: Vec::new(),
-        source: None,
-    };
+    let invalid = |reason| invalid_number(text, reason, sp);
     match tok.kind() {
-        SyntaxKind::INTEGER => {
-            let magnitude = parse_integer_magnitude(text).map_err(invalid)?;
-            i64::try_from(magnitude)
-                .map(ast_c::NumberLiteral::Integer)
-                .map_err(|_| invalid(NumberReason::Overflow))
-        }
+        SyntaxKind::INTEGER => integer_value(text, sp).map(ast_c::NumberLiteral::Integer),
         SyntaxKind::FLOAT => match without_separators(text.trim()).parse::<f64>() {
             Ok(v) if v.is_finite() => Ok(ast_c::NumberLiteral::Float(v)),
             Ok(_) => Err(invalid(NumberReason::Overflow)),
@@ -2605,6 +2588,27 @@ fn build_number_literal(n: NumberLiteral) -> Result<ast_c::NumberLiteral> {
         }
         SyntaxKind::IDENT => Ok(ast_c::NumberLiteral::Float(f64::INFINITY)),
         _ => Err(internal("invalid number token", sp)),
+    }
+}
+
+/// The value of an INTEGER token, or `InvalidNumber` when it does not fit
+/// an `i64`.
+fn integer_value(text: &str, sp: Span) -> Result<i64> {
+    let magnitude = parse_integer_magnitude(text).map_err(|r| invalid_number(text, r, sp))?;
+    i64::try_from(magnitude).map_err(|_| invalid_number(text, NumberReason::Overflow, sp))
+}
+
+/// An `InvalidNumber` error for the literal `text`.
+fn invalid_number(text: &str, reason: NumberReason, sp: Span) -> CypherError {
+    CypherError {
+        kind: ErrorKind::InvalidNumber {
+            raw: text.to_owned(),
+            reason,
+        },
+        span: sp,
+        source_label: None,
+        notes: Vec::new(),
+        source: None,
     }
 }
 
