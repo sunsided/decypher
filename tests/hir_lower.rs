@@ -3928,9 +3928,9 @@ fn analyze_checks_inline_pattern_predicates() {
 fn analyze_lowers_path_selectors() {
     use decypher::hir::PathSelector;
     use decypher::hir::pattern::PathCount;
-    use std::num::NonZeroU32;
+    use std::num::NonZeroU64;
 
-    let k = |n: u32| PathCount::Fixed(NonZeroU32::new(n).expect("test counts are positive"));
+    let k = |n: u64| PathCount::Fixed(NonZeroU64::new(n).expect("test counts are positive"));
     for (query, expected) in [
         ("MATCH p = (a)-[*]-(c) RETURN p", PathSelector::All),
         ("MATCH p = ALL (a)-[*]-(c) RETURN p", PathSelector::All),
@@ -4005,7 +4005,7 @@ fn analyze_lowers_every_pattern_part_to_a_path() {
 /// Invalid path selectors are reported (#133).
 ///
 /// Unit: `analyze()` / `sema::analyze()`
-/// Precondition: A zero or too large path count, and selectors in `CREATE`
+/// Precondition: A zero path count, and selectors in `CREATE`
 ///               and `MERGE`.
 /// Expectation: Each query fails with `InvalidPattern`.
 #[test]
@@ -4013,7 +4013,6 @@ fn analyze_rejects_invalid_path_selectors() {
     use decypher::ErrorKind;
     for query in [
         "MATCH p = SHORTEST 0 (a)-[*]-(c) RETURN p",
-        "MATCH p = ANY 4294967296 (a)-[*]-(c) RETURN p",
         "CREATE p = shortestPath((a)-[:R]->(b))",
         "MERGE ANY SHORTEST (a)-[:R]->(b)",
     ] {
@@ -4030,6 +4029,128 @@ fn analyze_rejects_invalid_path_selectors() {
             "query: {query}, sema got: {:?}",
             sema.errors
         );
+    }
+}
+
+/// Quantifier bounds, variable-length bounds and path counts take the whole
+/// `i64` range, as in Neo4j (#246).
+///
+/// Unit: `analyze()` / `sema::analyze()`
+/// Precondition: Each bound and count at `u32::MAX + 1` and at `i64::MAX`.
+/// Expectation: Both analyzers accept the queries, and the HIR keeps the
+///              written values.
+#[test]
+fn analyze_accepts_bounds_up_to_i64_max() {
+    use decypher::hir::PathSelector;
+    use decypher::hir::pattern::{PathCount, RelationshipLength};
+    use std::num::NonZeroU64;
+
+    let max = i64::MAX.unsigned_abs();
+    let accepted = |query: &str| {
+        decypher::sema::analyze(&decypher::parse(query).unwrap())
+            .unwrap_or_else(|e| panic!("query: {query}, sema got: {:?}", e.errors));
+        let hir = analyze(query).unwrap_or_else(|e| panic!("query: {query}, got: {e}"));
+        find_match_operation(&hir.parts[0].operations)
+            .pattern
+            .clone()
+    };
+
+    for (query, min, upper) in [
+        (
+            "MATCH (a) ((x)-->(y)){4294967296} (b) RETURN a",
+            1 << 32,
+            Some(1 << 32),
+        ),
+        (
+            "MATCH (a) ((x)-->(y)){9223372036854775807} (b) RETURN a",
+            max,
+            Some(max),
+        ),
+        (
+            "MATCH (a) ((x)-->(y)){,9223372036854775807} (b) RETURN a",
+            0,
+            Some(max),
+        ),
+        (
+            "MATCH (a) ((x)-->(y)){9223372036854775807,} (b) RETURN a",
+            max,
+            None,
+        ),
+    ] {
+        let pattern = accepted(query);
+        check!(pattern.quantified[0].min == min, "query: {query}");
+        check!(pattern.quantified[0].max == upper, "query: {query}");
+    }
+
+    for (query, min, upper) in [
+        (
+            "MATCH (a)-[*1..4294967296]->(b) RETURN a",
+            Some(1),
+            Some(1 << 32),
+        ),
+        (
+            "MATCH (a)-[*..9223372036854775807]->(b) RETURN a",
+            None,
+            Some(max),
+        ),
+        (
+            "MATCH (a)-[*9223372036854775807]->(b) RETURN a",
+            Some(max),
+            Some(max),
+        ),
+    ] {
+        let pattern = accepted(query);
+        check!(
+            pattern.relationships[0].length == RelationshipLength::Variable { min, max: upper },
+            "query: {query}"
+        );
+    }
+
+    let k = |n: u64| PathCount::Fixed(NonZeroU64::new(n).expect("test counts are positive"));
+    for (query, expected) in [
+        (
+            "MATCH p = ANY 4294967296 (a)-[*]-(c) RETURN p",
+            PathSelector::Any(k(1 << 32)),
+        ),
+        (
+            "MATCH p = ANY 9223372036854775807 (a)-[*]-(c) RETURN p",
+            PathSelector::Any(k(max)),
+        ),
+        (
+            "MATCH p = SHORTEST 9223372036854775807 (a)-[*]-(c) RETURN p",
+            PathSelector::Shortest(k(max)),
+        ),
+        (
+            "MATCH p = SHORTEST 9223372036854775807 GROUPS (a)-[*]-(c) RETURN p",
+            PathSelector::ShortestGroups(k(max)),
+        ),
+    ] {
+        check!(
+            accepted(query).paths[0].selector == expected,
+            "query: {query}"
+        );
+    }
+}
+
+/// A bound or path count above `i64::MAX` is rejected, as Neo4j reports
+/// `integer is too large` (#246).
+///
+/// Unit: `analyze()` / `parse()`, the input of `sema::analyze()`
+/// Precondition: Each bound and count at `i64::MAX + 1`.
+/// Expectation: Parsing fails, so neither analyzer accepts the query.
+#[test]
+fn analyze_rejects_bounds_above_i64_max() {
+    for query in [
+        "MATCH (a) ((x)-->(y)){9223372036854775808} (b) RETURN a",
+        "MATCH (a) ((x)-->(y)){,9223372036854775808} (b) RETURN a",
+        "MATCH (a)-[*..9223372036854775808]->(b) RETURN a",
+        "MATCH (a)-[*9223372036854775808]->(b) RETURN a",
+        "MATCH (a)-[*9223372036854775808..]->(b) RETURN a",
+        "MATCH p = ANY 9223372036854775808 (a)-[*]-(c) RETURN p",
+        "MATCH p = SHORTEST 9223372036854775808 GROUPS (a)-[*]-(c) RETURN p",
+    ] {
+        check!(analyze(query).is_err(), "query: {query}");
+        check!(decypher::parse(query).is_err(), "query: {query}");
     }
 }
 
@@ -4187,10 +4308,6 @@ fn analyze_rejects_invalid_quantified_patterns() {
         (
             "MATCH (a)-->{0}(b) RETURN a",
             "a quantifier's upper bound must be at least 1",
-        ),
-        (
-            "MATCH (a) ((x)-->(y)){4294967296} (b) RETURN a",
-            "a quantifier bound must be at most 4294967295",
         ),
     ] {
         for kind in invalid(query) {
