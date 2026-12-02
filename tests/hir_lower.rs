@@ -4013,6 +4013,8 @@ fn analyze_rejects_invalid_path_selectors() {
     use decypher::ErrorKind;
     for query in [
         "MATCH p = SHORTEST 0 (a)-[*]-(c) RETURN p",
+        "MATCH p = ANY 0 (a)-[*]-(c) RETURN p",
+        "MATCH p = SHORTEST 0 GROUPS (a)-[*]-(c) RETURN p",
         "CREATE p = shortestPath((a)-[:R]->(b))",
         "MERGE ANY SHORTEST (a)-[:R]->(b)",
     ] {
