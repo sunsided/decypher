@@ -20,6 +20,9 @@ are marked **Breaking** below.
   item is not allowed, as in Neo4j 2026.x (#240).
 - In `WITH *, 1 AS n` and `RETURN *, 1 AS n` the item replaces the visible
   `n`: the HIR projects and returns one column `n` instead of two (#240).
+- The Neo4j oracle also checks the queries of the `analyze` and
+  `sema::analyze` tests, and records a Neo4j internal error as `unknown`
+  instead of failing (#240).
 
 ## [0.5.0] - 2026-12-01
 

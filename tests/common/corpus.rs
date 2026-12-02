@@ -21,7 +21,29 @@ pub fn suite_queries(source: &str) -> Vec<String> {
 /// commands, `SHOW` and `CALL` forms that the suites lack. A literal with an
 /// escape is skipped, as its source text differs from its value.
 pub fn roundtrip_queries() -> Vec<String> {
-    include_str!("../roundtrip.rs")
+    string_literal_queries(include_str!("../roundtrip.rs"))
+}
+
+/// The string literals that parse in the tests of `analyze` and
+/// `sema::analyze`, the queries these tests accept or reject, so that the
+/// oracle checks each verdict they assert against Neo4j.
+pub fn analyzer_test_queries() -> Vec<String> {
+    [
+        include_str!("../hir_lower.rs"),
+        include_str!("../sema_aggregation.rs"),
+        include_str!("../sema_redeclare.rs"),
+        include_str!("../sema_scope.rs"),
+        include_str!("../sema_with_scope.rs"),
+    ]
+    .into_iter()
+    .flat_map(string_literal_queries)
+    .collect()
+}
+
+/// The string literals of the Rust `source` that parse, skipping those with
+/// an escape, as their source text differs from their value.
+fn string_literal_queries(source: &str) -> Vec<String> {
+    source
         .split('"')
         .skip(1)
         .step_by(2)

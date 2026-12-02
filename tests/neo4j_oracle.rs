@@ -2,7 +2,8 @@
 //!
 //! For every query of the corpus (the openCypher TCK queries, the
 //! `tests/suite-*.cypher` queries and the query literals of
-//! `tests/roundtrip.rs`) and every configured server, this test asks Neo4j
+//! `tests/roundtrip.rs` and of the `analyze` / `sema::analyze` tests) and
+//! every configured server, this test asks Neo4j
 //! whether it accepts the query with `EXPLAIN`, which parses, checks and plans
 //! it without running it. Then it compares:
 //!
@@ -218,10 +219,13 @@ fn classify(status: u16, body: &str) -> Option<Verdict> {
         || message.contains("only available on composite databases")
         || message.starts_with("Unknown function")
         || message.starts_with("Expected exactly one statement per query")
-        || message.contains("conflicting values for execution mode");
+        || message.contains("conflicting values for execution mode")
+        // A Neo4j bug the query triggers every time, such as the planner's
+        // "Expected a sorted plan" for an `ORDER BY` after an aggregation.
+        || code == "Neo.DatabaseError.General.UnknownError";
     if status == 401
         || code.starts_with("Neo.TransientError")
-        || code.starts_with("Neo.DatabaseError")
+        || (code.starts_with("Neo.DatabaseError") && !unknown)
         || code.starts_with("Neo.ClientError.Security")
     {
         None
@@ -310,6 +314,7 @@ fn corpus() -> BTreeMap<String, String> {
         .into_iter()
         .chain(suites.iter().flat_map(|s| corpus::suite_queries(s)))
         .chain(corpus::roundtrip_queries())
+        .chain(corpus::analyzer_test_queries())
         .map(|q| (query_id(&q), q))
         .collect()
 }
