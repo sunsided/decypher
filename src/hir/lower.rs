@@ -3121,9 +3121,10 @@ fn drop_redefined(
     visible: Vec<(String, BindingId)>,
     items: &[crate::ast::clause::ProjectionItem],
 ) -> Vec<(String, BindingId)> {
+    let redefined = crate::ast::clause::column_names(items);
     visible
         .into_iter()
-        .filter(|(name, _)| !crate::ast::clause::redefines(items, name))
+        .filter(|(name, _)| !redefined.contains(name))
         .collect()
 }
 

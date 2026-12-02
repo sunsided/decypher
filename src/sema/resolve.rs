@@ -269,11 +269,12 @@ impl<'ast> Visit<'ast> for NameResolver<'_> {
         let mut projected = Vec::new();
 
         if node.star {
+            let redefined = crate::ast::clause::column_names(&node.items);
             projected.extend(
                 self.scopes
                     .visible_bindings()
                     .into_iter()
-                    .filter(|(name, _)| !crate::ast::clause::redefines(&node.items, name))
+                    .filter(|(name, _)| !redefined.contains(name))
                     .map(|(name, entry)| (name, entry.span)),
             );
         }

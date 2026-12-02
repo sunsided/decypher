@@ -384,10 +384,11 @@ pub(crate) fn duplicate_columns(
         .collect()
 }
 
-/// Whether one of `items` produces a column named `name`. `*` does not pass
-/// such a variable on: in `WITH *, 1 AS n` the item replaces it, as in Neo4j.
-pub(crate) fn redefines(items: &[ProjectionItem], name: &str) -> bool {
-    items.iter().any(|item| item.column().0 == name)
+/// The column names that `items` produce. `*` does not pass a variable with
+/// one of these names on: in `WITH *, 1 AS n` the item replaces it, as in
+/// Neo4j.
+pub(crate) fn column_names(items: &[ProjectionItem]) -> std::collections::HashSet<String> {
+    items.iter().map(|item| item.column().0).collect()
 }
 
 /// `ORDER BY item, …`
