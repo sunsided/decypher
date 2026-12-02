@@ -263,6 +263,7 @@ pub(super) fn type_errors(query: &Query, catalog: &Catalog) -> Vec<StructuralErr
         local_functions: Vec::new(),
         local_procedures: Vec::new(),
         defined: Vec::new(),
+        in_foreach: false,
         errors: Vec::new(),
     };
     checker.visit_query(query);
@@ -286,6 +287,9 @@ struct TypeChecker<'a> {
     /// whatever its scope: Neo4j allows each name once per query, for
     /// functions and procedures alike.
     defined: Vec<(String, Span)>,
+    /// Whether a `FOREACH` body is being checked, where a created entity
+    /// shadows a bound name (#242).
+    in_foreach: bool,
     errors: Vec<StructuralError>,
 }
 
@@ -350,6 +354,41 @@ impl<'a> TypeChecker<'a> {
                     self.bind_element(element);
                 }
             }
+        }
+    }
+
+    /// In a `FOREACH` body, gives the entities that `element` re-creates
+    /// new types: they shadow the bound names (#242).
+    fn shadow_created(&mut self, element: &PatternElement) {
+        match element {
+            PatternElement::Path { start, chains } => {
+                let nodes = std::iter::once((start, chains.is_empty()))
+                    .chain(chains.iter().map(|chain| (&chain.node, false)));
+                for (node, standalone) in nodes {
+                    if let Some(var) = &node.variable
+                        && (standalone || !node.labels.is_empty() || node.properties.is_some())
+                    {
+                        self.shadow(var, NODE);
+                    }
+                }
+                for chain in chains {
+                    if let Some(var) = chain
+                        .relationship
+                        .detail
+                        .as_ref()
+                        .and_then(|d| d.variable.as_ref())
+                    {
+                        self.shadow(var, RELATIONSHIP);
+                    }
+                }
+            }
+            PatternElement::Parenthesized { element: inner, .. } => self.shadow_created(inner),
+            PatternElement::Sequence(elements) => {
+                for element in elements {
+                    self.shadow_created(element);
+                }
+            }
+            PatternElement::Quantified { .. } => {}
         }
     }
 
@@ -966,11 +1005,19 @@ impl<'ast> Visit<'ast> for TypeChecker<'_> {
     }
 
     fn visit_create(&mut self, node: &'ast Create) {
+        if self.in_foreach {
+            for part in &node.pattern.parts {
+                self.shadow_created(&part.anonymous.element);
+            }
+        }
         self.bind_pattern(&node.pattern);
         walk_create(self, node);
     }
 
     fn visit_merge(&mut self, node: &'ast Merge) {
+        if self.in_foreach {
+            self.shadow_created(&node.pattern.anonymous.element);
+        }
         self.bind_part(&node.pattern);
         walk_merge(self, node);
     }
@@ -1131,9 +1178,11 @@ impl<'ast> Visit<'ast> for TypeChecker<'_> {
 
     fn visit_foreach(&mut self, node: &'ast Foreach) {
         let element = self.type_of(&node.list).element();
+        let outer = std::mem::replace(&mut self.in_foreach, true);
         self.nested(|this| {
             this.shadow(&node.variable, element);
             walk_foreach(this, node);
         });
+        self.in_foreach = outer;
     }
 }

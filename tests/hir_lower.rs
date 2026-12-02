@@ -2883,8 +2883,8 @@ fn analyze_star_variables_are_grouping_keys() {
 /// reports a redeclaration (#102 review).
 ///
 /// Unit: `analyze()`
-/// Precondition: `UNWIND`, `YIELD`, `LOAD CSV`, `FOREACH` and `CALL { … }`
-///               rebinding a visible name.
+/// Precondition: `UNWIND`, `YIELD`, `LOAD CSV` and `CALL { … }` rebinding a
+///               visible name.
 /// Expectation: `analyze` fails with a redeclared variable; rebinding after a
 ///              `WITH` that dropped the name is fine.
 #[test]
@@ -2894,7 +2894,6 @@ fn analyze_reports_redeclared_clause_variables() {
         "MATCH (n) UNWIND [1] AS n RETURN n",
         "MATCH (label) CALL db.labels() YIELD label RETURN label",
         "MATCH (row) LOAD CSV FROM 'f' AS row RETURN row",
-        "MATCH (n) FOREACH (n IN [1] | CREATE (:A))",
         "MATCH (n) CALL { RETURN 1 AS n } RETURN n",
     ] {
         let err = analyze(query).unwrap_err();
@@ -3133,7 +3132,6 @@ fn analyze_reports_redeclared_pattern_variables() {
         "CREATE (a:Foo) MERGE (a)-[r:KNOWS]->(a:Bar)",
         "MATCH ()-[r]->() CREATE ()-[r:T]->()",
         "MATCH (a)-[r]->(b) MERGE (a)-[r:T]->(b)",
-        "MATCH (a) FOREACH (x IN [1] | CREATE (a))",
     ] {
         let err = analyze(query).unwrap_err();
         check!(
@@ -3159,6 +3157,93 @@ fn analyze_reports_redeclared_pattern_variables() {
         decypher::sema::analyze(&decypher::parse(query).unwrap())
             .unwrap_or_else(|e| panic!("query: {query}, sema got: {:?}", e.errors));
     }
+}
+
+/// In a `FOREACH` body, the loop variable shadows a visible name, and a
+/// `CREATE` / `MERGE` may re-create any bound name but the loop variable,
+/// as Neo4j 5.26 or 2026.x accept (#242); only 5.26 accepts the path.
+///
+/// Unit: `analyze()` / `sema::analyze()`
+/// Precondition: The queries of #242, re-created relationships and paths in
+///               `FOREACH` bodies, and re-created loop variables.
+/// Expectation: Both analyzers accept the first; both report a redeclared
+///              loop variable and a path created twice in one body, and
+///              `MATCH (a) CREATE (a)` stays an error.
+#[test]
+fn analyze_foreach_body_shadows_bound_names() {
+    use decypher::ErrorKind;
+    for query in [
+        "MATCH (n) FOREACH (n IN [1] | CREATE (:A))",
+        "MATCH (n) FOREACH (n IN [1] | CREATE (:A {v: n}))",
+        "FOREACH (x IN [1] | FOREACH (x IN [2] | CREATE (:A)))",
+        "MATCH (a) FOREACH (x IN [1] | CREATE (a))",
+        "MATCH (a) FOREACH (x IN [1] | CREATE (a:L))",
+        "MATCH (a) FOREACH (x IN [1] | MERGE (a))",
+        "MATCH (a) FOREACH (x IN [1] | CREATE (a {v: 1}))",
+        "FOREACH (x IN [1] | FOREACH (y IN [1] | CREATE (x)))",
+        "MATCH ()-[r]->() FOREACH (x IN [1] | CREATE ()-[r:R]->())",
+        "MATCH ()-[r]->() FOREACH (x IN [1] | MERGE ()-[r:R]->())",
+        "MATCH p = (a) FOREACH (x IN [1] | CREATE p = (:A))",
+        "MATCH (n) FOREACH (n IN [1] | CREATE (:A {v: n})) RETURN n.name",
+    ] {
+        analyze(query).unwrap_or_else(|e| panic!("query: {query}, got: {e}"));
+        decypher::sema::analyze(&decypher::parse(query).unwrap())
+            .unwrap_or_else(|e| panic!("query: {query}, sema got: {:?}", e.errors));
+    }
+    for query in [
+        "FOREACH (x IN [1] | CREATE (x))",
+        "FOREACH (x IN [1] | MERGE (x))",
+        "FOREACH (x IN [1] | CREATE ()-[x:R]->())",
+        "MATCH (a) FOREACH (a IN [1] | CREATE (a))",
+        "FOREACH (x IN [1] | CREATE p = (:A) CREATE p = (:B))",
+        "MATCH (a) CREATE (a)",
+    ] {
+        let err = analyze(query).unwrap_err();
+        check!(
+            matches!(err.kind, ErrorKind::RedeclaredVariable { .. }),
+            "query: {query}, got: {err}"
+        );
+        let sema = decypher::sema::analyze(&decypher::parse(query).unwrap()).unwrap_err();
+        check!(
+            sema.errors
+                .iter()
+                .any(|e| matches!(e.kind, ErrorKind::RedeclaredVariable { .. })),
+            "query: {query}, sema got: {:?}",
+            sema.errors
+        );
+    }
+}
+
+/// A `FOREACH` variable and a node created in its body get bindings of
+/// their own; the outer binding is visible again after the `FOREACH` (#242).
+///
+/// Unit: `analyze()`
+/// Precondition: `MATCH (a), (n) FOREACH (n IN [1] | CREATE (a:A)) RETURN n`.
+/// Expectation: The `FOREACH` variable differs from the matched `n`, the
+///              created node from the matched `a`, and `RETURN n` reads the
+///              matched `n`.
+#[test]
+fn analyze_foreach_rebinding_is_fresh() {
+    let hir = analyze("MATCH (a), (n) FOREACH (n IN [1] | CREATE (a:A)) RETURN n").unwrap();
+    let ops = &hir.parts[0].operations;
+    let pattern = &find_match_operation(ops).pattern;
+    let (a, n) = (
+        pattern.nodes[0].binding.unwrap(),
+        pattern.nodes[1].binding.unwrap(),
+    );
+    let foreach = ops
+        .iter()
+        .find_map(|op| match op {
+            Operation::Foreach(f) => Some(f),
+            _ => None,
+        })
+        .expect("expected a Foreach operation");
+    check!(foreach.variable != n);
+    let [Operation::Create(create)] = foreach.operations.as_slice() else {
+        panic!("expected one Create, got {:?}", foreach.operations);
+    };
+    check!(create.pattern.nodes[0].binding.unwrap() != a);
+    check!(matches!(find_first_project_expression(&hir), ExprKind::Binding(b) if *b == n));
 }
 
 /// Structural rules (#109): UNION columns and kinds, read-only subqueries,

@@ -88,6 +88,11 @@ impl ScopeStack {
         }
     }
 
+    /// The depth of the innermost scope, as [`Self::resolve`] reports it.
+    pub fn depth(&self) -> usize {
+        self.scopes.len() - 1
+    }
+
     /// Push a barrier that hides all scopes below the current innermost one.
     ///
     /// Used after a WITH clause so that only variables projected by the WITH
