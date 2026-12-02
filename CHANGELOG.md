@@ -26,6 +26,9 @@ are marked **Breaking** below.
   wraps around in the HIR, and one above `9223372036854775807` is reported as
   a number that is too large instead of being dropped, which made the bound
   unlimited (#246).
+- `analyze` and `sema::analyze` report a negative quantifier or
+  variable-length bound in a hand-built AST instead of lowering it to `0`
+  (#246).
 - `LET x = …` reports a redeclared variable when `x` is already visible
   (`MATCH (n) LET n = 1`, `LET a = 1 LET a = 2`), and an aggregate in a `LET`
   item is not allowed, as in Neo4j 2026.x (#240).
