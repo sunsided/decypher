@@ -443,7 +443,7 @@ impl<'ast> Visit<'ast> for NameResolver<'_> {
             // `CALL (*) { … }` sees every variable in scope.
             Some(SubqueryScope::All) => {}
             // `CALL { … }`: each branch sees what its importing `WITH`
-            // imports, or nothing.
+            // imports (everything for `WITH *`), or nothing.
             None => {
                 for (reason, span) in node.invalid_importing_withs() {
                     self.emit(SemaError::InvalidClauseComposition { reason, span });
@@ -451,7 +451,12 @@ impl<'ast> Visit<'ast> for NameResolver<'_> {
                 let imports = node.importing_with_variables().unwrap_or_default();
                 let scopes = imports
                     .into_iter()
-                    .map(|vars| imported_scope(&outer, vars.into_iter()))
+                    .map(|vars| {
+                        vars.map_or_else(
+                            || outer.clone(),
+                            |v| imported_scope(&outer, v.into_iter()),
+                        )
+                    })
                     .collect();
                 self.branch_scopes = Some(scopes);
                 self.scopes = ScopeStack::new();

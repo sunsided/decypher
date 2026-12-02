@@ -6,7 +6,6 @@ neo4j25 analyze 27fefca2fce3e1a4  # string interpolation expects a Boolean, an I
 neo4j25 analyze 2e01ae096e72ab69  # variable `row` redeclared (first declared at Span { start: 7, end: 10 }) | MATCH (row) LOAD CSV FROM 'f' AS row RETURN row
 neo4j25 analyze 3c0c8b5d052dd170  # a quantifier bound must be at most 4294967295 | MATCH (a) ((x)-->(y)){4294967296} (b) RETURN a
 neo4j25 analyze e55ec7941d2d8343  # variable `a` redeclared (first declared at Span { start: 7, end: 8 }) | MATCH (a) FOREACH (x IN [1] | CREATE (a))
-neo4j25 analyze e75a73950e77db41  # an importing WITH can consist only of direct references to outside variables | MATCH (n) CALL { WITH *, n RETURN n.x AS x } RETURN x
 neo4j25 analyze e8cbf812b2fe5dc1  # a path count must be a positive integer of at most 4294967295 | MATCH p = ANY 4294967296 (a)-[*]-(c) RETURN p
 neo4j25 over-accept 03fcfc7e25ce00d1  # SyntaxError: Cannot use index hint `USING INDEX n:A(x)` in this context: Must use the property `x`, that the hint is ref… | MATCH (n:A) USING INDEX n:A(x) USING SCAN n:A RETURN n;
 neo4j25 over-accept 04848331df3c5b55  # SyntaxError: Type mismatch: expected Integer but was List<Integer> (line 1, column 22 (offset: 21)) | RETURN range([0], 1, 1)
@@ -297,6 +296,7 @@ neo4j25 over-accept-parse 3e468c2945e16891  # SyntaxError: Type mismatch: expect
 neo4j25 over-accept-parse 3e86cd51250d5a08  # SyntaxError: Type mismatch: r defined with conflicting type Path (expected Node) (line 2, column 8 (offset: 51)) | MATCH ()-[]-()<-[]-(), r = ()-[]-() MATCH (r) RETURN r
 neo4j25 over-accept-parse 3f5f28b0bf9337af  # SyntaxError: Parameter cannot be used in a VECTOR INDEX clause. (line 1, column 45 (offset: 44)) | MATCH (m) SEARCH m IN (VECTOR INDEX $0 FOR $v LIMIT 1) RETURN m;
 neo4j25 over-accept-parse 3f69b36e55d8c037  # SyntaxError: Variable `a` not defined (line 1, column 16 (offset: 15)) | RETURN a = (NOT b) AS x
+neo4j25 over-accept-parse 3f6a21b23e37dacb  # SyntaxError: Importing WITH should consist only of simple references to outside variables. DISTINCT is not allowed. (lin… | MATCH (n) CALL { WITH DISTINCT * RETURN n.x AS x } RETURN x
 neo4j25 over-accept-parse 3f6c3afae2a05325  # SyntaxError: Type mismatch: expected Boolean but was String (line 1, column 25 (offset: 24)) | RETURN null AND 'foo'
 neo4j25 over-accept-parse 3fd3b141e5b621cf  # SyntaxError: Variable `p` already declared (line 2, column 7 (offset: 36)) | MATCH (p)-[]-()-[]-() MATCH p = ()-[]-() RETURN p
 neo4j25 over-accept-parse 401d71c50eb2b1f8  # SyntaxError: Type mismatch: r defined with conflicting type List<T> (expected Relationship) (line 2, column 11 (offset: … | WITH [] AS r MATCH ()-[r]-() RETURN r
@@ -333,6 +333,7 @@ neo4j25 over-accept-parse 4adb4773869a51ec  # SyntaxError: Importing WITH should
 neo4j25 over-accept-parse 4af14dab8bf96c6a  # SyntaxError: Aggregation column contains implicit grouping expressions. For example, in 'RETURN n.a, n.a + n.b + count(*… | MATCH (me: Person)--(you: Person) RETURN me.age + you.age, me.age + you.age + count(*)
 neo4j25 over-accept-parse 4b5229ea0665aa35  # SyntaxError: Variable `l` not defined (line 1, column 22 (offset: 21)) | RETURN {x IN l | (x.a): 1} AS m;
 neo4j25 over-accept-parse 4b5571cd9f987041  # SyntaxError: Variable `nope` not defined (line 1, column 55 (offset: 54)) | MATCH (a) WHERE EXISTS { (a)-->(b WHERE b.x = nope) } RETURN a
+neo4j25 over-accept-parse 4b77cd49cc753049  # SyntaxError: Importing WITH should consist only of simple references to outside variables. WHERE is not allowed. (line 1… | MATCH (n) CALL { WITH * WHERE n.x > 1 RETURN n.x AS x } RETURN x
 neo4j25 over-accept-parse 4bba582b54b6f7b4  # SyntaxError: Coercion of list to boolean is not allowed. Please use `NOT isEmpty(...)` instead. (line 1, column 16 (offs… | RETURN [null] AND null
 neo4j25 over-accept-parse 4bf1fdf4f3661a18  # SyntaxError: Type mismatch: r defined with conflicting type Node (expected Relationship) (line 2, column 11 (offset: 40)… | MATCH (r)-[]-()-[]-() MATCH ()-[r]-() RETURN r
 neo4j25 over-accept-parse 4c19e7999649c06c  # SyntaxError: Coercion of list to boolean is not allowed. Please use `NOT isEmpty(...)` instead. (line 1, column 25 (offs… | RETURN null AND [null]
@@ -371,6 +372,7 @@ neo4j25 over-accept-parse 53fab9703cc7e40f  # SyntaxError: Type mismatch: r defi
 neo4j25 over-accept-parse 542fe0cd2f82ee08  # SyntaxError: Variable `p` already declared (line 2, column 7 (offset: 31)) | MATCH (p)<-[]-() MATCH p = ()-[]-() RETURN p
 neo4j25 over-accept-parse 547019c874edd592  # SyntaxError: Aggregation column contains implicit grouping expressions. For example, in 'RETURN n.a, n.a + n.b + count(*… | MATCH (me: Person)--(you: Person) WITH me.age + you.age AS grp, me.age + you.age + count(*) AS agg RETURN *
 neo4j25 over-accept-parse 54cdee8e2b3f2ef7  # SyntaxError: The DEFINE keyword is not available in this implementation of Cypher due to lack of support for local calla… | WITH 1 AS k CALL (k) { DEFINE FUNCTION f(x = k) = x RETURN f() AS y } RETURN y
+neo4j25 over-accept-parse 552afaf90ed758ad  # SyntaxError: Importing WITH should consist only of simple references to outside variables. Aliasing or expressions are n… | MATCH (n) CALL { WITH *, n AS m RETURN m.x AS x } RETURN x
 neo4j25 over-accept-parse 55542e98e4398033  # SyntaxError: PatternExpressions are not allowed to introduce new variables: 'r'. (line 1, column 30 (offset: 29)) | MATCH (n) WHERE (n)-[r {}]-(a) RETURN n
 neo4j25 over-accept-parse 555fe17d0a5ee5c5  # SyntaxError: Type mismatch: expected String or List<T> but was Integer (line 1, column 16 (offset: 15)) | RETURN 1 || 'a'
 neo4j25 over-accept-parse 5585bc0ca19e4572  # SyntaxError: Variable `r` already declared (line 1, column 39 (offset: 38)) | MATCH (a)-[r]->(b) MERGE (a)-[r:T]->(b)
@@ -625,6 +627,7 @@ neo4j25 over-accept-parse 98d1e2c215d4ef15  # SyntaxError: The DEFINE keyword is
 neo4j25 over-accept-parse 994eb60ceca730fe  # SyntaxError: Type mismatch: expected Boolean but was Integer (line 1, column 16 (offset: 15)) | RETURN 123 AND 'foo'
 neo4j25 over-accept-parse 994ee593447742ce  # SyntaxError: Variable `c` not defined (line 4, column 15 (offset: 80)) | WITH 1 AS a, 'b' AS b, 3 AS c, true AS d WITH a, b WITH a ORDER BY b, c, a, f, a RETURN a
 neo4j25 over-accept-parse 995bf07bdf4e5464  # SyntaxError: Variable `a` not defined (line 1, column 16 (offset: 15)) | RETURN a = (NOT b) AS x;
+neo4j25 over-accept-parse 99b22f2653b6d1ad  # SyntaxError: Multiple result columns with the same name are not supported (line 1, column 34 (offset: 33)) | MATCH (n) CALL { WITH n, n RETURN n.x AS x } RETURN x
 neo4j25 over-accept-parse 99e2cd19e82a4085  # SyntaxError: Type mismatch: r defined with conflicting type Path (expected Node) (line 1, column 45 (offset: 44)) | MATCH (x), r = (s)-[p]-(t)-[]-(b), (r), (a)-[q]-(b) RETURN r
 neo4j25 over-accept-parse 9a10f8c0dc66242f  # SyntaxError: The DEFINE keyword is not available in this implementation of Cypher due to lack of support for local calla… | RETURN COLLECT { DEFINE FUNCTION f() = 1 RETURN f() AS x } AS c
 neo4j25 over-accept-parse 9ae4dca4bca740de  # SyntaxError: Can't create node `a` with labels or properties here. The variable is already declared in this context (lin… | CREATE (a:Foo) MERGE (a)-[r:KNOWS]->(a:Bar)
@@ -971,7 +974,6 @@ neo4j5 analyze 0a82f0b592cd2746  # variable `n` redeclared (first declared at Sp
 neo4j5 analyze 2033438bed2ad077  # aggregate function `count` is not allowed here | MATCH (n) SET n.c = count(*)
 neo4j5 analyze 3c0c8b5d052dd170  # a quantifier bound must be at most 4294967295 | MATCH (a) ((x)-->(y)){4294967296} (b) RETURN a
 neo4j5 analyze e55ec7941d2d8343  # variable `a` redeclared (first declared at Span { start: 7, end: 8 }) | MATCH (a) FOREACH (x IN [1] | CREATE (a))
-neo4j5 analyze e75a73950e77db41  # an importing WITH can consist only of direct references to outside variables | MATCH (n) CALL { WITH *, n RETURN n.x AS x } RETURN x
 neo4j5 analyze e8cbf812b2fe5dc1  # a path count must be a positive integer of at most 4294967295 | MATCH p = ANY 4294967296 (a)-[*]-(c) RETURN p
 neo4j5 over-accept 03a1e479294a6bfe  # SyntaxError: Invalid input 'GROUP': expected 'FOREACH', ',', 'ORDER BY', 'CALL', 'CREATE', 'LOAD CSV', 'DELETE', 'DETACH… | MATCH (n) RETURN count(*) AS c GROUP BY ();
 neo4j5 over-accept 03fcfc7e25ce00d1  # SyntaxError: Cannot use index hint `USING INDEX n:A(x)` in this context: Must use the property `x`, that the hint is ref… | MATCH (n:A) USING INDEX n:A(x) USING SCAN n:A RETURN n;
@@ -1364,6 +1366,7 @@ neo4j5 over-accept-parse 3e468c2945e16891  # SyntaxError: Type mismatch: expecte
 neo4j5 over-accept-parse 3e86cd51250d5a08  # SyntaxError: Type mismatch: r defined with conflicting type Path (expected Node) (line 2, column 8 (offset: 51)) | MATCH ()-[]-()<-[]-(), r = ()-[]-() MATCH (r) RETURN r
 neo4j5 over-accept-parse 3f5f28b0bf9337af  # SyntaxError: Invalid input 'SEARCH': expected a graph pattern, 'FOREACH', ',', 'ORDER BY', 'CALL', 'CREATE', 'LOAD CSV',… | MATCH (m) SEARCH m IN (VECTOR INDEX $0 FOR $v LIMIT 1) RETURN m;
 neo4j5 over-accept-parse 3f69b36e55d8c037  # SyntaxError: Variable `a` not defined (line 1, column 16 (offset: 15)) | RETURN a = (NOT b) AS x
+neo4j5 over-accept-parse 3f6a21b23e37dacb  # SyntaxError: Importing WITH should consist only of simple references to outside variables. DISTINCT is not allowed. (lin… | MATCH (n) CALL { WITH DISTINCT * RETURN n.x AS x } RETURN x
 neo4j5 over-accept-parse 3f6c3afae2a05325  # SyntaxError: Type mismatch: expected Boolean but was String (line 1, column 25 (offset: 24)) | RETURN null AND 'foo'
 neo4j5 over-accept-parse 3fd3b141e5b621cf  # SyntaxError: Variable `p` already declared (line 2, column 7 (offset: 36)) | MATCH (p)-[]-()-[]-() MATCH p = ()-[]-() RETURN p
 neo4j5 over-accept-parse 401d71c50eb2b1f8  # SyntaxError: Type mismatch: r defined with conflicting type List<T> (expected Relationship) (line 2, column 11 (offset: … | WITH [] AS r MATCH ()-[r]-() RETURN r
@@ -1401,6 +1404,7 @@ neo4j5 over-accept-parse 4adb4773869a51ec  # SyntaxError: Importing WITH should 
 neo4j5 over-accept-parse 4af14dab8bf96c6a  # SyntaxError: Aggregation column contains implicit grouping expressions. For example, in 'RETURN n.a, n.a + n.b + count(*… | MATCH (me: Person)--(you: Person) RETURN me.age + you.age, me.age + you.age + count(*)
 neo4j5 over-accept-parse 4b5229ea0665aa35  # SyntaxError: Invalid input 'IN': expected ':' (line 1, column 19 (offset: 18)) | RETURN {x IN l | (x.a): 1} AS m;
 neo4j5 over-accept-parse 4b5571cd9f987041  # SyntaxError: Variable `nope` not defined (line 1, column 55 (offset: 54)) | MATCH (a) WHERE EXISTS { (a)-->(b WHERE b.x = nope) } RETURN a
+neo4j5 over-accept-parse 4b77cd49cc753049  # SyntaxError: Importing WITH should consist only of simple references to outside variables. WHERE is not allowed. (line 1… | MATCH (n) CALL { WITH * WHERE n.x > 1 RETURN n.x AS x } RETURN x
 neo4j5 over-accept-parse 4bba582b54b6f7b4  # SyntaxError: Coercion of list to boolean is not allowed. Please use `NOT isEmpty(...)` instead. (line 1, column 16 (offs… | RETURN [null] AND null
 neo4j5 over-accept-parse 4bf1fdf4f3661a18  # SyntaxError: Type mismatch: r defined with conflicting type Node (expected Relationship) (line 2, column 11 (offset: 40)… | MATCH (r)-[]-()-[]-() MATCH ()-[r]-() RETURN r
 neo4j5 over-accept-parse 4c19e7999649c06c  # SyntaxError: Coercion of list to boolean is not allowed. Please use `NOT isEmpty(...)` instead. (line 1, column 25 (offs… | RETURN null AND [null]
@@ -1440,6 +1444,7 @@ neo4j5 over-accept-parse 53fab9703cc7e40f  # SyntaxError: Type mismatch: r defin
 neo4j5 over-accept-parse 542fe0cd2f82ee08  # SyntaxError: Variable `p` already declared (line 2, column 7 (offset: 31)) | MATCH (p)<-[]-() MATCH p = ()-[]-() RETURN p
 neo4j5 over-accept-parse 547019c874edd592  # SyntaxError: Aggregation column contains implicit grouping expressions. For example, in 'RETURN n.a, n.a + n.b + count(*… | MATCH (me: Person)--(you: Person) WITH me.age + you.age AS grp, me.age + you.age + count(*) AS agg RETURN *
 neo4j5 over-accept-parse 54cdee8e2b3f2ef7  # SyntaxError: Invalid input 'DEFINE': expected 'FOREACH', 'ORDER BY', 'CALL', 'CREATE', 'LOAD CSV', 'DELETE', 'DETACH', '… | WITH 1 AS k CALL (k) { DEFINE FUNCTION f(x = k) = x RETURN f() AS y } RETURN y
+neo4j5 over-accept-parse 552afaf90ed758ad  # SyntaxError: Importing WITH should consist only of simple references to outside variables. Aliasing or expressions are n… | MATCH (n) CALL { WITH *, n AS m RETURN m.x AS x } RETURN x
 neo4j5 over-accept-parse 55542e98e4398033  # SyntaxError: PatternExpressions are not allowed to introduce new variables: 'r'. (line 1, column 30 (offset: 29)) | MATCH (n) WHERE (n)-[r {}]-(a) RETURN n
 neo4j5 over-accept-parse 555fe17d0a5ee5c5  # SyntaxError: Type mismatch: expected String or List<T> but was Integer (line 1, column 16 (offset: 15)) | RETURN 1 || 'a'
 neo4j5 over-accept-parse 5580175e4266b9b8  # SyntaxError: Variable `c` already declared (line 1, column 52 (offset: 51)) | CALL test.my.proc(null) YIELD a AS c, b AS c RETURN c
@@ -1704,6 +1709,7 @@ neo4j5 over-accept-parse 98d1e2c215d4ef15  # SyntaxError: Invalid input 'DEFINE'
 neo4j5 over-accept-parse 994eb60ceca730fe  # SyntaxError: Type mismatch: expected Boolean but was Integer (line 1, column 16 (offset: 15)) | RETURN 123 AND 'foo'
 neo4j5 over-accept-parse 994ee593447742ce  # SyntaxError: Variable `c` not defined (line 4, column 15 (offset: 80)) | WITH 1 AS a, 'b' AS b, 3 AS c, true AS d WITH a, b WITH a ORDER BY b, c, a, f, a RETURN a
 neo4j5 over-accept-parse 995bf07bdf4e5464  # SyntaxError: Variable `a` not defined (line 1, column 16 (offset: 15)) | RETURN a = (NOT b) AS x;
+neo4j5 over-accept-parse 99b22f2653b6d1ad  # SyntaxError: Multiple result columns with the same name are not supported (line 1, column 31 (offset: 30)) | MATCH (n) CALL { WITH n, n RETURN n.x AS x } RETURN x
 neo4j5 over-accept-parse 99e2cd19e82a4085  # SyntaxError: Type mismatch: r defined with conflicting type Path (expected Node) (line 1, column 45 (offset: 44)) | MATCH (x), r = (s)-[p]-(t)-[]-(b), (r), (a)-[q]-(b) RETURN r
 neo4j5 over-accept-parse 9a10f8c0dc66242f  # SyntaxError: Invalid input 'FUNCTION': expected ',', ':' or '}' (line 1, column 33 (offset: 32)) | RETURN COLLECT { DEFINE FUNCTION f() = 1 RETURN f() AS x } AS c
 neo4j5 over-accept-parse 9ae4dca4bca740de  # SyntaxError: Can't create node `a` with labels or properties here. The variable is already declared in this context | CREATE (a:Foo) MERGE (a)-[r:KNOWS]->(a:Bar)
