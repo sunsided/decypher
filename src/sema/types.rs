@@ -357,6 +357,15 @@ impl<'a> TypeChecker<'a> {
         }
     }
 
+    /// In a `FOREACH` body, gives the path variable of `part` and the
+    /// entities it re-creates new types: they shadow the bound names (#242).
+    fn shadow_created_part(&mut self, part: &PatternPart) {
+        if let Some(var) = &part.variable {
+            self.shadow(var, PATH);
+        }
+        self.shadow_created(&part.anonymous.element);
+    }
+
     /// In a `FOREACH` body, gives the entities that `element` re-creates
     /// new types: they shadow the bound names (#242).
     fn shadow_created(&mut self, element: &PatternElement) {
@@ -1007,7 +1016,7 @@ impl<'ast> Visit<'ast> for TypeChecker<'_> {
     fn visit_create(&mut self, node: &'ast Create) {
         if self.in_foreach {
             for part in &node.pattern.parts {
-                self.shadow_created(&part.anonymous.element);
+                self.shadow_created_part(part);
             }
         }
         self.bind_pattern(&node.pattern);
@@ -1016,7 +1025,7 @@ impl<'ast> Visit<'ast> for TypeChecker<'_> {
 
     fn visit_merge(&mut self, node: &'ast Merge) {
         if self.in_foreach {
-            self.shadow_created(&node.pattern.anonymous.element);
+            self.shadow_created_part(&node.pattern);
         }
         self.bind_part(&node.pattern);
         walk_merge(self, node);

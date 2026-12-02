@@ -3161,14 +3161,16 @@ fn analyze_reports_redeclared_pattern_variables() {
 
 /// In a `FOREACH` body, the loop variable shadows a visible name, and a
 /// `CREATE` / `MERGE` may re-create any bound name but the loop variable,
-/// as Neo4j 5.26 or 2026.x accept (#242); only 5.26 accepts the path.
+/// as Neo4j 5.26 or 2026.x accept (#242); only 5.26 accepts the paths.
 ///
 /// Unit: `analyze()` / `sema::analyze()`
-/// Precondition: The queries of #242, re-created relationships and paths in
-///               `FOREACH` bodies, and re-created loop variables.
+/// Precondition: The queries of #242, re-created relationships and paths
+///               (`CREATE` and `MERGE`) in `FOREACH` bodies, and re-created
+///               loop variables.
 /// Expectation: Both analyzers accept the first; both report a redeclared
 ///              loop variable and a path created twice in one body, and
-///              `MATCH (a) CREATE (a)` stays an error.
+///              `MATCH (a) CREATE (a)` and `MATCH p = (a) MERGE p = (a)`
+///              stay errors.
 #[test]
 fn analyze_foreach_body_shadows_bound_names() {
     use decypher::ErrorKind;
@@ -3184,6 +3186,8 @@ fn analyze_foreach_body_shadows_bound_names() {
         "MATCH ()-[r]->() FOREACH (x IN [1] | CREATE ()-[r:R]->())",
         "MATCH ()-[r]->() FOREACH (x IN [1] | MERGE ()-[r:R]->())",
         "MATCH p = (a) FOREACH (x IN [1] | CREATE p = (:A))",
+        "MATCH p = (a) FOREACH (x IN [1] | MERGE p = (:A))",
+        "WITH 1 AS p FOREACH (x IN [1] | CREATE p = (:A) FOREACH (n IN nodes(p) | SET n.v = 1))",
         "MATCH (n) FOREACH (n IN [1] | CREATE (:A {v: n})) RETURN n.name",
     ] {
         analyze(query).unwrap_or_else(|e| panic!("query: {query}, got: {e}"));
@@ -3196,7 +3200,10 @@ fn analyze_foreach_body_shadows_bound_names() {
         "FOREACH (x IN [1] | CREATE ()-[x:R]->())",
         "MATCH (a) FOREACH (a IN [1] | CREATE (a))",
         "FOREACH (x IN [1] | CREATE p = (:A) CREATE p = (:B))",
+        "FOREACH (x IN [1] | MERGE p = (:A) MERGE p = (:B))",
+        "FOREACH (p IN [1] | MERGE p = (:A))",
         "MATCH (a) CREATE (a)",
+        "MATCH p = (a) MERGE p = (a) RETURN p",
     ] {
         let err = analyze(query).unwrap_err();
         check!(
