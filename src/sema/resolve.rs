@@ -70,6 +70,9 @@ struct NameResolver<'a> {
     /// scope each branch of its first query starts with, holding what its
     /// importing `WITH` imports.
     branch_scopes: Option<Vec<ScopeStack>>,
+    /// The variables the subquery being visited took from its enclosing
+    /// query, which a `LOAD CSV` row may not replace.
+    outer_names: Vec<String>,
 }
 
 impl<'a> NameResolver<'a> {
@@ -82,6 +85,7 @@ impl<'a> NameResolver<'a> {
             projected: Vec::new(),
             grouped: None,
             branch_scopes: None,
+            outer_names: Vec::new(),
         }
     }
 
@@ -233,17 +237,19 @@ impl<'ast> Visit<'ast> for NameResolver<'_> {
     fn visit_load_csv(&mut self, node: &'ast LoadCsv) {
         // The source is evaluated first, then the row variable is bound.
         self.visit_expression(&node.source);
-        if let Err(first_span) = self.scopes.bind(
-            &node.variable.name.name,
-            SymbolKind::UnwindBound,
-            node.variable.name.span,
-        ) {
+        let (name, span) = (&node.variable.name.name, node.variable.name.span);
+        // Neo4j 2026.x lets the row replace a visible variable of this query,
+        // but not one of an enclosing query (#243).
+        if let Some((entry, _)) = self.scopes.resolve(name)
+            && self.outer_names.contains(name)
+        {
             self.emit(SemaError::RedeclaredVariable {
-                name: node.variable.name.name.clone(),
-                first_span,
-                redecl_span: node.variable.name.span,
+                name: name.clone(),
+                first_span: entry.span,
+                redecl_span: span,
             });
         }
+        self.scopes.rebind(name, SymbolKind::UnwindBound, span);
     }
 
     fn visit_unwind(&mut self, node: &'ast Unwind) {
@@ -428,9 +434,11 @@ impl<'ast> Visit<'ast> for NameResolver<'_> {
         // The subquery sees only the outer variables it imports, and nothing
         // it binds leaks out except the columns it returns.
         let outer = self.scopes.clone();
+        let outer_names = std::mem::take(&mut self.outer_names);
         match &node.scope {
             // `CALL (a, b) { … }` sees only `a` and `b`; `CALL () { … }` nothing.
             Some(SubqueryScope::Variables(vars)) => {
+                self.outer_names = vars.iter().map(|v| v.name.name.clone()).collect();
                 for var in vars {
                     if outer.resolve(&var.name.name).is_none() {
                         self.emit(SemaError::UnresolvedVariable {
@@ -442,7 +450,7 @@ impl<'ast> Visit<'ast> for NameResolver<'_> {
                 self.scopes = imported_scope(&outer, vars.iter());
             }
             // `CALL (*) { … }` sees every variable in scope.
-            Some(SubqueryScope::All) => {}
+            Some(SubqueryScope::All) => self.outer_names = self.scopes.bound_names(),
             // `CALL { … }`: each branch sees what its importing `WITH`
             // imports, or nothing.
             None => {
@@ -460,6 +468,7 @@ impl<'ast> Visit<'ast> for NameResolver<'_> {
         }
         self.visit_next_statement(&node.query);
         self.scopes = outer;
+        self.outer_names = outer_names;
         for (name, span) in node.query.returned_columns() {
             if let Err(first_span) = self.scopes.bind(&name, SymbolKind::ReturnAlias, span) {
                 self.emit(SemaError::RedeclaredVariable {
@@ -577,6 +586,7 @@ impl<'ast> Visit<'ast> for NameResolver<'_> {
 
     fn visit_exists_inner(&mut self, node: &'ast ExistsInner) {
         let outer = self.scopes.clone();
+        let outer_names = std::mem::replace(&mut self.outer_names, self.scopes.bound_names());
         match node {
             ExistsInner::Pattern(pattern, where_clause) => {
                 // New pattern variables are local to the predicate.
@@ -597,6 +607,7 @@ impl<'ast> Visit<'ast> for NameResolver<'_> {
             ExistsInner::Query(q) => self.visit_next_statement(q),
         }
         self.scopes = outer;
+        self.outer_names = outer_names;
     }
 
     fn visit_count_subquery_expression(&mut self, node: &'ast CountSubqueryExpression) {
@@ -605,8 +616,10 @@ impl<'ast> Visit<'ast> for NameResolver<'_> {
 
     fn visit_collect_subquery_expression(&mut self, node: &'ast CollectSubqueryExpression) {
         let outer = self.scopes.clone();
+        let outer_names = std::mem::replace(&mut self.outer_names, self.scopes.bound_names());
         self.visit_next_statement(&node.query);
         self.scopes = outer;
+        self.outer_names = outer_names;
     }
 
     fn visit_foreach(&mut self, node: &'ast Foreach) {

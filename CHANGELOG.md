@@ -23,6 +23,11 @@ are marked **Breaking** below.
 - The Neo4j oracle also checks the queries of the `analyze` and
   `sema::analyze` tests, and records a Neo4j internal error as `unknown`
   instead of failing (#240).
+- `LOAD CSV … AS row` may replace a visible `row` of the same query
+  (`MATCH (row) LOAD CSV FROM 'f' AS row RETURN row`), as in Neo4j 2026.x;
+  later clauses see the row. A variable a subquery imports with `CALL (row)`
+  or `CALL (*)`, or sees from `EXISTS`, `COUNT` or `COLLECT`, is still
+  reported as redeclared (#243).
 
 ## [0.5.0] - 2026-12-01
 
