@@ -4156,6 +4156,59 @@ fn analyze_rejects_bounds_above_i64_max() {
     }
 }
 
+/// A negative bound, which only a hand-built AST can hold, is reported
+/// instead of lowered (#246).
+///
+/// Unit: `hir::lower::lower()` / `sema::analyze()`
+/// Precondition: A parsed query whose quantifier or range bound is then set
+///               to -1.
+/// Expectation: Both report `InvalidPattern`; lowering does not panic.
+#[test]
+fn lower_rejects_negative_bounds_of_a_hand_built_ast() {
+    use decypher::ErrorKind;
+    use decypher::ast::pattern::{Quantifier, RangeLiteral};
+    use decypher::ast::visit::{VisitMut, walk_query_mut};
+
+    /// Sets every quantifier and range bound to -1.
+    struct Negate;
+    impl VisitMut for Negate {
+        fn visit_range_literal(&mut self, node: &mut RangeLiteral) {
+            node.start = Some(-1);
+        }
+        fn visit_quantifier(&mut self, node: &mut Quantifier) {
+            node.end = Some(-1);
+        }
+    }
+
+    for (query, reason) in [
+        (
+            "MATCH (a)-[*1..2]->(b) RETURN a",
+            "a variable-length bound cannot be negative",
+        ),
+        (
+            "MATCH (a) ((x)-->(y)){1,2} (b) RETURN a",
+            "a quantifier bound cannot be negative",
+        ),
+    ] {
+        let mut ast = decypher::parse(query).unwrap();
+        walk_query_mut(&mut Negate, &mut ast);
+        let expected = ErrorKind::InvalidPattern { reason };
+        let lowered = decypher::hir::lower::lower(&ast, &decypher::hir::LowerConfig::default())
+            .expect_err("a negative bound is invalid");
+        check!(
+            lowered.errors.iter().any(|e| e.kind == expected),
+            "query: {query}, got: {:?}",
+            lowered.errors
+        );
+        let sema = decypher::sema::analyze(&ast).unwrap_err();
+        check!(
+            sema.errors.iter().any(|e| e.kind == expected),
+            "query: {query}, sema got: {:?}",
+            sema.errors
+        );
+    }
+}
+
 /// Returns the pattern of the first `MATCH` of a query that must be valid.
 fn first_match_pattern(query: &str) -> decypher::hir::GraphPattern {
     let hir = analyze(query).unwrap_or_else(|e| panic!("query: {query}, got: {e}"));
