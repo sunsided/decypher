@@ -462,7 +462,7 @@ impl<'ast> Visit<'ast> for StructureChecker<'_> {
             && !has_valid_path_count(&selector.kind)
         {
             self.errors.push(StructuralError::InvalidPattern {
-                reason: "a path count must be a positive integer of at most 4294967295",
+                reason: "a path count must be a positive integer",
                 span: selector.span,
             });
         }
@@ -488,11 +488,7 @@ impl<'ast> Visit<'ast> for StructureChecker<'_> {
     }
 
     fn visit_quantifier(&mut self, node: &'ast Quantifier) {
-        let max = i64::from(u32::MAX);
         let reason = match (node.start, node.end) {
-            (Some(n), _) | (_, Some(n)) if n > max => {
-                Some("a quantifier bound must be at most 4294967295")
-            }
             (Some(lower), Some(upper)) if lower > upper => {
                 Some("a quantifier's lower bound cannot be above its upper bound")
             }
@@ -749,9 +745,8 @@ fn is_single_type(types: &LabelExpression) -> bool {
     }
 }
 
-/// The relationship patterns of a pattern element, in order.
-/// Whether the path count of a selector, if it has one, is in
-/// `1..=u32::MAX`, the range the HIR keeps.
+/// Whether the path count of a selector, if it has one, is positive.
+/// The parser already rejects a count above `i64::MAX`.
 fn has_valid_path_count(kind: &PathSelectorKind) -> bool {
     let count = match kind {
         PathSelectorKind::Any { count } | PathSelectorKind::ShortestGroups { count } => {
@@ -762,7 +757,7 @@ fn has_valid_path_count(kind: &PathSelectorKind) -> bool {
     };
     // A parameter is checked when the query runs.
     match count {
-        Some(SelectorCount::Literal(k)) => (1..=i64::from(u32::MAX)).contains(k),
+        Some(SelectorCount::Literal(k)) => *k >= 1,
         Some(SelectorCount::Parameter(_)) | None => true,
     }
 }
