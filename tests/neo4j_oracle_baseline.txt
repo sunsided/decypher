@@ -499,6 +499,7 @@ neo4j25 over-accept-parse 799d38b510db5ad5  # SyntaxError: Type mismatch: r defi
 neo4j25 over-accept-parse 79a4d21f97268673  # SyntaxError: Coercion of list to boolean is not allowed. Please use `NOT isEmpty(...)` instead. (line 1, column 16 (offs… | RETURN [] AND false
 neo4j25 over-accept-parse 79b34cd2b9a0ffee  # SyntaxError: Variable `p` already declared (line 1, column 31 (offset: 30)) | MATCH ()-[p*]-(), (), p = ()-[]-() RETURN p
 neo4j25 over-accept-parse 7a08576865a79816  # SyntaxError: Variable `c` not defined (line 4, column 15 (offset: 80)) | WITH 1 AS a, 'b' AS b, 3 AS c, true AS d WITH a, b WITH a ORDER BY a, c, e RETURN a
+neo4j25 over-accept-parse 7a8731f5f00d3158  # SyntaxError: The variable `row` is shadowing a variable with the same name from the outer scope and needs to be renamed … | MATCH (row) CALL (row) { LOAD CSV FROM 'f' AS row RETURN row AS r UNION RETURN 1 AS r } RETURN r
 neo4j25 over-accept-parse 7ab2adb3f73c7ed8  # SyntaxError: Invalid input. '-1' is not a valid value. Must be a non-negative integer. (line 3, column 9 (offset: 35)) | MATCH (n) RETURN n LIMIT -1
 neo4j25 over-accept-parse 7ad6bb7571be0bcc  # SyntaxError: Type mismatch: expected Boolean but was Map (line 1, column 16 (offset: 15)) | RETURN {x: []} OR true
 neo4j25 over-accept-parse 7b243abfe33ddd0d  # SyntaxError: Variable `m` not defined (line 1, column 52 (offset: 51)) | MATCH (n) RETURN COUNT { (n)-->(m) } AS c, m
@@ -1578,6 +1579,7 @@ neo4j5 over-accept-parse 799d38b510db5ad5  # SyntaxError: Type mismatch: r defin
 neo4j5 over-accept-parse 79a4d21f97268673  # SyntaxError: Coercion of list to boolean is not allowed. Please use `NOT isEmpty(...)` instead. (line 1, column 16 (offs… | RETURN [] AND false
 neo4j5 over-accept-parse 79b34cd2b9a0ffee  # SyntaxError: Variable `p` already declared (line 1, column 31 (offset: 30)) | MATCH ()-[p*]-(), (), p = ()-[]-() RETURN p
 neo4j5 over-accept-parse 7a08576865a79816  # SyntaxError: Variable `c` not defined (line 4, column 15 (offset: 80)) | WITH 1 AS a, 'b' AS b, 3 AS c, true AS d WITH a, b WITH a ORDER BY a, c, e RETURN a
+neo4j5 over-accept-parse 7a8731f5f00d3158  # SyntaxError: The variable `row` is shadowing an imported variable with the same name and needs to be renamed (line 1, co… | MATCH (row) CALL (row) { LOAD CSV FROM 'f' AS row RETURN row AS r UNION RETURN 1 AS r } RETURN r
 neo4j5 over-accept-parse 7ab2adb3f73c7ed8  # SyntaxError: Invalid input. '-1' is not a valid value. Must be a non-negative integer. (line 3, column 9 (offset: 35)) | MATCH (n) RETURN n LIMIT -1
 neo4j5 over-accept-parse 7ad6bb7571be0bcc  # SyntaxError: Type mismatch: expected Boolean but was Map (line 1, column 16 (offset: 15)) | RETURN {x: []} OR true
 neo4j5 over-accept-parse 7b243abfe33ddd0d  # SyntaxError: Variable `m` not defined (line 1, column 52 (offset: 51)) | MATCH (n) RETURN COUNT { (n)-->(m) } AS c, m

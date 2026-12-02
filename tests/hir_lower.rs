@@ -2911,8 +2911,8 @@ fn analyze_reports_redeclared_clause_variables() {
 ///
 /// Unit: `analyze()` / `sema::analyze()`
 /// Precondition: `LOAD CSV … AS row` over a matched or projected `row`; and
-///               over a `row` imported by `CALL (row)` or `CALL (*)`, or seen
-///               by `COUNT { … }`.
+///               over a `row` imported by `CALL (row)` (also in a `UNION`
+///               branch) or `CALL (*)`, or seen by `COUNT { … }`.
 /// Expectation: Both analyzers accept the first and report the second as
 ///              redeclared; `RETURN row` after the rebinding reads the
 ///              `LOAD CSV` row, not the matched node.
@@ -2931,6 +2931,7 @@ fn analyze_load_csv_may_replace_visible_names() {
     }
     for query in [
         "MATCH (row) CALL (row) { LOAD CSV FROM 'f' AS row RETURN row AS r } RETURN r",
+        "MATCH (row) CALL (row) { LOAD CSV FROM 'f' AS row RETURN row AS r UNION RETURN 1 AS r } RETURN r",
         "MATCH (row) CALL (*) { LOAD CSV FROM 'f' AS row RETURN row AS r } RETURN r",
         "MATCH (row) RETURN COUNT { LOAD CSV FROM 'f' AS row RETURN row } AS c",
     ] {
