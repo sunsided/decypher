@@ -27,6 +27,11 @@ are marked **Breaking** below.
   in a `FOREACH` body may re-create a bound node, relationship or path
   (`MATCH (a) FOREACH (x IN [1] | CREATE (a))`), which then gets a binding of
   its own, as in Neo4j; re-creating the loop variable stays an error (#242).
+- An importing `WITH *` in `CALL { … }` imports every outer variable, alone
+  or followed by plain references (`CALL { WITH *, n … }`), and `n AS n`
+  counts as a plain reference, as in Neo4j 5.26 and 2026.x. `WITH *` with
+  `DISTINCT`, `WHERE`, `ORDER BY`, `SKIP`, `LIMIT` or an aliased item is
+  still an invalid importing `WITH` (#244).
 
 ## [0.5.0] - 2026-12-01
 

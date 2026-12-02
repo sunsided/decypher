@@ -174,8 +174,8 @@ struct LoweringContext<'cfg> {
     feeds_next: bool,
     /// While entering the body of a `CALL { … }` without a scope clause: the
     /// variables each `UNION` branch of its first query imports with its
-    /// importing `WITH`.
-    branch_imports: Option<Vec<Vec<Variable>>>,
+    /// importing `WITH`, `None` for everything (`WITH *`).
+    branch_imports: Option<Vec<Option<Vec<Variable>>>>,
 }
 
 /// Tracks variable bindings in a stack of scope frames during lowering.
@@ -498,7 +498,7 @@ impl<'cfg> LoweringContext<'cfg> {
             .map(|(i, branch)| {
                 let only = branch_imports
                     .as_ref()
-                    .map(|imports| imports.get(i).map_or(&[][..], Vec::as_slice));
+                    .and_then(|imports| imports.get(i).map_or(Some(&[][..]), Option::as_deref));
                 let (mut inner, _) = self.subquery_context(only);
                 let parts = inner.lower_single_query(branch);
                 self.finish_subquery(inner, parts)
@@ -813,19 +813,26 @@ impl<'cfg> LoweringContext<'cfg> {
         // `CALL (a, b) { … }` imports only `a` and `b`, `CALL (*) { … }`
         // everything, and `CALL { … }` what the importing `WITH` of each
         // branch imports.
-        let branch_imports: Option<Vec<Vec<Variable>>> =
+        let branch_imports: Option<Vec<Option<Vec<Variable>>>> =
             c.importing_with_variables().map(|imports| {
                 imports
                     .into_iter()
-                    .map(|vars| vars.into_iter().cloned().collect())
+                    .map(|vars| vars.map(|v| v.into_iter().cloned().collect()))
                     .collect()
             });
-        let all_imports: Vec<Variable> =
-            branch_imports.iter().flatten().flatten().cloned().collect();
+        // `None` once any branch imports everything with `WITH *`.
+        let all_imports: Option<Vec<Variable>> =
+            branch_imports
+                .iter()
+                .flatten()
+                .try_fold(Vec::new(), |mut all, vars| {
+                    all.extend(vars.iter().flatten().cloned());
+                    vars.as_ref().map(|_| all)
+                });
         let only = match &c.scope {
             Some(SubqueryScope::Variables(vars)) => Some(vars.as_slice()),
             Some(SubqueryScope::All) => None,
-            None => Some(all_imports.as_slice()),
+            None => all_imports.as_deref(),
         };
         if let Some(SubqueryScope::Variables(vars)) = &c.scope {
             for var in vars {
