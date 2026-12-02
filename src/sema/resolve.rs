@@ -965,8 +965,7 @@ fn recreate(
     let loop_variable = matches!(creating, Creating::InForeach(d) if d == depth)
         && entry.kind == SymbolKind::ForeachVar;
     if matches!(creating, Creating::InForeach(_)) && !loop_variable {
-        // Fails only for a name the body itself bound, which stays bound.
-        let _ = scopes.bind(&var.name.name, kind, var.name.span);
+        scopes.rebind(&var.name.name, kind, var.name.span);
     } else {
         errors.push(redeclared(var, entry.span));
     }
