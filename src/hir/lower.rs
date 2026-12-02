@@ -166,6 +166,9 @@ struct LoweringContext<'cfg> {
     path_variables: Vec<BindingId>,
     /// Whether the pattern being lowered belongs to `CREATE` or `MERGE`.
     creating: bool,
+    /// While lowering the body of a `FOREACH`: its variable, the one bound
+    /// name a `CREATE` / `MERGE` there may not re-create (#242).
+    foreach_variable: Option<BindingId>,
     /// Whether a `NEXT` follows the query being lowered, so that its final
     /// `RETURN` feeds the next query like a `WITH`.
     feeds_next: bool,
@@ -315,6 +318,13 @@ impl LoweringScopeStack {
             .find_map(|map| map.get(name).copied())
     }
 
+    /// Whether the innermost frame binds `name`.
+    fn binds_innermost(&self, name: &str) -> bool {
+        self.bindings_by_name
+            .last()
+            .is_some_and(|frame| frame.contains_key(name))
+    }
+
     /// The frames not hidden by a `WITH`, outermost first.
     fn visible_frames(&self) -> impl DoubleEndedIterator<Item = &HashMap<String, BindingId>> {
         self.bindings_by_name.iter().skip(self.barrier)
@@ -353,6 +363,7 @@ impl<'cfg> LoweringContext<'cfg> {
             local_names: Vec::new(),
             path_variables: Vec::new(),
             creating: false,
+            foreach_variable: None,
             feeds_next: false,
             branch_imports: None,
         }
@@ -1039,14 +1050,17 @@ impl<'cfg> LoweringContext<'cfg> {
     /// Lowers a `FOREACH`. Its variable and whatever its updates bind live
     /// in a scope of their own, invisible after the clause; the updates are
     /// lowered like top-level clauses into the `FOREACH`'s own operations.
+    /// The variable shadows a visible name of the same name (#242).
     fn lower_foreach(&mut self, f: &Foreach) {
         let list = self.lower_expr(&f.list);
         self.scope_stack.push_scope(&mut self.arenas);
-        let var = self.bind_new(
+        let var = self.scope_stack.bind(
+            &mut self.arenas,
             &f.variable.name.name,
             BindingKind::ForeachVar,
             f.variable.name.span,
         );
+        let outer_variable = self.foreach_variable.replace(var);
         let outer_ops = std::mem::take(&mut self.current_part_ops);
         for update in &f.updates {
             match update {
@@ -1059,6 +1073,7 @@ impl<'cfg> LoweringContext<'cfg> {
             }
         }
         let operations = std::mem::replace(&mut self.current_part_ops, outer_ops);
+        self.foreach_variable = outer_variable;
         self.scope_stack.pop_scope();
         self.current_part_ops.push(Operation::Foreach(ForeachOp {
             variable: var,
@@ -2053,7 +2068,22 @@ impl<'cfg> LoweringContext<'cfg> {
         let mut builder = PatternBuilder::default();
         for part in parts {
             let binding = part.variable.as_ref().map(|v| {
-                let id = self.bind_new(&v.name.name, BindingKind::PatternBound, v.name.span);
+                let name = &v.name.name;
+                // A path created in a `FOREACH` body shadows names from
+                // outside the body (#242).
+                let id = if self.creating
+                    && self.foreach_variable.is_some()
+                    && !self.scope_stack.binds_innermost(name)
+                {
+                    self.scope_stack.bind(
+                        &mut self.arenas,
+                        name,
+                        BindingKind::PatternBound,
+                        v.name.span,
+                    )
+                } else {
+                    self.bind_new(name, BindingKind::PatternBound, v.name.span)
+                };
                 self.path_variables.push(id);
                 id
             });
@@ -2556,7 +2586,7 @@ impl<'cfg> LoweringContext<'cfg> {
     }
 
     /// Binds a variable that a clause introduces (`UNWIND … AS x`,
-    /// `YIELD x`, `LOAD CSV … AS row`, `FOREACH (x IN …)`, a column returned
+    /// `YIELD x`, `LOAD CSV … AS row`, a column returned
     /// by `CALL { … }`), reporting it when the name is already visible.
     fn bind_new(&mut self, name: &str, kind: BindingKind, span: Span) -> BindingId {
         if let Some(existing) = self.scope_stack.resolve(name) {
@@ -2582,6 +2612,18 @@ impl<'cfg> LoweringContext<'cfg> {
         lowered
     }
 
+    /// Reports re-creating the bound `existing` as `name`. In a `FOREACH`
+    /// body the created entity instead shadows any name but the loop
+    /// variable, as in Neo4j (#242).
+    fn report_recreated(&mut self, name: &str, existing: BindingId, span: Span) {
+        if self.foreach_variable.is_some_and(|var| var != existing) {
+            self.scope_stack
+                .bind(&mut self.arenas, name, BindingKind::PatternBound, span);
+        } else {
+            self.report_redeclared(name, existing, span);
+        }
+    }
+
     /// In `CREATE` / `MERGE`, a bound node can only be connected to, so it
     /// may not stand alone (`MATCH (a) CREATE (a)`) or get labels or
     /// properties (`CREATE (a:Foo) MERGE (a)-[:R]->(a:Bar)`).
@@ -2594,7 +2636,7 @@ impl<'cfg> LoweringContext<'cfg> {
             return;
         };
         if standalone || !node.labels.is_empty() || node.properties.is_some() {
-            self.report_redeclared(&v.name.name, existing, v.name.span);
+            self.report_recreated(&v.name.name, existing, v.name.span);
         }
     }
 
@@ -2608,7 +2650,7 @@ impl<'cfg> LoweringContext<'cfg> {
             return;
         };
         if let Some(existing) = self.scope_stack.resolve(&v.name.name) {
-            self.report_redeclared(&v.name.name, existing, v.name.span);
+            self.report_recreated(&v.name.name, existing, v.name.span);
         }
     }
 

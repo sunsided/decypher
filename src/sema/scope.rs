@@ -88,6 +88,11 @@ impl ScopeStack {
         }
     }
 
+    /// The depth of the innermost scope, as [`Self::resolve`] reports it.
+    pub fn depth(&self) -> usize {
+        self.scopes.len() - 1
+    }
+
     /// Push a barrier that hides all scopes below the current innermost one.
     ///
     /// Used after a WITH clause so that only variables projected by the WITH
@@ -112,6 +117,13 @@ impl ScopeStack {
         }
         current.insert(name.to_string(), SymbolEntry { kind, span });
         Ok(())
+    }
+
+    /// Bind a variable in the current (innermost) scope, replacing a binding
+    /// of the same name there.
+    pub fn rebind(&mut self, name: &str, kind: SymbolKind, span: Span) {
+        let current = self.scopes.last_mut().unwrap();
+        current.insert(name.to_string(), SymbolEntry { kind, span });
     }
 
     /// Resolve a variable name by searching from innermost to outermost scope,
