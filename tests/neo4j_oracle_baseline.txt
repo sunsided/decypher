@@ -768,8 +768,6 @@ neo4j25 over-accept-parse c359d8a21bcf4dfb  # SyntaxError: Variable `p` already 
 neo4j25 over-accept-parse c38577dbc8ea55eb  # SyntaxError: Type mismatch: r defined with conflicting type Path (expected Node) (line 1, column 36 (offset: 35)) | MATCH r = ()-[*]-() MATCH (r) RETURN r
 neo4j25 over-accept-parse c3a9caf93ce0e33e  # SyntaxError: Type mismatch: r defined with conflicting type Node (expected Relationship) (line 2, column 11 (offset: 65)… | MATCH (s), (a)-[q]-(b), (r), (s)-[]-(t)-[]-(b) MATCH ()-[r]-() RETURN r
 neo4j25 over-accept-parse c3f77bf620e0f0b3  # SyntaxError: The DEFINE keyword is not available in this implementation of Cypher due to lack of support for local calla… | DEFINE FUNCTION f(a, b = 1) = a + b RETURN f(1) AS r
-neo4j25 over-accept-parse c42905b869aec13a  # SyntaxError: Variable `S` not defined (line 1, column 16 (offset: 15)) | RETURN S
-neo4j25 over-accept-parse c42925b869aef79a  # SyntaxError: Variable `s` not defined (line 1, column 16 (offset: 15)) | RETURN s
 neo4j25 over-accept-parse c4c183ee270f7f42  # SyntaxError: Variable `n` not defined (line 1, column 47 (offset: 46)) | MATCH (n) RETURN n.x AS x NEXT RETURN n
 neo4j25 over-accept-parse c587537211cbd734  # SyntaxError: Type mismatch: expected Node or Relationship but was Boolean (line 1, column 19 (offset: 18)) | RETURN (x IS NOT NULL):A:B;
 neo4j25 over-accept-parse c59c71d5b11da0ed  # SyntaxError: A pattern expression should only be used in order to test the existence of a pattern. It should therefore o… | MATCH (n) WITH (n)-[]->() AS x RETURN x
@@ -987,6 +985,7 @@ neo4j5 over-accept 0e0ab32b9da4c4a3  # SyntaxError: Type mismatch: expected Inte
 neo4j5 over-accept 0fae48a26807f679  # SyntaxError: Invalid input 'A': expected '::', 'NFC', 'NFD', 'NFKC', 'NFKD', 'NORMALIZED', 'NULL' or 'TYPED' (line 1, co… | MATCH (n) WHERE n.x = 1 AND n IS NOT A OR true RETURN n;
 neo4j5 over-accept 10c4343d8a29024b  # SyntaxError: Match modes such as `REPEATABLE ELEMENTS` are not supported yet. (line 1, column 15 (offset: 14)) | MATCH REPEATABLE ELEMENT BINDINGS (n)-->(m) RETURN n;
 neo4j5 over-accept 11218f5c39f1bfc8  # SyntaxError: Invalid input 'LET': expected 'FOREACH', ',', 'ORDER BY', 'CALL', 'CREATE', 'LOAD CSV', 'DELETE', 'DETACH',… | MATCH (n) WITH n AS let LET y = 1 RETURN y;
+neo4j5 over-accept 1203eb20bfabdf4f  # SyntaxError: Invalid input '"sum: {1 + 2}"': expected an expression, 'FOREACH', ',', 'AS', 'ORDER BY', 'CALL', 'CREATE',… | RETURN S"sum: {1 + 2}" AS t
 neo4j5 over-accept 12c4b8b7624e0209  # SyntaxError: Invalid input 'x': expected a database name, '(', 'FOREACH', '.', 'ALTER', 'ORDER BY', 'CALL', 'CREATE', 'L… | USE graph FOR x IN [1] RETURN x
 neo4j5 over-accept 12fafdd2ddb673d0  # SyntaxError: Invalid input 'IN': expected ':' (line 1, column 19 (offset: 18)) | RETURN {x IN [1] | x: {y IN [2] | y: x}} AS m;
 neo4j5 over-accept 13390b3e4a595741  # SyntaxError: Invalid input ''x{1}y'': expected an expression, 'FOREACH', ',', 'AS', 'ORDER BY', 'CALL', 'CREATE', 'LOAD … | RETURN s'x{1}y' AS s
@@ -1099,6 +1098,7 @@ neo4j5 over-accept c2f8bfa7211459fa  # SyntaxError: Invalid input 'A': expected 
 neo4j5 over-accept c5592b7bbcc16533  # SyntaxError: Invalid input 'GROUP': expected 'FOREACH', ',', 'ORDER BY', 'CALL', 'CREATE', 'LOAD CSV', 'DELETE', 'DETACH… | MATCH (n) WITH n.a AS a, COUNT(*) AS c GROUP BY ALL RETURN a;
 neo4j5 over-accept c5fbb056e6c6352a  # SyntaxError: Variable `name` not defined (line 1, column 45 (offset: 44)) | MATCH (n) RETURN property_exists(n, name) AS e
 neo4j5 over-accept c74af42d68f222e9  # SyntaxError: Invalid input ''map {{a: 1}.a}'': expected an expression, 'FOREACH', ',', 'AS', 'ORDER BY', 'CALL', 'CREATE… | RETURN s'map {{a: 1}.a}' AS t
+neo4j5 over-accept c8628a892656947c  # SyntaxError: Invalid input '"sum: {1 + 2}"': expected an expression, 'FOREACH', ',', 'AS', 'ORDER BY', 'CALL', 'CREATE',… | RETURN s"sum: {1 + 2}" AS t;
 neo4j5 over-accept cb7a3852f9c0515d  # SyntaxError: WITH is required between SET and CALL (line 1, column 31 (offset: 30)) | MATCH (n) SET n.x = 1 CALL db.foo();
 neo4j5 over-accept d3221076797481f5  # SyntaxError: Invalid input 'LET': expected 'FOREACH', 'ALTER', 'ORDER BY', 'CALL', 'USING PERIODIC COMMIT', 'CREATE', 'L… | LET v = 1 RETURN 1
 neo4j5 over-accept d3d7331101ff2f95  # SyntaxError: Invalid input '{': expected 'FOREACH', 'ALTER', 'ORDER BY', 'CALL', 'USING PERIODIC COMMIT', 'CREATE', 'LOA… | { MATCH (n) RETURN n } UNION { MATCH (m) RETURN m AS n } NEXT RETURN n
@@ -1852,8 +1852,6 @@ neo4j5 over-accept-parse c359d8a21bcf4dfb  # SyntaxError: Variable `p` already d
 neo4j5 over-accept-parse c38577dbc8ea55eb  # SyntaxError: Type mismatch: r defined with conflicting type Path (expected Node) (line 1, column 36 (offset: 35)) | MATCH r = ()-[*]-() MATCH (r) RETURN r
 neo4j5 over-accept-parse c3a9caf93ce0e33e  # SyntaxError: Type mismatch: r defined with conflicting type Node (expected Relationship) (line 2, column 11 (offset: 65)… | MATCH (s), (a)-[q]-(b), (r), (s)-[]-(t)-[]-(b) MATCH ()-[r]-() RETURN r
 neo4j5 over-accept-parse c3f77bf620e0f0b3  # SyntaxError: Invalid input 'DEFINE': expected 'FOREACH', 'ALTER', 'ORDER BY', 'CALL', 'USING PERIODIC COMMIT', 'CREATE',… | DEFINE FUNCTION f(a, b = 1) = a + b RETURN f(1) AS r
-neo4j5 over-accept-parse c42905b869aec13a  # SyntaxError: Variable `S` not defined (line 1, column 16 (offset: 15)) | RETURN S
-neo4j5 over-accept-parse c42925b869aef79a  # SyntaxError: Variable `s` not defined (line 1, column 16 (offset: 15)) | RETURN s
 neo4j5 over-accept-parse c4c183ee270f7f42  # SyntaxError: Invalid input 'NEXT': expected 'FOREACH', ',', 'ORDER BY', 'CALL', 'CREATE', 'LOAD CSV', 'DELETE', 'DETACH'… | MATCH (n) RETURN n.x AS x NEXT RETURN n
 neo4j5 over-accept-parse c587537211cbd734  # SyntaxError: Variable `x` not defined (line 1, column 17 (offset: 16)) | RETURN (x IS NOT NULL):A:B;
 neo4j5 over-accept-parse c59c71d5b11da0ed  # SyntaxError: A pattern expression should only be used in order to test the existence of a pattern. It should therefore o… | MATCH (n) WITH (n)-[]->() AS x RETURN x
