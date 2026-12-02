@@ -2883,8 +2883,8 @@ fn analyze_star_variables_are_grouping_keys() {
 /// reports a redeclaration (#102 review).
 ///
 /// Unit: `analyze()`
-/// Precondition: `UNWIND`, `YIELD`, `LOAD CSV`, `FOREACH` and `CALL { … }`
-///               rebinding a visible name.
+/// Precondition: `UNWIND`, `YIELD`, `FOREACH` and `CALL { … }` rebinding a
+///               visible name.
 /// Expectation: `analyze` fails with a redeclared variable; rebinding after a
 ///              `WITH` that dropped the name is fine.
 #[test]
@@ -2893,7 +2893,6 @@ fn analyze_reports_redeclared_clause_variables() {
         "UNWIND [1] AS x UNWIND [2] AS x RETURN x",
         "MATCH (n) UNWIND [1] AS n RETURN n",
         "MATCH (label) CALL db.labels() YIELD label RETURN label",
-        "MATCH (row) LOAD CSV FROM 'f' AS row RETURN row",
         "MATCH (n) FOREACH (n IN [1] | CREATE (:A))",
         "MATCH (n) CALL { RETURN 1 AS n } RETURN n",
     ] {
@@ -2904,6 +2903,61 @@ fn analyze_reports_redeclared_clause_variables() {
         );
     }
     analyze("MATCH (n) WITH n.x AS x UNWIND [1] AS n RETURN n, x").unwrap();
+}
+
+/// A `LOAD CSV` row may replace a visible variable of its own query, as in
+/// Neo4j 2026.x (#243), but not one a subquery takes from its enclosing
+/// query.
+///
+/// Unit: `analyze()` / `sema::analyze()`
+/// Precondition: `LOAD CSV … AS row` over a matched or projected `row`; and
+///               over a `row` imported by `CALL (row)` or `CALL (*)`, or seen
+///               by `COUNT { … }`.
+/// Expectation: Both analyzers accept the first and report the second as
+///              redeclared; `RETURN row` after the rebinding reads the
+///              `LOAD CSV` row, not the matched node.
+#[test]
+fn analyze_load_csv_may_replace_visible_names() {
+    for query in [
+        "MATCH (row) LOAD CSV FROM 'f' AS row RETURN row",
+        "WITH 1 AS row LOAD CSV FROM 'f' AS row RETURN row",
+    ] {
+        analyze(query).unwrap();
+        let parsed = decypher::parse(query).unwrap();
+        check!(
+            decypher::sema::analyze(&parsed).is_ok(),
+            "query: {query}: sema rejects it"
+        );
+    }
+    for query in [
+        "MATCH (row) CALL (row) { LOAD CSV FROM 'f' AS row RETURN row AS r } RETURN r",
+        "MATCH (row) CALL (*) { LOAD CSV FROM 'f' AS row RETURN row AS r } RETURN r",
+        "MATCH (row) RETURN COUNT { LOAD CSV FROM 'f' AS row RETURN row } AS c",
+    ] {
+        let err = analyze(query).unwrap_err();
+        check!(
+            err.to_string().contains("redeclared"),
+            "query: {query}, got: {err}"
+        );
+        let parsed = decypher::parse(query).unwrap();
+        check!(
+            decypher::sema::analyze(&parsed).is_err(),
+            "query: {query}: sema accepts it"
+        );
+    }
+
+    let hir = analyze("MATCH (row) LOAD CSV FROM 'f' AS row RETURN row").unwrap();
+    let ops = &hir.parts[0].operations;
+    let matched = find_match_operation(ops).pattern.nodes[0].binding.unwrap();
+    let row = ops
+        .iter()
+        .find_map(|op| match op {
+            Operation::LoadCsv(l) => Some(l.variable),
+            _ => None,
+        })
+        .expect("expected a LoadCsv operation");
+    check!(row != matched);
+    check!(matches!(find_first_project_expression(&hir), ExprKind::Binding(id) if *id == row));
 }
 
 /// `LET` may only introduce new variables (#240): it means `WITH *, … AS x`,

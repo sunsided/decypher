@@ -173,6 +173,9 @@ struct LoweringContext<'cfg> {
     /// variables each `UNION` branch of its first query imports with its
     /// importing `WITH`.
     branch_imports: Option<Vec<Vec<Variable>>>,
+    /// The variables this subquery took from its enclosing query, which a
+    /// `LOAD CSV` row may not replace.
+    outer_names: Vec<String>,
 }
 
 /// Tracks variable bindings in a stack of scope frames during lowering.
@@ -355,6 +358,7 @@ impl<'cfg> LoweringContext<'cfg> {
             creating: false,
             feeds_next: false,
             branch_imports: None,
+            outer_names: Vec::new(),
         }
     }
 
@@ -489,6 +493,8 @@ impl<'cfg> LoweringContext<'cfg> {
                     .as_ref()
                     .map(|imports| imports.get(i).map_or(&[][..], Vec::as_slice));
                 let (mut inner, _) = self.subquery_context(only);
+                // A branch is part of this query, not a subquery of it.
+                inner.outer_names.clone_from(&self.outer_names);
                 let parts = inner.lower_single_query(branch);
                 self.finish_subquery(inner, parts)
             })
@@ -768,6 +774,7 @@ impl<'cfg> LoweringContext<'cfg> {
             let (kind, span) = (outer.kind, outer.introduced_at);
             inner.scope_stack.bind(&mut inner.arenas, name, kind, span);
         }
+        inner.outer_names = visible.iter().map(|(name, _)| name.clone()).collect();
         (inner, visible.into_iter().map(|(_, id)| id).collect())
     }
 
@@ -832,6 +839,11 @@ impl<'cfg> LoweringContext<'cfg> {
         }
         let (mut inner, imported) = self.subquery_context(only);
         inner.branch_imports = branch_imports;
+        if c.scope.is_none() {
+            // Neo4j 2026.x lets `LOAD CSV` replace what an importing `WITH`
+            // imports, but not what a scope clause does.
+            inner.outer_names.clear();
+        }
         let parts = inner.lower_next_statement(&c.query);
         let query = self.finish_subquery(inner, parts);
         // The subquery's returned columns become variables of the outer query.
@@ -883,11 +895,17 @@ impl<'cfg> LoweringContext<'cfg> {
 
     fn lower_load_csv(&mut self, l: &LoadCsv) {
         let source = self.lower_expr(&l.source);
-        let var = self.bind_new(
-            &l.variable.name.name,
-            BindingKind::PatternBound,
-            l.variable.name.span,
-        );
+        let (name, span) = (&l.variable.name.name, l.variable.name.span);
+        // Neo4j 2026.x lets the row replace a visible variable of this query,
+        // but not one of an enclosing query (#243).
+        if let Some(existing) = self.scope_stack.resolve(name)
+            && self.outer_names.contains(name)
+        {
+            self.report_redeclared(name, existing, span);
+        }
+        let var = self
+            .scope_stack
+            .bind(&mut self.arenas, name, BindingKind::PatternBound, span);
         self.current_part_ops.push(Operation::LoadCsv(LoadCsvOp {
             source,
             variable: var,

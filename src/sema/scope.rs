@@ -114,6 +114,13 @@ impl ScopeStack {
         Ok(())
     }
 
+    /// Bind a variable in the current (innermost) scope, replacing any
+    /// visible variable of that name.
+    pub fn rebind(&mut self, name: &str, kind: SymbolKind, span: Span) {
+        let current = self.scopes.last_mut().unwrap();
+        current.insert(name.to_string(), SymbolEntry { kind, span });
+    }
+
     /// Resolve a variable name by searching from innermost to outermost scope,
     /// stopping at the most recent barrier.
     pub fn resolve(&self, name: &str) -> Option<(&SymbolEntry, usize)> {
