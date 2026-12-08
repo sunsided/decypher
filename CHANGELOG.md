@@ -8,6 +8,11 @@ are marked **Breaking** below.
 
 ## [Unreleased]
 
+### Fixed
+
+- A quoted string may contain a line break, as in Neo4j: `RETURN 'a` and a new line
+  and `b'` was rejected as an unterminated string.
+
 ## [0.5.0] - 2026-12-01
 
 The Cypher 25 / GQL release, checked against real Neo4j servers. `decypher`
