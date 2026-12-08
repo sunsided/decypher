@@ -51,6 +51,9 @@ are marked **Breaking** below.
   later clauses see the row. A variable a subquery imports with `CALL (row)`
   or `CALL (*)`, or sees from `EXISTS`, `COUNT` or `COLLECT`, is still
   reported as redeclared (#243).
+- A keyword used as a variable, such as `node`, can take a map projection:
+  `RETURN node{.*, embedding: null}` was rejected with `expected clause`
+  (#254).
 
 ## [0.5.0] - 2026-12-01
 
