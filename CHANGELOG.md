@@ -8,6 +8,11 @@ are marked **Breaking** below.
 
 ## [Unreleased]
 
+### Fixed
+
+- `count(ALL x)` and other calls with `ALL` before the arguments were rejected;
+  `ALL` is the default of `DISTINCT`.
+
 ## [0.5.0] - 2026-12-01
 
 The Cypher 25 / GQL release, checked against real Neo4j servers. `decypher`

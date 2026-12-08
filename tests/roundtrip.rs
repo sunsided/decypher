@@ -2668,6 +2668,34 @@ fn map_comprehensions(query: &str) -> Vec<(String, String)> {
     collector.0
 }
 
+/// Round-trip `rt function all modifier`: `ALL` before the arguments of a
+/// function is the default of `DISTINCT` (Cypher 25).
+///
+/// Unit: `ToCypher::to_cypher` / `parse`
+/// Precondition: `count(ALL n)`, a namespaced call with `ALL`, and the names
+///               `all` and `all(...)` as arguments or quantifier.
+/// Expectation: The modifier is read and printed as written; `all` as a variable and the `all` quantifier keep their reading.
+#[test]
+fn rt_function_all_modifier() {
+    for (query, printed) in [
+        (
+            "MATCH (n) RETURN count(ALL n)",
+            "MATCH (n) RETURN count(ALL n);",
+        ),
+        ("RETURN ns.f(ALL 1, 2)", "RETURN ns.f(ALL 1, 2);"),
+        ("RETURN count(all)", "RETURN count(all);"),
+        ("RETURN count(all + 1)", "RETURN count(all + 1);"),
+        (
+            "RETURN all(x IN [1] WHERE x > 0)",
+            "RETURN all(x IN [1] WHERE x > 0);",
+        ),
+    ] {
+        let emitted = decypher::parse(query).unwrap().to_cypher();
+        check!(emitted == printed, "query: {query}");
+        roundtrip(printed);
+    }
+}
+
 /// Round-trip interpolated strings (`s'Hello {name}!'`, Cypher 25).
 ///
 /// Unit: `ToCypher::to_cypher` / `parse`

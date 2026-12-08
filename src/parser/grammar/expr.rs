@@ -1548,7 +1548,9 @@ fn parse_atom(p: &mut Parser) {
                 p.skip_trivia();
                 p.expect(SyntaxKind::L_PAREN);
                 p.skip_trivia();
-                p.eat(SyntaxKind::KW_DISTINCT);
+                if !p.eat(SyntaxKind::KW_DISTINCT) {
+                    eat_all_modifier(p);
+                }
                 p.skip_trivia();
                 if !p.at(SyntaxKind::R_PAREN) {
                     expr_bp(p, Prec::MIN);
@@ -1612,7 +1614,9 @@ fn parse_atom(p: &mut Parser) {
                 p.skip_trivia();
                 p.bump(); // L_PAREN
                 p.skip_trivia();
-                p.eat(SyntaxKind::KW_DISTINCT);
+                if !p.eat(SyntaxKind::KW_DISTINCT) {
+                    eat_all_modifier(p);
+                }
                 p.skip_trivia();
                 if is_trim {
                     parse_trim_arguments(p);
@@ -3871,15 +3875,11 @@ fn parse_node_pattern(p: &mut Parser) {
     p.builder.finish_node();
 }
 
-fn parse_projection_body(p: &mut Parser) {
-    p.start_node(SyntaxKind::PROJECTION_BODY);
-    p.skip_trivia();
-    // `ALL` (Cypher 25) is the default of `DISTINCT`; before `(` it is the
-    // `all(…)` quantifier.
-    // `ALL` (Cypher 25) is the default of `DISTINCT`. It is the modifier only
-    // where an item starts after it; `all(…)`, `all.x` or `all + 1` read a
-    // name or the quantifier.
-    if !p.eat(SyntaxKind::KW_DISTINCT) && p.at(SyntaxKind::KW_ALL) && {
+/// Eats the `ALL` of `RETURN ALL x` or `count(ALL x)` (Cypher 25), the default
+/// of `DISTINCT`. It is the modifier only where an item starts after it;
+/// `all(…)`, `all.x` or `all + 1` read a name or the quantifier.
+fn eat_all_modifier(p: &mut Parser) {
+    if p.at(SyntaxKind::KW_ALL) && {
         let next = p.lookahead();
         !ends_projection_item(&next)
             && (at_name(&next)
@@ -3897,6 +3897,14 @@ fn parse_projection_body(p: &mut Parser) {
                 ))
     } {
         p.bump();
+    }
+}
+
+fn parse_projection_body(p: &mut Parser) {
+    p.start_node(SyntaxKind::PROJECTION_BODY);
+    p.skip_trivia();
+    if !p.eat(SyntaxKind::KW_DISTINCT) {
+        eat_all_modifier(p);
     }
     p.skip_trivia();
     parse_projection_items(p);
