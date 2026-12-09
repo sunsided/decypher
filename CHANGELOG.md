@@ -63,6 +63,9 @@ are marked **Breaking** below.
   A variable-length bound rejects a leading zero (`[*017]`) and a separator
   in a `0x`/`0o` bound, but keeps `0x` and `0o` bounds (`[*0x10]`), which
   openCypher's `RangeLiteral` takes and Neo4j rejects (#251).
+- A legacy leading-zero octal integer literal (`RETURN 017`, `00`, `0_1`)
+  is a syntax error with a hint to write `0o17`, as in Neo4j 5.26 and 2026.x
+  and openCypher. `0`, `0o17` and floats such as `01.5` stay valid (#270).
 - Quantifier bounds (`{4294967296}`) and path counts (`ANY 4294967296`) are
   accepted up to `9223372036854775807`, as in Neo4j 5.26 and 2026.x, instead
   of stopping at `4294967295` (#246).
