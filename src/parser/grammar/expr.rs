@@ -953,18 +953,14 @@ fn parse_relationship_quantifier(p: &mut Parser) {
     p.skip_trivia();
     let mut saw_bound = false;
     if p.at(SyntaxKind::INTEGER) {
-        p.start_node(SyntaxKind::NUMBER_LITERAL);
-        p.bump();
-        p.builder.finish_node();
+        parse_integer_bound(p, IntegerBound::Decimal);
         p.skip_trivia();
         saw_bound = true;
     }
     if p.eat(SyntaxKind::COMMA) {
         p.skip_trivia();
         if p.at(SyntaxKind::INTEGER) {
-            p.start_node(SyntaxKind::NUMBER_LITERAL);
-            p.bump();
-            p.builder.finish_node();
+            parse_integer_bound(p, IntegerBound::Decimal);
             p.skip_trivia();
             saw_bound = true;
         }
@@ -3614,11 +3610,62 @@ fn parse_selector_count(p: &mut Parser) {
     if p.at(SyntaxKind::DOLLAR) {
         parse_atom(p);
     } else {
-        p.start_node(SyntaxKind::NUMBER_LITERAL);
-        p.bump();
-        p.builder.finish_node();
+        parse_integer_bound(p, IntegerBound::Decimal);
     }
     p.skip_trivia();
+}
+
+/// The integer forms a bound or count of a pattern takes.
+#[derive(Clone, Copy)]
+enum IntegerBound {
+    /// A decimal integer without a leading zero (`0`, `12`, `1_0`), as in a
+    /// quantifier (`{2}`) or a path count (`SHORTEST 2`). Neo4j rejects
+    /// hexadecimal and octal there.
+    Decimal,
+    /// A decimal, `0x` hexadecimal or `0o` octal integer, as in a
+    /// variable-length range (`*1..0x10`).
+    ///
+    /// Neo4j rejects hexadecimal and octal here as well, but openCypher's
+    /// `RangeLiteral` takes any `IntegerLiteral`, so they stay (#251).
+    Range,
+}
+
+impl IntegerBound {
+    /// Whether `text`, the text of an `INTEGER` token, has this form.
+    fn accepts(self, text: &str) -> bool {
+        let bytes = text.as_bytes();
+        let decimal = text == "0" || bytes.first().is_some_and(|b| matches!(b, b'1'..=b'9'));
+        let radix_prefixed =
+            matches!(bytes, [b'0', b'x' | b'X' | b'o' | b'O', ..]) && !text.contains('_');
+        match self {
+            Self::Decimal => decimal,
+            Self::Range => decimal || radix_prefixed,
+        }
+    }
+
+    /// The help note for a bound that does not have this form.
+    fn help(self) -> &'static str {
+        match self {
+            Self::Decimal => "use a decimal integer without a leading zero, like `2`",
+            Self::Range => {
+                "use a decimal integer without a leading zero, like `2`, or a `0x` or `0o` integer"
+            }
+        }
+    }
+}
+
+/// Parses the `INTEGER` token at the cursor into a `NUMBER_LITERAL` node,
+/// and reports it when it does not have the `form` of the bound it is.
+fn parse_integer_bound(p: &mut Parser, form: IntegerBound) {
+    if !form.accepts(current_text(p)) {
+        p.error_here_with_help(
+            &[Expected::Category(Cow::Borrowed("integer bound"))],
+            form.help(),
+        );
+    }
+    p.start_node(SyntaxKind::NUMBER_LITERAL);
+    p.bump();
+    p.builder.finish_node();
 }
 
 /// Parses a path: one pattern element, or several juxtaposed ones
@@ -3785,18 +3832,14 @@ fn parse_relationship_detail(p: &mut Parser) {
         p.bump();
         p.skip_trivia();
         if p.at(SyntaxKind::INTEGER) {
-            p.start_node(SyntaxKind::NUMBER_LITERAL);
-            p.bump();
-            p.builder.finish_node();
+            parse_integer_bound(p, IntegerBound::Range);
             p.skip_trivia();
         }
         if p.at(SyntaxKind::DOT_DOT) {
             p.bump();
             p.skip_trivia();
             if p.at(SyntaxKind::INTEGER) {
-                p.start_node(SyntaxKind::NUMBER_LITERAL);
-                p.bump();
-                p.builder.finish_node();
+                parse_integer_bound(p, IntegerBound::Range);
             }
         }
         p.builder.finish_node();
@@ -4548,8 +4591,9 @@ pub(crate) fn at_create_index(p: &Parser) -> bool {
 }
 
 /// `CREATE [kind] INDEX [name] [IF NOT EXISTS] FOR pattern ON properties
-/// [OPTIONS map]` (Neo4j's `createIndex`, `createFulltextIndex` and
-/// `createLookupIndex`). The properties are `(n.a, n.b)`, `n.a`,
+/// [WITH [properties]] [OPTIONS map]` (Neo4j's `createIndex`,
+/// `createVectorIndex`, `createFulltextIndex` and `createLookupIndex`). The
+/// properties are `(n.a, n.b)`, `n.a`,
 /// `EACH [n.a, n.b]` (full-text) or `EACH labels(n)` / `EACH type(r)`
 /// (token lookup).
 fn parse_create_index(p: &mut Parser) {
@@ -4608,8 +4652,33 @@ fn parse_create_index(p: &mut Parser) {
     }
     p.builder.finish_node();
     p.skip_trivia();
+    parse_index_with_properties(p);
     parse_options(p);
     p.builder.finish_node();
+}
+
+/// `WITH [n.a, n.b]`, the additional filter properties of a Cypher 25
+/// vector index (Neo4j's `withProperties`), if present. It is parsed for
+/// every index kind; the AST builder rejects it on other kinds.
+fn parse_index_with_properties(p: &mut Parser) {
+    if !p.at_keyword(SyntaxKind::KW_WITH) {
+        return;
+    }
+    p.start_node(SyntaxKind::INDEX_WITH_PROPERTIES);
+    p.bump(); // WITH
+    p.skip_trivia();
+    p.expect(SyntaxKind::L_BRACKET);
+    p.skip_trivia();
+    expr_bp(p, Prec::MIN);
+    p.skip_trivia();
+    while p.eat(SyntaxKind::COMMA) {
+        p.skip_trivia();
+        expr_bp(p, Prec::MIN);
+        p.skip_trivia();
+    }
+    p.expect(SyntaxKind::R_BRACKET);
+    p.builder.finish_node();
+    p.skip_trivia();
 }
 
 /// The optional name of an index or constraint and `IF NOT EXISTS`, in this
@@ -5050,6 +5119,9 @@ fn parse_drop_schema_name(p: &mut Parser) {
 
 // ── SHOW clause ─────────────────────────────────────────────────
 
+/// `SHOW kind [YIELD … [RETURN …] | WHERE expr]` (Neo4j's `showCommandYield`).
+/// A `RETURN` comes only after `YIELD`. A `WHERE` without `YIELD` is a
+/// direct child of the `SHOW_CLAUSE` node.
 fn parse_show_clause(p: &mut Parser) {
     p.start_node(SyntaxKind::SHOW_CLAUSE);
     p.bump(); // SHOW
@@ -5057,15 +5129,17 @@ fn parse_show_clause(p: &mut Parser) {
     // SHOW kind: INDEXES, CONSTRAINTS, DATABASES, PROCEDURES, FUNCTIONS, etc.
     parse_show_kind(p);
     p.skip_trivia();
-    // Optional YIELD
     if p.at(SyntaxKind::KW_YIELD) {
         p.bump();
         p.skip_trivia();
         parse_show_yield(p);
-    }
-    // Optional trailing RETURN <projection>
-    if p.at(SyntaxKind::KW_RETURN) {
-        parse_return_clause(p);
+        if p.at(SyntaxKind::KW_RETURN) {
+            parse_return_clause(p);
+        }
+    } else if p.at(SyntaxKind::KW_WHERE) {
+        p.bump();
+        p.skip_trivia();
+        expr_bp(p, Prec::MIN);
     }
     p.builder.finish_node();
 }

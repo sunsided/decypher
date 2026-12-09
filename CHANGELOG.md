@@ -8,8 +8,16 @@ are marked **Breaking** below.
 
 ## [Unreleased]
 
+### Added
+
+- `CREATE VECTOR INDEX … ON n.e WITH [n.p, …]` parses the additional filter
+  properties of a Cypher 25 vector index, as Neo4j 2026.x accepts them; on
+  any other index kind `WITH` is reported (#257).
+
 ### Changed
 
+- **Breaking:** `ast::CreateIndex` has a new `with_properties` field, the
+  filter properties after `WITH` of a vector index (#257).
 - **Breaking:** `ast::With` has a new `let_clause` field, `true` for a
   Cypher 25 `LET` (#240).
 - **Breaking:** the HIR keeps quantifier bounds, variable-length bounds and
@@ -21,6 +29,11 @@ are marked **Breaking** below.
 
 ### Fixed
 
+- A hexadecimal, octal or leading-zero quantifier bound (`{0x2}`, `{017}`)
+  or path count (`ANY 0x2`) is a syntax error, as in Neo4j 5.26 and 2026.x.
+  A variable-length bound rejects a leading zero (`[*017]`) and a separator
+  in a `0x`/`0o` bound, but keeps `0x` and `0o` bounds (`[*0x10]`), which
+  openCypher's `RangeLiteral` takes and Neo4j rejects (#251).
 - Quantifier bounds (`{4294967296}`) and path counts (`ANY 4294967296`) are
   accepted up to `9223372036854775807`, as in Neo4j 5.26 and 2026.x, instead
   of stopping at `4294967295` (#246).
@@ -64,6 +77,10 @@ are marked **Breaking** below.
   printed with backticks, so that `f(all)` does not read back as `f()` (#256).
 - `SHOW FUNCTIONS` and `SHOW PROCEDURES` take `EXECUTABLE`,
   `EXECUTABLE BY CURRENT USER` and `EXECUTABLE BY name`, as in Neo4j (#257).
+- `SHOW INDEXES`, `CONSTRAINTS`, `FUNCTIONS`, `PROCEDURES`, `DATABASES` and
+  `DATABASE` take a `WHERE` filter without `YIELD`
+  (`SHOW INDEXES WHERE name = 'x'`), as in Neo4j. A `RETURN` without `YIELD`
+  (`SHOW INDEXES RETURN name`) is rejected, as in Neo4j (#257).
 
 ## [0.5.0] - 2026-12-01
 

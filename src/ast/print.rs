@@ -2244,6 +2244,11 @@ impl ToCypher for CreateIndex {
                 write!(w, ")")?;
             }
         }
+        if !self.with_properties.is_empty() {
+            write!(w, " WITH [")?;
+            write_comma_separated(w, &self.with_properties)?;
+            write!(w, "]")?;
+        }
         write_schema_options(w, self.options.as_ref())
     }
 }
