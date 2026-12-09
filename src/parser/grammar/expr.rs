@@ -1578,28 +1578,7 @@ fn parse_atom(p: &mut Parser) {
                 p.builder.finish_node();
             } else if next == Some(SyntaxKind::L_BRACE) {
                 // MapProjection: var { ... }
-                let checkpoint = p.checkpoint();
-                p.start_node_at(checkpoint, SyntaxKind::MAP_PROJECTION);
-                // Parse base variable inside MAP_PROJECTION
-                p.start_node(SyntaxKind::VARIABLE);
-                p.start_node(SyntaxKind::SYMBOLIC_NAME);
-                p.bump();
-                p.builder.finish_node();
-                p.builder.finish_node();
-                p.skip_trivia();
-                p.bump(); // {
-                p.skip_trivia();
-                if !p.at(SyntaxKind::R_BRACE) {
-                    parse_map_projection_item(p);
-                    p.skip_trivia();
-                    while p.eat(SyntaxKind::COMMA) {
-                        p.skip_trivia();
-                        parse_map_projection_item(p);
-                        p.skip_trivia();
-                    }
-                }
-                p.expect(SyntaxKind::R_BRACE);
-                p.builder.finish_node();
+                parse_map_projection(p);
             } else if next == Some(SyntaxKind::L_PAREN) {
                 // FunctionInvocation: var(args)
                 let is_trim = current_text(p).eq_ignore_ascii_case("trim");
@@ -1821,6 +1800,10 @@ fn parse_atom(p: &mut Parser) {
         // Every keyword with a meaning of its own in expression position has
         // been handled above, so any other non-reserved keyword here is a name:
         // `WITH collect(row) AS rows UNWIND rows AS node RETURN node`.
+        _ if is_keyword_as_name(p) && p.peek_next_non_trivia() == Some(SyntaxKind::L_BRACE) => {
+            // A keyword used as the variable of a map projection: `node{.*}`.
+            parse_map_projection(p);
+        }
         _ if is_keyword_as_name(p) => {
             p.start_node(SyntaxKind::VARIABLE);
             p.start_node(SyntaxKind::SYMBOLIC_NAME);
@@ -2316,6 +2299,32 @@ pub(crate) fn map_comprehension_table(input: &str) -> MapComprehensionTable {
     }
 
     table
+}
+
+/// A map projection `var { ... }` whose base variable is the current token
+/// and whose `{` follows it.
+fn parse_map_projection(p: &mut Parser) {
+    p.start_node(SyntaxKind::MAP_PROJECTION);
+    // Parse base variable inside MAP_PROJECTION
+    p.start_node(SyntaxKind::VARIABLE);
+    p.start_node(SyntaxKind::SYMBOLIC_NAME);
+    p.bump();
+    p.builder.finish_node();
+    p.builder.finish_node();
+    p.skip_trivia();
+    p.bump(); // {
+    p.skip_trivia();
+    if !p.at(SyntaxKind::R_BRACE) {
+        parse_map_projection_item(p);
+        p.skip_trivia();
+        while p.eat(SyntaxKind::COMMA) {
+            p.skip_trivia();
+            parse_map_projection_item(p);
+            p.skip_trivia();
+        }
+    }
+    p.expect(SyntaxKind::R_BRACE);
+    p.builder.finish_node();
 }
 
 /// Whether `kind` is an identifier token, plain or quoted.

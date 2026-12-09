@@ -8,10 +8,54 @@ are marked **Breaking** below.
 
 ## [Unreleased]
 
+### Changed
+
+- **Breaking:** `ast::With` has a new `let_clause` field, `true` for a
+  Cypher 25 `LET` (#240).
+- **Breaking:** the HIR keeps quantifier bounds, variable-length bounds and
+  path counts as `u64`: `hir::pattern::QuantifiedPattern::{min, max}` and
+  `RelationshipLength::Variable { min, max }` are `u64`, and
+  `PathCount::Fixed` holds a `NonZeroU64` (#246).
+
 ### Fixed
 
-- A quoted string may contain a line break, as in Neo4j: `RETURN 'a` and a new line
-  and `b'` was rejected as an unterminated string.
+- Quantifier bounds (`{4294967296}`) and path counts (`ANY 4294967296`) are
+  accepted up to `9223372036854775807`, as in Neo4j 5.26 and 2026.x, instead
+  of stopping at `4294967295` (#246).
+- A variable-length bound above `4294967295` (`[*1..4294967296]`) no longer
+  wraps around in the HIR, and one above `9223372036854775807` is reported as
+  a number that is too large instead of being dropped, which made the bound
+  unlimited (#246).
+- `analyze` and `sema::analyze` report a negative quantifier or
+  variable-length bound in a hand-built AST instead of lowering it to `0`
+  (#246).
+- `LET x = …` reports a redeclared variable when `x` is already visible
+  (`MATCH (n) LET n = 1`, `LET a = 1 LET a = 2`), and an aggregate in a `LET`
+  item is not allowed, as in Neo4j 2026.x (#240).
+- In `WITH *, 1 AS n` and `RETURN *, 1 AS n` the item replaces the visible
+  `n`: the HIR projects and returns one column `n` instead of two (#240).
+- The Neo4j oracle also checks the queries of the `analyze` and
+  `sema::analyze` tests, and records a Neo4j internal error as `unknown`
+  instead of failing (#240).
+- A `FOREACH` variable may shadow a visible name, and a `CREATE` / `MERGE`
+  in a `FOREACH` body may re-create a bound node, relationship or path
+  (`MATCH (a) FOREACH (x IN [1] | CREATE (a))`), which then gets a binding of
+  its own, as in Neo4j; re-creating the loop variable stays an error (#242).
+- An importing `WITH *` in `CALL { … }` imports every outer variable, alone
+  or followed by plain references (`CALL { WITH *, n … }`), and `n AS n`
+  counts as a plain reference, as in Neo4j 5.26 and 2026.x. `WITH *` with
+  `DISTINCT`, `WHERE`, `ORDER BY`, `SKIP`, `LIMIT` or an aliased item is
+  still an invalid importing `WITH` (#244).
+- `LOAD CSV … AS row` may replace a visible `row` of the same query
+  (`MATCH (row) LOAD CSV FROM 'f' AS row RETURN row`), as in Neo4j 2026.x;
+  later clauses see the row. A variable a subquery imports with `CALL (row)`
+  or `CALL (*)`, or sees from `EXISTS`, `COUNT` or `COLLECT`, is still
+  reported as redeclared (#243).
+- A keyword used as a variable, such as `node`, can take a map projection:
+  `RETURN node{.*, embedding: null}` was rejected with `expected clause`
+  (#254).
+- A quoted string may contain a line break, as in Neo4j: `RETURN 'a` and a new
+  line and `b'` was rejected as an unterminated string (#255).
 
 ## [0.5.0] - 2026-12-01
 

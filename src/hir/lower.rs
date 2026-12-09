@@ -9,7 +9,7 @@
 //! The public entry point is [`lower`].
 
 use std::collections::HashMap;
-use std::num::NonZeroU32;
+use std::num::NonZeroU64;
 
 use crate::ast::ToCypher;
 use crate::ast::clause::{
@@ -166,13 +166,19 @@ struct LoweringContext<'cfg> {
     path_variables: Vec<BindingId>,
     /// Whether the pattern being lowered belongs to `CREATE` or `MERGE`.
     creating: bool,
+    /// While lowering the body of a `FOREACH`: its variable, the one bound
+    /// name a `CREATE` / `MERGE` there may not re-create (#242).
+    foreach_variable: Option<BindingId>,
     /// Whether a `NEXT` follows the query being lowered, so that its final
     /// `RETURN` feeds the next query like a `WITH`.
     feeds_next: bool,
     /// While entering the body of a `CALL { … }` without a scope clause: the
     /// variables each `UNION` branch of its first query imports with its
-    /// importing `WITH`.
-    branch_imports: Option<Vec<Vec<Variable>>>,
+    /// importing `WITH`, `None` for everything (`WITH *`).
+    branch_imports: Option<Vec<Option<Vec<Variable>>>>,
+    /// The variables this subquery took from its enclosing query, which a
+    /// `LOAD CSV` row may not replace.
+    outer_names: Vec<String>,
 }
 
 /// Tracks variable bindings in a stack of scope frames during lowering.
@@ -315,6 +321,13 @@ impl LoweringScopeStack {
             .find_map(|map| map.get(name).copied())
     }
 
+    /// Whether the innermost frame binds `name`.
+    fn binds_innermost(&self, name: &str) -> bool {
+        self.bindings_by_name
+            .last()
+            .is_some_and(|frame| frame.contains_key(name))
+    }
+
     /// The frames not hidden by a `WITH`, outermost first.
     fn visible_frames(&self) -> impl DoubleEndedIterator<Item = &HashMap<String, BindingId>> {
         self.bindings_by_name.iter().skip(self.barrier)
@@ -353,8 +366,10 @@ impl<'cfg> LoweringContext<'cfg> {
             local_names: Vec::new(),
             path_variables: Vec::new(),
             creating: false,
+            foreach_variable: None,
             feeds_next: false,
             branch_imports: None,
+            outer_names: Vec::new(),
         }
     }
 
@@ -487,8 +502,10 @@ impl<'cfg> LoweringContext<'cfg> {
             .map(|(i, branch)| {
                 let only = branch_imports
                     .as_ref()
-                    .map(|imports| imports.get(i).map_or(&[][..], Vec::as_slice));
+                    .and_then(|imports| imports.get(i).map_or(Some(&[][..]), Option::as_deref));
                 let (mut inner, _) = self.subquery_context(only);
+                // A branch is part of this query, not a subquery of it.
+                inner.outer_names.clone_from(&self.outer_names);
                 let parts = inner.lower_single_query(branch);
                 self.finish_subquery(inner, parts)
             })
@@ -601,6 +618,7 @@ impl<'cfg> LoweringContext<'cfg> {
                 group_by: ret.group_by.clone(),
                 distinct: ret.distinct,
                 star: ret.star,
+                let_clause: false,
                 items: ret.items.clone(),
                 order: ret.order.clone(),
                 skip: ret.skip.clone(),
@@ -637,21 +655,21 @@ impl<'cfg> LoweringContext<'cfg> {
         }
     }
 
-    /// The selector of a pattern part. A count outside `1..=u32::MAX` is
-    /// reported by the structural checks, so the query fails; it lowers to 1
-    /// here only to give the lowering a value.
+    /// The selector of a pattern part. A count of 0 is reported by the
+    /// structural checks, so the query fails; it lowers to 1 here only to
+    /// give the lowering a value.
     fn lower_path_selector(
         &mut self,
         selector: Option<&crate::ast::pattern::PathSelector>,
     ) -> HirPathSelector {
         use crate::ast::pattern::{PathSelectorKind as K, SelectorCount};
 
-        let one = HirPathCount::Fixed(NonZeroU32::MIN);
+        let one = HirPathCount::Fixed(NonZeroU64::MIN);
         let mut count = |k: Option<&SelectorCount>| match k {
             None => one,
-            Some(SelectorCount::Literal(k)) => u32::try_from(*k)
+            Some(SelectorCount::Literal(k)) => u64::try_from(*k)
                 .ok()
-                .and_then(NonZeroU32::new)
+                .and_then(NonZeroU64::new)
                 .map_or(one, HirPathCount::Fixed),
             Some(SelectorCount::Parameter(p)) => {
                 HirPathCount::Parameter(self.arenas.parameters.intern(&p.name.name, Id))
@@ -767,6 +785,7 @@ impl<'cfg> LoweringContext<'cfg> {
             let (kind, span) = (outer.kind, outer.introduced_at);
             inner.scope_stack.bind(&mut inner.arenas, name, kind, span);
         }
+        inner.outer_names = visible.iter().map(|(name, _)| name.clone()).collect();
         (inner, visible.into_iter().map(|(_, id)| id).collect())
     }
 
@@ -801,19 +820,26 @@ impl<'cfg> LoweringContext<'cfg> {
         // `CALL (a, b) { … }` imports only `a` and `b`, `CALL (*) { … }`
         // everything, and `CALL { … }` what the importing `WITH` of each
         // branch imports.
-        let branch_imports: Option<Vec<Vec<Variable>>> =
+        let branch_imports: Option<Vec<Option<Vec<Variable>>>> =
             c.importing_with_variables().map(|imports| {
                 imports
                     .into_iter()
-                    .map(|vars| vars.into_iter().cloned().collect())
+                    .map(|vars| vars.map(|v| v.into_iter().cloned().collect()))
                     .collect()
             });
-        let all_imports: Vec<Variable> =
-            branch_imports.iter().flatten().flatten().cloned().collect();
+        // `None` once any branch imports everything with `WITH *`.
+        let all_imports: Option<Vec<Variable>> =
+            branch_imports
+                .iter()
+                .flatten()
+                .try_fold(Vec::new(), |mut all, vars| {
+                    all.extend(vars.iter().flatten().cloned());
+                    vars.as_ref().map(|_| all)
+                });
         let only = match &c.scope {
             Some(SubqueryScope::Variables(vars)) => Some(vars.as_slice()),
             Some(SubqueryScope::All) => None,
-            None => Some(all_imports.as_slice()),
+            None => all_imports.as_deref(),
         };
         if let Some(SubqueryScope::Variables(vars)) = &c.scope {
             for var in vars {
@@ -831,6 +857,11 @@ impl<'cfg> LoweringContext<'cfg> {
         }
         let (mut inner, imported) = self.subquery_context(only);
         inner.branch_imports = branch_imports;
+        if c.scope.is_none() {
+            // Neo4j 2026.x lets `LOAD CSV` replace what an importing `WITH`
+            // imports, but not what a scope clause does.
+            inner.outer_names.clear();
+        }
         let parts = inner.lower_next_statement(&c.query);
         let query = self.finish_subquery(inner, parts);
         // The subquery's returned columns become variables of the outer query.
@@ -882,11 +913,17 @@ impl<'cfg> LoweringContext<'cfg> {
 
     fn lower_load_csv(&mut self, l: &LoadCsv) {
         let source = self.lower_expr(&l.source);
-        let var = self.bind_new(
-            &l.variable.name.name,
-            BindingKind::PatternBound,
-            l.variable.name.span,
-        );
+        let (name, span) = (&l.variable.name.name, l.variable.name.span);
+        // Neo4j 2026.x lets the row replace a visible variable of this query,
+        // but not one of an enclosing query (#243).
+        if let Some(existing) = self.scope_stack.resolve(name)
+            && self.outer_names.contains(name)
+        {
+            self.report_redeclared(name, existing, span);
+        }
+        let var = self
+            .scope_stack
+            .bind(&mut self.arenas, name, BindingKind::PatternBound, span);
         self.current_part_ops.push(Operation::LoadCsv(LoadCsvOp {
             source,
             variable: var,
@@ -1038,14 +1075,17 @@ impl<'cfg> LoweringContext<'cfg> {
     /// Lowers a `FOREACH`. Its variable and whatever its updates bind live
     /// in a scope of their own, invisible after the clause; the updates are
     /// lowered like top-level clauses into the `FOREACH`'s own operations.
+    /// The variable shadows a visible name of the same name (#242).
     fn lower_foreach(&mut self, f: &Foreach) {
         let list = self.lower_expr(&f.list);
         self.scope_stack.push_scope(&mut self.arenas);
-        let var = self.bind_new(
+        let var = self.scope_stack.bind(
+            &mut self.arenas,
             &f.variable.name.name,
             BindingKind::ForeachVar,
             f.variable.name.span,
         );
+        let outer_variable = self.foreach_variable.replace(var);
         let outer_ops = std::mem::take(&mut self.current_part_ops);
         for update in &f.updates {
             match update {
@@ -1058,6 +1098,7 @@ impl<'cfg> LoweringContext<'cfg> {
             }
         }
         let operations = std::mem::replace(&mut self.current_part_ops, outer_ops);
+        self.foreach_variable = outer_variable;
         self.scope_stack.pop_scope();
         self.current_part_ops.push(Operation::Foreach(ForeachOp {
             variable: var,
@@ -1076,8 +1117,11 @@ impl<'cfg> LoweringContext<'cfg> {
         self.check_group_by(&w.items, w.star, w.group_by.as_ref(), w.span);
         // `GROUP BY` without an aggregate keeps one row per key: `DISTINCT`.
         let distinct = w.distinct || (w.group_by.is_some() && !self.has_any_aggregate(&w.items));
+        let visible = self.scope_stack.visible();
+        let taken = if w.let_clause { &visible[..] } else { &[] };
+        self.report_duplicate_columns(taken, &w.items);
         let passed_through = if w.star {
-            self.scope_stack.visible()
+            drop_redefined(visible, &w.items)
         } else {
             Vec::new()
         };
@@ -1134,8 +1178,9 @@ impl<'cfg> LoweringContext<'cfg> {
         self.check_group_by(&r.items, r.star, r.group_by.as_ref(), r.span);
         // `GROUP BY` without an aggregate keeps one row per key: `DISTINCT`.
         let distinct = r.distinct || (r.group_by.is_some() && !self.has_any_aggregate(&r.items));
+        self.report_duplicate_columns(&[], &r.items);
         let visible = if r.star {
-            self.visible_for_star(r.items.is_empty(), r.span)
+            drop_redefined(self.visible_for_star(r.items.is_empty(), r.span), &r.items)
         } else {
             Vec::new()
         };
@@ -2048,7 +2093,22 @@ impl<'cfg> LoweringContext<'cfg> {
         let mut builder = PatternBuilder::default();
         for part in parts {
             let binding = part.variable.as_ref().map(|v| {
-                let id = self.bind_new(&v.name.name, BindingKind::PatternBound, v.name.span);
+                let name = &v.name.name;
+                // A path created in a `FOREACH` body shadows names from
+                // outside the body (#242).
+                let id = if self.creating
+                    && self.foreach_variable.is_some()
+                    && !self.scope_stack.binds_innermost(name)
+                {
+                    self.scope_stack.bind(
+                        &mut self.arenas,
+                        name,
+                        BindingKind::PatternBound,
+                        v.name.span,
+                    )
+                } else {
+                    self.bind_new(name, BindingKind::PatternBound, v.name.span)
+                };
                 self.path_variables.push(id);
                 id
             });
@@ -2189,8 +2249,8 @@ impl<'cfg> LoweringContext<'cfg> {
 
         QuantifiedPattern {
             inner,
-            min: quantifier_bound(quantifier.start).unwrap_or(0),
-            max: quantifier_bound(quantifier.end),
+            min: hop_bound(quantifier.start).unwrap_or(0),
+            max: hop_bound(quantifier.end),
             left,
             right: left,
             group_variables,
@@ -2221,8 +2281,8 @@ impl<'cfg> LoweringContext<'cfg> {
 
         builder.push_quantified(QuantifiedPattern {
             inner,
-            min: quantifier_bound(quantifier.start).unwrap_or(0),
-            max: quantifier_bound(quantifier.end),
+            min: hop_bound(quantifier.start).unwrap_or(0),
+            max: hop_bound(quantifier.end),
             left,
             right,
             group_variables,
@@ -2352,8 +2412,8 @@ impl<'cfg> LoweringContext<'cfg> {
                     .range
                     .as_ref()
                     .map(|r| RelationshipLength::Variable {
-                        min: r.start.map(|n| n as u32),
-                        max: r.end.map(|n| n as u32),
+                        min: hop_bound(r.start),
+                        max: hop_bound(r.end),
                     })
                     .unwrap_or(RelationshipLength::Single);
                 let properties = detail.properties.as_ref().map(|p| self.lower_properties(p));
@@ -2551,7 +2611,7 @@ impl<'cfg> LoweringContext<'cfg> {
     }
 
     /// Binds a variable that a clause introduces (`UNWIND … AS x`,
-    /// `YIELD x`, `LOAD CSV … AS row`, `FOREACH (x IN …)`, a column returned
+    /// `YIELD x`, `LOAD CSV … AS row`, a column returned
     /// by `CALL { … }`), reporting it when the name is already visible.
     fn bind_new(&mut self, name: &str, kind: BindingKind, span: Span) -> BindingId {
         if let Some(existing) = self.scope_stack.resolve(name) {
@@ -2577,6 +2637,18 @@ impl<'cfg> LoweringContext<'cfg> {
         lowered
     }
 
+    /// Reports re-creating the bound `existing` as `name`. In a `FOREACH`
+    /// body the created entity instead shadows any name but the loop
+    /// variable, as in Neo4j (#242).
+    fn report_recreated(&mut self, name: &str, existing: BindingId, span: Span) {
+        if self.foreach_variable.is_some_and(|var| var != existing) {
+            self.scope_stack
+                .bind(&mut self.arenas, name, BindingKind::PatternBound, span);
+        } else {
+            self.report_redeclared(name, existing, span);
+        }
+    }
+
     /// In `CREATE` / `MERGE`, a bound node can only be connected to, so it
     /// may not stand alone (`MATCH (a) CREATE (a)`) or get labels or
     /// properties (`CREATE (a:Foo) MERGE (a)-[:R]->(a:Bar)`).
@@ -2589,7 +2661,7 @@ impl<'cfg> LoweringContext<'cfg> {
             return;
         };
         if standalone || !node.labels.is_empty() || node.properties.is_some() {
-            self.report_redeclared(&v.name.name, existing, v.name.span);
+            self.report_recreated(&v.name.name, existing, v.name.span);
         }
     }
 
@@ -2603,7 +2675,7 @@ impl<'cfg> LoweringContext<'cfg> {
             return;
         };
         if let Some(existing) = self.scope_stack.resolve(&v.name.name) {
-            self.report_redeclared(&v.name.name, existing, v.name.span);
+            self.report_recreated(&v.name.name, existing, v.name.span);
         }
     }
 
@@ -2704,7 +2776,6 @@ impl<'cfg> LoweringContext<'cfg> {
         distinct: bool,
         kind: BindingKind,
     ) -> Vec<BindingId> {
-        self.report_duplicate_columns(items);
         let star = !passed_through.is_empty();
         let is_aggregate = |fc: &FunctionInvocation| self.is_aggregate_call(fc);
         for (span, non_grouping) in crate::sema::implicit_grouping_keys(items, star, &is_aggregate)
@@ -3092,22 +3163,36 @@ impl<'cfg> LoweringContext<'cfg> {
     }
 
     /// Reports projection items that produce the same column name
-    /// (`RETURN 1 AS a, 2 AS a`, `RETURN count(*), count(*)`).
-    fn report_duplicate_columns(&mut self, items: &[crate::ast::clause::ProjectionItem]) {
-        let mut seen: HashMap<String, Span> = HashMap::new();
-        for pi in items {
-            let (name, span) = pi.column();
-            if let Some(&first) = seen.get(&name) {
-                self.diagnostics.push(HirDiagnostic::DuplicateVariable {
-                    name,
-                    first,
-                    second: span,
-                });
-            } else {
-                seen.insert(name, span);
-            }
+    /// (`RETURN 1 AS a, 2 AS a`, `RETURN count(*), count(*)`), also as one
+    /// of the variables in `taken` (the visible ones, for a `LET`).
+    fn report_duplicate_columns(
+        &mut self,
+        taken: &[(String, BindingId)],
+        items: &[crate::ast::clause::ProjectionItem],
+    ) {
+        let taken = taken
+            .iter()
+            .map(|(name, id)| (name.clone(), self.arenas.bindings.get(*id).introduced_at));
+        for (name, first, second) in crate::ast::clause::duplicate_columns(taken, items) {
+            self.diagnostics.push(HirDiagnostic::DuplicateVariable {
+                name,
+                first,
+                second,
+            });
         }
     }
+}
+
+/// The variables `*` passes through, without those an item redefines.
+fn drop_redefined(
+    visible: Vec<(String, BindingId)>,
+    items: &[crate::ast::clause::ProjectionItem],
+) -> Vec<(String, BindingId)> {
+    let redefined = crate::ast::clause::column_names(items);
+    visible
+        .into_iter()
+        .filter(|(name, _)| !redefined.contains(name))
+        .collect()
 }
 
 fn expr_span(expr: &Expression) -> Span {
@@ -3251,13 +3336,13 @@ fn as_quantified(element: &PatternElement) -> Option<(&PatternElement, &Quantifi
     }
 }
 
-/// A quantifier bound as a `u32`.
+/// A quantifier or variable-length bound as a `u64`.
 ///
-/// A bound above `u32::MAX` is reported by the structural checks, so the
-/// query fails. It lowers to `u32::MAX` here only to give the lowering a
-/// value.
-fn quantifier_bound(bound: Option<i64>) -> Option<u32> {
-    bound.map(|b| u32::try_from(b.max(0)).unwrap_or(u32::MAX))
+/// The parser gives no negative bound. One in a hand-built AST is reported
+/// by the structural checks, so the query fails; it lowers to 0 here only to
+/// give the lowering a value, without panicking.
+fn hop_bound(bound: Option<i64>) -> Option<u64> {
+    bound.map(|b| u64::try_from(b).unwrap_or(0))
 }
 
 #[cfg(test)]

@@ -1729,7 +1729,7 @@ fn analyze_call_subquery_imports_explicitly() {
     check!(imported("MATCH (a), (c) CALL { WITH a MATCH (a)-->(b) RETURN b } RETURN b") == 1);
     check!(imported("MATCH (a), (c) CALL { WITH a, c RETURN 1 AS x } RETURN x") == 2);
     check!(imported("MATCH (a) CALL { WITH 1 AS y RETURN y } RETURN y") == 0);
-    check!(imported("MATCH (a) CALL { WITH * RETURN 1 AS y } RETURN y") == 0);
+    check!(imported("MATCH (a) CALL { WITH * RETURN 1 AS y } RETURN y") == 1);
     check!(imported("MATCH (a), (c) CALL (*) { RETURN a.x AS y } RETURN y") == 2);
     check!(imported("MATCH (a) CALL (a) { WITH a WHERE a.x > 1 RETURN a.x AS y } RETURN y") == 1);
     check!(
@@ -1768,8 +1768,9 @@ fn analyze_call_subquery_imports_explicitly() {
 /// LIMIT" (Cypher 25 manual).
 ///
 /// Unit: `analyze()` and `sema::analyze()` / importing `WITH`
-/// Precondition: Importing `WITH`s that mix in expressions, aliases or `*`,
-///               or have `WHERE`, `ORDER BY`, `SKIP`, `LIMIT` or `DISTINCT`.
+/// Precondition: Importing `WITH`s (also `WITH *`) that mix in expressions or
+///               aliases, or have `WHERE`, `ORDER BY`, `SKIP`, `LIMIT` or
+///               `DISTINCT`.
 /// Expectation: `InvalidClauseComposition` at the `WITH`, from both passes.
 #[test]
 fn analyze_rejects_invalid_importing_with() {
@@ -1777,7 +1778,9 @@ fn analyze_rejects_invalid_importing_with() {
     for query in [
         "MATCH (n) CALL { WITH n, 1 AS x RETURN x } RETURN x",
         "MATCH (n) CALL { WITH n, n.x AS x RETURN x } RETURN x",
-        "MATCH (n) CALL { WITH *, n RETURN n.x AS x } RETURN x",
+        "MATCH (n) CALL { WITH *, n AS m RETURN m.x AS x } RETURN x",
+        "MATCH (n) CALL { WITH * WHERE n.x > 1 RETURN n.x AS x } RETURN x",
+        "MATCH (n) CALL { WITH DISTINCT * RETURN n.x AS x } RETURN x",
         "MATCH (n) CALL { WITH n WHERE n.x > 1 RETURN n.x AS x } RETURN x",
         "MATCH (n) CALL { WITH n ORDER BY n.x RETURN n.x AS x } RETURN x",
         "MATCH (n) CALL { WITH n SKIP 1 RETURN n.x AS x } RETURN x",
@@ -1802,6 +1805,47 @@ fn analyze_rejects_invalid_importing_with() {
             "query: {query}, got: {errors:?}"
         );
     }
+}
+
+/// An importing `WITH *` imports every outer variable; Neo4j 5.26 and 2026.x
+/// accept it alone, followed by direct references, and per `UNION` branch.
+///
+/// Unit: `analyze()` and `sema::analyze()` / importing `WITH *`
+/// Precondition: `CALL { WITH * … }`, `CALL { WITH *, n … }`, `n AS n`, and
+///               a repeated column `CALL { WITH n, n … }`.
+/// Expectation: Both passes accept the first, importing every outer variable,
+///              and both reject `WITH n, n` as a redeclaration.
+#[test]
+fn analyze_call_subquery_imports_star() {
+    let imported = |query: &str| -> usize {
+        let hir = analyze(query).unwrap_or_else(|e| panic!("query: {query}, got: {e}"));
+        let ast = decypher::parse(query).unwrap();
+        let sema = decypher::sema::analyze(&ast);
+        check!(sema.is_ok(), "query: {query}, got: {:?}", sema.err());
+        hir.parts
+            .iter()
+            .flat_map(|part| &part.operations)
+            .find_map(|op| match op {
+                Operation::CallSubquery(call) => Some(call.imported_bindings.len()),
+                _ => None,
+            })
+            .unwrap()
+    };
+    check!(imported("MATCH (n) CALL { WITH * RETURN n.x AS x } RETURN x") == 1);
+    check!(imported("MATCH (n) CALL { WITH *, n RETURN n.x AS x } RETURN x") == 1);
+    check!(imported("MATCH (n), (m) CALL { WITH *, m RETURN m.x AS x } RETURN x") == 2);
+    check!(imported("MATCH (n) CALL { WITH n AS n RETURN n.x AS x } RETURN x") == 1);
+    check!(imported("CALL { WITH * RETURN 1 AS x } RETURN x") == 0);
+    check!(
+        imported(
+            "MATCH (n), (m) CALL { WITH * RETURN n.x AS x UNION WITH m RETURN m.y AS x } RETURN x"
+        ) == 2
+    );
+
+    let query = "MATCH (n) CALL { WITH n, n RETURN n.x AS x } RETURN x";
+    check!(analyze(query).is_err(), "query: {query}");
+    let ast = decypher::parse(query).unwrap();
+    check!(decypher::sema::analyze(&ast).is_err(), "query: {query}");
 }
 
 /// A nested `FOREACH` stays inside the `FOREACH` around it.
@@ -2883,8 +2927,8 @@ fn analyze_star_variables_are_grouping_keys() {
 /// reports a redeclaration (#102 review).
 ///
 /// Unit: `analyze()`
-/// Precondition: `UNWIND`, `YIELD`, `LOAD CSV`, `FOREACH` and `CALL { … }`
-///               rebinding a visible name.
+/// Precondition: `UNWIND`, `YIELD` and `CALL { … }` rebinding a
+///               visible name.
 /// Expectation: `analyze` fails with a redeclared variable; rebinding after a
 ///              `WITH` that dropped the name is fine.
 #[test]
@@ -2893,8 +2937,6 @@ fn analyze_reports_redeclared_clause_variables() {
         "UNWIND [1] AS x UNWIND [2] AS x RETURN x",
         "MATCH (n) UNWIND [1] AS n RETURN n",
         "MATCH (label) CALL db.labels() YIELD label RETURN label",
-        "MATCH (row) LOAD CSV FROM 'f' AS row RETURN row",
-        "MATCH (n) FOREACH (n IN [1] | CREATE (:A))",
         "MATCH (n) CALL { RETURN 1 AS n } RETURN n",
     ] {
         let err = analyze(query).unwrap_err();
@@ -2904,6 +2946,137 @@ fn analyze_reports_redeclared_clause_variables() {
         );
     }
     analyze("MATCH (n) WITH n.x AS x UNWIND [1] AS n RETURN n, x").unwrap();
+}
+
+/// A `LOAD CSV` row may replace a visible variable of its own query, as in
+/// Neo4j 2026.x (#243), but not one a subquery takes from its enclosing
+/// query.
+///
+/// Unit: `analyze()` / `sema::analyze()`
+/// Precondition: `LOAD CSV … AS row` over a matched or projected `row`; and
+///               over a `row` imported by `CALL (row)` (also in a `UNION`
+///               branch) or `CALL (*)`, or seen by `COUNT { … }`.
+/// Expectation: Both analyzers accept the first and report the second as
+///              redeclared; `RETURN row` after the rebinding reads the
+///              `LOAD CSV` row, not the matched node.
+#[test]
+fn analyze_load_csv_may_replace_visible_names() {
+    for query in [
+        "MATCH (row) LOAD CSV FROM 'f' AS row RETURN row",
+        "WITH 1 AS row LOAD CSV FROM 'f' AS row RETURN row",
+    ] {
+        analyze(query).unwrap();
+        let parsed = decypher::parse(query).unwrap();
+        check!(
+            decypher::sema::analyze(&parsed).is_ok(),
+            "query: {query}: sema rejects it"
+        );
+    }
+    for query in [
+        "MATCH (row) CALL (row) { LOAD CSV FROM 'f' AS row RETURN row AS r } RETURN r",
+        "MATCH (row) CALL (row) { LOAD CSV FROM 'f' AS row RETURN row AS r UNION RETURN 1 AS r } RETURN r",
+        "MATCH (row) CALL (*) { LOAD CSV FROM 'f' AS row RETURN row AS r } RETURN r",
+        "MATCH (row) RETURN COUNT { LOAD CSV FROM 'f' AS row RETURN row } AS c",
+    ] {
+        let err = analyze(query).unwrap_err();
+        check!(
+            err.to_string().contains("redeclared"),
+            "query: {query}, got: {err}"
+        );
+        let parsed = decypher::parse(query).unwrap();
+        check!(
+            decypher::sema::analyze(&parsed).is_err(),
+            "query: {query}: sema accepts it"
+        );
+    }
+
+    let hir = analyze("MATCH (row) LOAD CSV FROM 'f' AS row RETURN row").unwrap();
+    let ops = &hir.parts[0].operations;
+    let matched = find_match_operation(ops).pattern.nodes[0].binding.unwrap();
+    let row = ops
+        .iter()
+        .find_map(|op| match op {
+            Operation::LoadCsv(l) => Some(l.variable),
+            _ => None,
+        })
+        .expect("expected a LoadCsv operation");
+    check!(row != matched);
+    check!(matches!(find_first_project_expression(&hir), ExprKind::Binding(id) if *id == row));
+}
+
+/// `LET` may only introduce new variables (#240): it means `WITH *, … AS x`,
+/// but a visible `x` is a redeclaration, as in Neo4j 2026.x.
+///
+/// Unit: `analyze()` / `sema::analyze()`
+/// Precondition: `LET` rebinding a matched, unwound or earlier `LET` variable.
+/// Expectation: Both analyzers report a redeclared variable; `LET` of new
+///              names, and `WITH *, … AS x` over a visible `x`, still pass.
+#[test]
+fn analyze_let_rejects_visible_names() {
+    for query in [
+        "MATCH (n) LET n = 1 RETURN n",
+        "LET a = 1 LET a = 2 RETURN a",
+        "UNWIND [1] AS x LET y = x, x = 2 RETURN y",
+        "MATCH (n) WITH n.x AS x LET x = 1 RETURN x",
+    ] {
+        let err = analyze(query).unwrap_err();
+        check!(
+            err.to_string().contains("redeclared"),
+            "query: {query}, got: {err}"
+        );
+        let parsed = decypher::parse(query).unwrap();
+        check!(
+            decypher::sema::analyze(&parsed).is_err(),
+            "query: {query}: sema accepts it"
+        );
+    }
+    for query in [
+        "MATCH (n) LET m = 1 RETURN n, m",
+        "UNWIND [1] AS x LET y = x RETURN y",
+        "MATCH (n) WITH n.x AS x LET n = 1 RETURN n, x",
+        "MATCH (n) WITH *, 1 AS n RETURN n",
+        "MATCH (n) RETURN *, 1 AS n",
+    ] {
+        if let Err(err) = analyze(query) {
+            panic!("query: {query}, got: {err}");
+        }
+        let parsed = decypher::parse(query).unwrap();
+        check!(decypher::sema::analyze(&parsed).is_ok(), "query: {query}");
+    }
+}
+
+/// An item of `WITH *, …` or `RETURN *, …` named like a visible variable
+/// replaces it (#240): Neo4j returns one column `n` holding the item.
+///
+/// Unit: `analyze()`
+/// Precondition: `UNWIND [1] AS n UNWIND [2] AS m RETURN *, 3 AS n`, and the
+///               same through `WITH *, 3 AS n`.
+/// Expectation: The result has the columns `m` and `n`, and `n` is the
+///              item's binding, not the unwound one.
+#[test]
+fn analyze_star_item_replaces_visible_variable() {
+    for query in [
+        "UNWIND [1] AS n UNWIND [2] AS m RETURN *, 3 AS n",
+        "UNWIND [1] AS n UNWIND [2] AS m WITH *, 3 AS n RETURN *",
+    ] {
+        let hir = analyze(query).unwrap();
+        let ops = &hir.parts.last().unwrap().operations;
+        let Some(Operation::Return(ret)) = ops.last() else {
+            panic!("query: {query}: no Return in {ops:?}");
+        };
+        let bindings = &hir.arenas.bindings;
+        let names: Vec<&str> = ret
+            .columns
+            .iter()
+            .map(|&id| bindings.get(id).name.as_str())
+            .collect();
+        check!(names == ["m", "n"], "query: {query}");
+        let n = bindings.get(ret.columns[1]);
+        check!(
+            n.introduced_at.start > query.find("3 AS n").unwrap(),
+            "query: {query}"
+        );
+    }
 }
 
 /// Aggregates are only allowed in projection items and in the `WHERE` and
@@ -2932,6 +3105,9 @@ fn analyze_reports_misplaced_aggregates() {
         ),
         ("MATCH (n) RETURN count(count(*))", "count"),
         ("MATCH (n) SET n.c = count(*)", "count"),
+        // `LET` items may not aggregate (#240).
+        ("MATCH (n) LET c = count(*) RETURN c", "count"),
+        ("MATCH (n) LET c = 1 + sum(n.x) RETURN c", "sum"),
     ] {
         let expected = ErrorKind::AggregateNotAllowed {
             function: function.into(),
@@ -3055,7 +3231,6 @@ fn analyze_reports_redeclared_pattern_variables() {
         "CREATE (a:Foo) MERGE (a)-[r:KNOWS]->(a:Bar)",
         "MATCH ()-[r]->() CREATE ()-[r:T]->()",
         "MATCH (a)-[r]->(b) MERGE (a)-[r:T]->(b)",
-        "MATCH (a) FOREACH (x IN [1] | CREATE (a))",
     ] {
         let err = analyze(query).unwrap_err();
         check!(
@@ -3081,6 +3256,100 @@ fn analyze_reports_redeclared_pattern_variables() {
         decypher::sema::analyze(&decypher::parse(query).unwrap())
             .unwrap_or_else(|e| panic!("query: {query}, sema got: {:?}", e.errors));
     }
+}
+
+/// In a `FOREACH` body, the loop variable shadows a visible name, and a
+/// `CREATE` / `MERGE` may re-create any bound name but the loop variable,
+/// as Neo4j 5.26 or 2026.x accept (#242); only 5.26 accepts the paths.
+///
+/// Unit: `analyze()` / `sema::analyze()`
+/// Precondition: The queries of #242, re-created relationships and paths
+///               (`CREATE` and `MERGE`) in `FOREACH` bodies, and re-created
+///               loop variables.
+/// Expectation: Both analyzers accept the first; both report a redeclared
+///              loop variable and a path created twice in one body, and
+///              `MATCH (a) CREATE (a)` and `MATCH p = (a) MERGE p = (a)`
+///              stay errors.
+#[test]
+fn analyze_foreach_body_shadows_bound_names() {
+    use decypher::ErrorKind;
+    for query in [
+        "MATCH (n) FOREACH (n IN [1] | CREATE (:A))",
+        "MATCH (n) FOREACH (n IN [1] | CREATE (:A {v: n}))",
+        "FOREACH (x IN [1] | FOREACH (x IN [2] | CREATE (:A)))",
+        "MATCH (a) FOREACH (x IN [1] | CREATE (a))",
+        "MATCH (a) FOREACH (x IN [1] | CREATE (a:L))",
+        "MATCH (a) FOREACH (x IN [1] | MERGE (a))",
+        "MATCH (a) FOREACH (x IN [1] | CREATE (a {v: 1}))",
+        "FOREACH (x IN [1] | FOREACH (y IN [1] | CREATE (x)))",
+        "MATCH ()-[r]->() FOREACH (x IN [1] | CREATE ()-[r:R]->())",
+        "MATCH ()-[r]->() FOREACH (x IN [1] | MERGE ()-[r:R]->())",
+        "MATCH p = (a) FOREACH (x IN [1] | CREATE p = (:A))",
+        "MATCH p = (a) FOREACH (x IN [1] | MERGE p = (:A))",
+        "WITH 1 AS p FOREACH (x IN [1] | CREATE p = (:A) FOREACH (n IN nodes(p) | SET n.v = 1))",
+        "MATCH (n) FOREACH (n IN [1] | CREATE (:A {v: n})) RETURN n.name",
+    ] {
+        analyze(query).unwrap_or_else(|e| panic!("query: {query}, got: {e}"));
+        decypher::sema::analyze(&decypher::parse(query).unwrap())
+            .unwrap_or_else(|e| panic!("query: {query}, sema got: {:?}", e.errors));
+    }
+    for query in [
+        "FOREACH (x IN [1] | CREATE (x))",
+        "FOREACH (x IN [1] | MERGE (x))",
+        "FOREACH (x IN [1] | CREATE ()-[x:R]->())",
+        "MATCH (a) FOREACH (a IN [1] | CREATE (a))",
+        "FOREACH (x IN [1] | CREATE p = (:A) CREATE p = (:B))",
+        "FOREACH (x IN [1] | MERGE p = (:A) MERGE p = (:B))",
+        "FOREACH (p IN [1] | MERGE p = (:A))",
+        "MATCH (a) CREATE (a)",
+        "MATCH p = (a) MERGE p = (a) RETURN p",
+    ] {
+        let err = analyze(query).unwrap_err();
+        check!(
+            matches!(err.kind, ErrorKind::RedeclaredVariable { .. }),
+            "query: {query}, got: {err}"
+        );
+        let sema = decypher::sema::analyze(&decypher::parse(query).unwrap()).unwrap_err();
+        check!(
+            sema.errors
+                .iter()
+                .any(|e| matches!(e.kind, ErrorKind::RedeclaredVariable { .. })),
+            "query: {query}, sema got: {:?}",
+            sema.errors
+        );
+    }
+}
+
+/// A `FOREACH` variable and a node created in its body get bindings of
+/// their own; the outer binding is visible again after the `FOREACH` (#242).
+///
+/// Unit: `analyze()`
+/// Precondition: `MATCH (a), (n) FOREACH (n IN [1] | CREATE (a:A)) RETURN n`.
+/// Expectation: The `FOREACH` variable differs from the matched `n`, the
+///              created node from the matched `a`, and `RETURN n` reads the
+///              matched `n`.
+#[test]
+fn analyze_foreach_rebinding_is_fresh() {
+    let hir = analyze("MATCH (a), (n) FOREACH (n IN [1] | CREATE (a:A)) RETURN n").unwrap();
+    let ops = &hir.parts[0].operations;
+    let pattern = &find_match_operation(ops).pattern;
+    let (a, n) = (
+        pattern.nodes[0].binding.unwrap(),
+        pattern.nodes[1].binding.unwrap(),
+    );
+    let foreach = ops
+        .iter()
+        .find_map(|op| match op {
+            Operation::Foreach(f) => Some(f),
+            _ => None,
+        })
+        .expect("expected a Foreach operation");
+    check!(foreach.variable != n);
+    let [Operation::Create(create)] = foreach.operations.as_slice() else {
+        panic!("expected one Create, got {:?}", foreach.operations);
+    };
+    check!(create.pattern.nodes[0].binding.unwrap() != a);
+    check!(matches!(find_first_project_expression(&hir), ExprKind::Binding(b) if *b == n));
 }
 
 /// Structural rules (#109): UNION columns and kinds, read-only subqueries,
@@ -3714,9 +3983,9 @@ fn analyze_checks_inline_pattern_predicates() {
 fn analyze_lowers_path_selectors() {
     use decypher::hir::PathSelector;
     use decypher::hir::pattern::PathCount;
-    use std::num::NonZeroU32;
+    use std::num::NonZeroU64;
 
-    let k = |n: u32| PathCount::Fixed(NonZeroU32::new(n).expect("test counts are positive"));
+    let k = |n: u64| PathCount::Fixed(NonZeroU64::new(n).expect("test counts are positive"));
     for (query, expected) in [
         ("MATCH p = (a)-[*]-(c) RETURN p", PathSelector::All),
         ("MATCH p = ALL (a)-[*]-(c) RETURN p", PathSelector::All),
@@ -3791,7 +4060,7 @@ fn analyze_lowers_every_pattern_part_to_a_path() {
 /// Invalid path selectors are reported (#133).
 ///
 /// Unit: `analyze()` / `sema::analyze()`
-/// Precondition: A zero or too large path count, and selectors in `CREATE`
+/// Precondition: A zero path count, and selectors in `CREATE`
 ///               and `MERGE`.
 /// Expectation: Each query fails with `InvalidPattern`.
 #[test]
@@ -3799,7 +4068,8 @@ fn analyze_rejects_invalid_path_selectors() {
     use decypher::ErrorKind;
     for query in [
         "MATCH p = SHORTEST 0 (a)-[*]-(c) RETURN p",
-        "MATCH p = ANY 4294967296 (a)-[*]-(c) RETURN p",
+        "MATCH p = ANY 0 (a)-[*]-(c) RETURN p",
+        "MATCH p = SHORTEST 0 GROUPS (a)-[*]-(c) RETURN p",
         "CREATE p = shortestPath((a)-[:R]->(b))",
         "MERGE ANY SHORTEST (a)-[:R]->(b)",
     ] {
@@ -3813,6 +4083,185 @@ fn analyze_rejects_invalid_path_selectors() {
             sema.errors
                 .iter()
                 .any(|e| matches!(e.kind, ErrorKind::InvalidPattern { .. })),
+            "query: {query}, sema got: {:?}",
+            sema.errors
+        );
+    }
+}
+
+/// Quantifier bounds, variable-length bounds and path counts take the whole
+/// `i64` range, as in Neo4j (#246).
+///
+/// Unit: `analyze()` / `sema::analyze()`
+/// Precondition: Each bound and count at `u32::MAX + 1` and at `i64::MAX`.
+/// Expectation: Both analyzers accept the queries, and the HIR keeps the
+///              written values.
+#[test]
+fn analyze_accepts_bounds_up_to_i64_max() {
+    use decypher::hir::PathSelector;
+    use decypher::hir::pattern::{PathCount, RelationshipLength};
+    use std::num::NonZeroU64;
+
+    let max = i64::MAX.unsigned_abs();
+    let accepted = |query: &str| {
+        decypher::sema::analyze(&decypher::parse(query).unwrap())
+            .unwrap_or_else(|e| panic!("query: {query}, sema got: {:?}", e.errors));
+        let hir = analyze(query).unwrap_or_else(|e| panic!("query: {query}, got: {e}"));
+        find_match_operation(&hir.parts[0].operations)
+            .pattern
+            .clone()
+    };
+
+    for (query, lower, upper) in [
+        (
+            "MATCH (a) ((x)-->(y)){4294967296} (b) RETURN a",
+            1 << 32,
+            Some(1 << 32),
+        ),
+        (
+            "MATCH (a) ((x)-->(y)){9223372036854775807} (b) RETURN a",
+            max,
+            Some(max),
+        ),
+        (
+            "MATCH (a) ((x)-->(y)){,9223372036854775807} (b) RETURN a",
+            0,
+            Some(max),
+        ),
+        (
+            "MATCH (a) ((x)-->(y)){9223372036854775807,} (b) RETURN a",
+            max,
+            None,
+        ),
+    ] {
+        let pattern = accepted(query);
+        check!(pattern.quantified[0].min == lower, "query: {query}");
+        check!(pattern.quantified[0].max == upper, "query: {query}");
+    }
+
+    for (query, lower, upper) in [
+        (
+            "MATCH (a)-[*1..4294967296]->(b) RETURN a",
+            Some(1),
+            Some(1 << 32),
+        ),
+        (
+            "MATCH (a)-[*..9223372036854775807]->(b) RETURN a",
+            None,
+            Some(max),
+        ),
+        (
+            "MATCH (a)-[*9223372036854775807]->(b) RETURN a",
+            Some(max),
+            Some(max),
+        ),
+    ] {
+        let pattern = accepted(query);
+        check!(
+            pattern.relationships[0].length
+                == RelationshipLength::Variable {
+                    min: lower,
+                    max: upper
+                },
+            "query: {query}"
+        );
+    }
+
+    let k = |n: u64| PathCount::Fixed(NonZeroU64::new(n).expect("test counts are positive"));
+    for (query, expected) in [
+        (
+            "MATCH p = ANY 4294967296 (a)-[*]-(c) RETURN p",
+            PathSelector::Any(k(1 << 32)),
+        ),
+        (
+            "MATCH p = ANY 9223372036854775807 (a)-[*]-(c) RETURN p",
+            PathSelector::Any(k(max)),
+        ),
+        (
+            "MATCH p = SHORTEST 9223372036854775807 (a)-[*]-(c) RETURN p",
+            PathSelector::Shortest(k(max)),
+        ),
+        (
+            "MATCH p = SHORTEST 9223372036854775807 GROUPS (a)-[*]-(c) RETURN p",
+            PathSelector::ShortestGroups(k(max)),
+        ),
+    ] {
+        check!(
+            accepted(query).paths[0].selector == expected,
+            "query: {query}"
+        );
+    }
+}
+
+/// A bound or path count above `i64::MAX` is rejected, as Neo4j reports
+/// `integer is too large` (#246).
+///
+/// Unit: `analyze()` / `parse()`, the input of `sema::analyze()`
+/// Precondition: Each bound and count at `i64::MAX + 1`.
+/// Expectation: Parsing fails, so neither analyzer accepts the query.
+#[test]
+fn analyze_rejects_bounds_above_i64_max() {
+    for query in [
+        "MATCH (a) ((x)-->(y)){9223372036854775808} (b) RETURN a",
+        "MATCH (a) ((x)-->(y)){,9223372036854775808} (b) RETURN a",
+        "MATCH (a)-[*..9223372036854775808]->(b) RETURN a",
+        "MATCH (a)-[*9223372036854775808]->(b) RETURN a",
+        "MATCH (a)-[*9223372036854775808..]->(b) RETURN a",
+        "MATCH p = ANY 9223372036854775808 (a)-[*]-(c) RETURN p",
+        "MATCH p = SHORTEST 9223372036854775808 GROUPS (a)-[*]-(c) RETURN p",
+    ] {
+        check!(analyze(query).is_err(), "query: {query}");
+        check!(decypher::parse(query).is_err(), "query: {query}");
+    }
+}
+
+/// A negative bound, which only a hand-built AST can hold, is reported
+/// instead of lowered (#246).
+///
+/// Unit: `hir::lower::lower()` / `sema::analyze()`
+/// Precondition: A parsed query whose quantifier or range bound is then set
+///               to -1.
+/// Expectation: Both report `InvalidPattern`; lowering does not panic.
+#[test]
+fn lower_rejects_negative_bounds_of_a_hand_built_ast() {
+    use decypher::ErrorKind;
+    use decypher::ast::pattern::{Quantifier, RangeLiteral};
+    use decypher::ast::visit::{VisitMut, walk_query_mut};
+
+    /// Sets every quantifier and range bound to -1.
+    struct Negate;
+    impl VisitMut for Negate {
+        fn visit_range_literal(&mut self, node: &mut RangeLiteral) {
+            node.start = Some(-1);
+        }
+        fn visit_quantifier(&mut self, node: &mut Quantifier) {
+            node.end = Some(-1);
+        }
+    }
+
+    for (query, reason) in [
+        (
+            "MATCH (a)-[*1..2]->(b) RETURN a",
+            "a variable-length bound cannot be negative",
+        ),
+        (
+            "MATCH (a) ((x)-->(y)){1,2} (b) RETURN a",
+            "a quantifier bound cannot be negative",
+        ),
+    ] {
+        let mut ast = decypher::parse(query).unwrap();
+        walk_query_mut(&mut Negate, &mut ast);
+        let expected = ErrorKind::InvalidPattern { reason };
+        let lowered = decypher::hir::lower::lower(&ast, &decypher::hir::LowerConfig::default())
+            .expect_err("a negative bound is invalid");
+        check!(
+            lowered.errors.iter().any(|e| e.kind == expected),
+            "query: {query}, got: {:?}",
+            lowered.errors
+        );
+        let sema = decypher::sema::analyze(&ast).unwrap_err();
+        check!(
+            sema.errors.iter().any(|e| e.kind == expected),
             "query: {query}, sema got: {:?}",
             sema.errors
         );
@@ -3973,10 +4422,6 @@ fn analyze_rejects_invalid_quantified_patterns() {
         (
             "MATCH (a)-->{0}(b) RETURN a",
             "a quantifier's upper bound must be at least 1",
-        ),
-        (
-            "MATCH (a) ((x)-->(y)){4294967296} (b) RETURN a",
-            "a quantifier bound must be at most 4294967295",
         ),
     ] {
         for kind in invalid(query) {
