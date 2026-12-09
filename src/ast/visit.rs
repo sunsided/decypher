@@ -1436,9 +1436,13 @@ pub fn walk_pattern_element<'ast, V: Visit<'ast>>(v: &mut V, node: &'ast Pattern
             }
         }
         PatternElement::Parenthesized {
+            variable,
             element,
             where_clause,
         } => {
+            if let Some(var) = variable {
+                v.visit_variable(var);
+            }
             v.visit_pattern_element(element);
             if let Some(predicate) = where_clause {
                 v.visit_expression(predicate);
@@ -2185,9 +2189,13 @@ pub fn walk_pattern_element_mut<V: VisitMut>(v: &mut V, node: &mut PatternElemen
             }
         }
         PatternElement::Parenthesized {
+            variable,
             element,
             where_clause,
         } => {
+            if let Some(var) = variable {
+                v.visit_variable(var);
+            }
             v.visit_pattern_element(element);
             if let Some(predicate) = where_clause {
                 v.visit_expression(predicate);

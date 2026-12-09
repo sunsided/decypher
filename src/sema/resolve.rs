@@ -844,18 +844,31 @@ fn bind_pattern_part(
 ) {
     bind_node_pattern(scopes, &part.anonymous.element, kind, creating, errors);
     if let Some(var) = &part.variable {
-        let first_span = match scopes.resolve(&var.name.name) {
-            // A path created in a `FOREACH` body shadows names from outside
-            // the body (#242).
-            Some((_, depth)) if matches!(creating, Creating::InForeach(d) if depth < d) => {
-                scopes.bind(&var.name.name, kind, var.name.span).err()
-            }
-            Some((entry, _)) => Some(entry.span),
-            None => scopes.bind(&var.name.name, kind, var.name.span).err(),
-        };
-        if let Some(first_span) = first_span {
-            errors.push(redeclared(var, first_span));
+        bind_path_variable(scopes, var, kind, creating, errors);
+    }
+}
+
+/// Binds a path variable (`p = …`) or a subpath variable (`(p = …)`), which
+/// must be new: neither bound before nor used for another variable of its
+/// own pattern.
+fn bind_path_variable(
+    scopes: &mut ScopeStack,
+    var: &crate::ast::names::Variable,
+    kind: SymbolKind,
+    creating: Creating,
+    errors: &mut Vec<CypherError>,
+) {
+    let first_span = match scopes.resolve(&var.name.name) {
+        // A path created in a `FOREACH` body shadows names from outside
+        // the body (#242).
+        Some((_, depth)) if matches!(creating, Creating::InForeach(d) if depth < d) => {
+            scopes.bind(&var.name.name, kind, var.name.span).err()
         }
+        Some((entry, _)) => Some(entry.span),
+        None => scopes.bind(&var.name.name, kind, var.name.span).err(),
+    };
+    if let Some(first_span) = first_span {
+        errors.push(redeclared(var, first_span));
     }
 }
 
@@ -900,8 +913,15 @@ fn bind_node_pattern(
                 bind_node(scopes, &chain.node, false, kind, creating, errors);
             }
         }
-        PatternElement::Parenthesized { element: inner, .. } => {
+        PatternElement::Parenthesized {
+            variable,
+            element: inner,
+            ..
+        } => {
             bind_node_pattern(scopes, inner, kind, creating, errors);
+            if let Some(var) = variable {
+                bind_path_variable(scopes, var, kind, creating, errors);
+            }
         }
         PatternElement::Quantified { element, .. } => {
             // Group variables are new: they are lists outside the group, so

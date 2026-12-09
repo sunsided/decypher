@@ -1020,10 +1020,15 @@ impl ToCypher for PatternElement {
                 Ok(())
             }
             PatternElement::Parenthesized {
+                variable,
                 element,
                 where_clause,
             } => {
                 write!(w, "(")?;
+                if let Some(var) = variable {
+                    var.write_cypher(w)?;
+                    write!(w, " = ")?;
+                }
                 element.write_cypher(w)?;
                 if let Some(predicate) = where_clause {
                     write!(w, " WHERE ")?;

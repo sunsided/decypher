@@ -1536,14 +1536,19 @@ fn build_quantified_element(pe: PatternElement) -> Result<ast_c::PatternElement>
     })
 }
 
-/// Builds a parenthesised pattern element `(inner [WHERE predicate])`.
+/// Builds a parenthesised pattern element `([p =] inner [WHERE predicate])`.
 #[inline(never)]
 fn build_parenthesized_element(
     pe: &PatternElement,
     inner: PatternElement,
 ) -> Result<ast_c::PatternElement> {
     let element = build_pattern_element(inner)?;
-    // `(element WHERE predicate)`; plain parentheses are dropped.
+    // `([p =] element [WHERE predicate])`; plain parentheses are dropped.
+    let variable = pe
+        .syntax()
+        .children()
+        .find_map(expressions::Variable::cast)
+        .map(build_variable);
     let where_clause = pe
         .syntax()
         .children()
@@ -1551,12 +1556,14 @@ fn build_parenthesized_element(
         .and_then(|w| expressions::comma_separated_exprs(&w).pop())
         .map(build_expression)
         .transpose()?;
-    Ok(match where_clause {
-        Some(predicate) => ast_c::PatternElement::Parenthesized {
+    Ok(if variable.is_none() && where_clause.is_none() {
+        element
+    } else {
+        ast_c::PatternElement::Parenthesized {
+            variable,
             element: Box::new(element),
-            where_clause: Some(Box::new(predicate)),
-        },
-        None => element,
+            where_clause: where_clause.map(Box::new),
+        }
     })
 }
 

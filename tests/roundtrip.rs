@@ -4151,3 +4151,74 @@ fn rt_show_executable_by() {
         check!(decypher::parse(query).is_err(), "query: {query}");
     }
 }
+
+/// Round-trip `rt subpath variable`: parentheses around a path may name it
+/// (`(p = …)`; Cypher 25 and GQL), next to their `WHERE`.
+///
+/// Unit: `ToCypher::to_cypher` / `parse` / `analyze`
+/// Precondition: A subpath variable under `SHORTEST`, `ANY SHORTEST` and
+///               `ANY`, with and without `WHERE`, around a quantified path
+///               pattern, next to a path variable, and in positions Neo4j
+///               rejects; a parenthesized comparison in `WHERE`.
+/// Expectation: Each prints as written and round-trips. `analyze` accepts the
+///              variable only around the whole path under a selector other
+///              than `ALL`, as Neo4j does, and the inner `WHERE` sees it.
+#[test]
+fn rt_subpath_variable() {
+    for (query, printed) in [
+        (
+            "MATCH SHORTEST 1 (p = (a)--+(b) WHERE length(p) > 1) RETURN b",
+            "MATCH SHORTEST 1 (p = (a)--{1,}(b) WHERE length(p) > 1) RETURN b;",
+        ),
+        (
+            "MATCH SHORTEST 1 (p = ()--+() WHERE length(p) % 2 = 0) RETURN p",
+            "MATCH SHORTEST 1 (p = ()--{1,}() WHERE length(p) % 2 = 0) RETURN p;",
+        ),
+        (
+            "MATCH ANY SHORTEST (p = (a)-[r]->+(b)) RETURN p, r",
+            "MATCH ANY SHORTEST (p = (a)-[r]->{1,}(b)) RETURN p, r;",
+        ),
+        (
+            "MATCH ANY 2 (p = (a)--+(b)) RETURN p",
+            "MATCH ANY 2 (p = (a)--{1,}(b)) RETURN p;",
+        ),
+        (
+            "MATCH q = SHORTEST 1 (p = (a)--+(b)) RETURN p, q",
+            "MATCH q = SHORTEST 1 (p = (a)--{1,}(b)) RETURN p, q;",
+        ),
+        (
+            "MATCH SHORTEST 1 (p = ((a)-->(b))+) RETURN p",
+            "MATCH SHORTEST 1 (p = ((a)-->(b)){1,}) RETURN p;",
+        ),
+        (
+            "MATCH (a), (b) WHERE (a = b) RETURN a",
+            "MATCH (a), (b) WHERE (a = b) RETURN a;",
+        ),
+    ] {
+        let emitted = decypher::parse(query).unwrap().to_cypher();
+        check!(emitted == printed, "query: {query}");
+        roundtrip(printed);
+        #[cfg(feature = "hir")]
+        check!(decypher::analyze(query).is_ok(), "query: {query}");
+        #[cfg(feature = "hir")]
+        check!(
+            decypher::sema::analyze(&decypher::parse(query).unwrap()).is_ok(),
+            "query: {query}"
+        );
+    }
+    // Neo4j rejects these: "Sub-path assignment is currently not supported"
+    // and "Variable `p` already declared".
+    for query in [
+        "MATCH (p = (a)-->(b)) RETURN p",
+        "MATCH ALL (p = (a)--(b)) RETURN p",
+        "MATCH (:A)-[:S]->(:B) (p = ((a)-[r]->(b))+) RETURN 1",
+        "CREATE (p = (a)-[:R]->(b))",
+        "MATCH p = SHORTEST 1 (p = (a)--+(b)) RETURN p",
+        "MATCH SHORTEST 1 (p = (a)--+(b) WHERE length(q) > 1) RETURN p",
+    ] {
+        let printed = decypher::parse(query).unwrap().to_cypher();
+        roundtrip(&printed);
+        #[cfg(feature = "hir")]
+        check!(decypher::analyze(query).is_err(), "query: {query}");
+    }
+}

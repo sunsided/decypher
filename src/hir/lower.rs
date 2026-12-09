@@ -2088,34 +2088,49 @@ impl<'cfg> LoweringContext<'cfg> {
         self.lower_pattern_parts(&pattern.parts)
     }
 
-    /// Lowers pattern parts, binding each `p = …` path variable.
+    /// Binds the variable of a whole path (`p = …` or `(p = …)`) and records
+    /// it as a path variable.
+    fn bind_path_variable(&mut self, v: &crate::ast::names::Variable) -> BindingId {
+        let name = &v.name.name;
+        // A path created in a `FOREACH` body shadows names from outside the
+        // body (#242).
+        let id = if self.creating
+            && self.foreach_variable.is_some()
+            && !self.scope_stack.binds_innermost(name)
+        {
+            self.scope_stack.bind(
+                &mut self.arenas,
+                name,
+                BindingKind::PatternBound,
+                v.name.span,
+            )
+        } else {
+            self.bind_new(name, BindingKind::PatternBound, v.name.span)
+        };
+        self.path_variables.push(id);
+
+        id
+    }
+
+    /// Lowers pattern parts, binding each `p = …` path variable and the
+    /// subpath variable of parentheses around a whole path
+    /// (`SHORTEST 1 (p = …)`).
     fn lower_pattern_parts(&mut self, parts: &[crate::ast::pattern::PatternPart]) -> GraphPattern {
         let mut builder = PatternBuilder::default();
         for part in parts {
-            let binding = part.variable.as_ref().map(|v| {
-                let name = &v.name.name;
-                // A path created in a `FOREACH` body shadows names from
-                // outside the body (#242).
-                let id = if self.creating
-                    && self.foreach_variable.is_some()
-                    && !self.scope_stack.binds_innermost(name)
-                {
-                    self.scope_stack.bind(
-                        &mut self.arenas,
-                        name,
-                        BindingKind::PatternBound,
-                        v.name.span,
-                    )
-                } else {
-                    self.bind_new(name, BindingKind::PatternBound, v.name.span)
-                };
-                self.path_variables.push(id);
-                id
-            });
+            let binding = part.variable.as_ref().map(|v| self.bind_path_variable(v));
+            // Structural checks reject a subpath variable anywhere else.
+            let subpath_binding = match &part.anonymous.element {
+                PatternElement::Parenthesized {
+                    variable: Some(v), ..
+                } => Some(self.bind_path_variable(v)),
+                _ => None,
+            };
             let mark = builder.mark();
             self.lower_element_into(&part.anonymous.element, &mut builder);
             let selector = self.lower_path_selector(part.selector.as_ref());
             let mut path = builder.path_since(mark, binding, selector);
+            path.subpath_binding = subpath_binding;
             path.mode = part
                 .selector
                 .as_ref()
@@ -2143,6 +2158,7 @@ impl<'cfg> LoweringContext<'cfg> {
             PatternElement::Parenthesized {
                 element,
                 where_clause,
+                ..
             } => {
                 let ends = self.lower_element_into(element, builder);
                 // Lowered with the inline predicates, once every variable of
@@ -3291,6 +3307,7 @@ impl<'ast> PatternBuilder<'ast> {
     ) -> PathPattern {
         PathPattern {
             binding,
+            subpath_binding: None,
             selector,
             mode: None,
             nodes: (mark.nodes..self.pattern.nodes.len()).collect(),
@@ -3330,6 +3347,7 @@ fn as_quantified(element: &PatternElement) -> Option<(&PatternElement, &Quantifi
         PatternElement::Parenthesized {
             element,
             where_clause: None,
+            ..
         } => as_quantified(element),
         PatternElement::Parenthesized { .. } => None,
         PatternElement::Path { .. } | PatternElement::Sequence(_) => None,
