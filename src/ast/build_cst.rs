@@ -3846,9 +3846,9 @@ fn build_show_kind(k: ShowKind) -> Result<ast_c::ShowKind> {
     } else if first.starts_with("CONSTRAINT") {
         Ok(ast_c::ShowKind::Constraints)
     } else if first.starts_with("FUNCTION") {
-        Ok(ast_c::ShowKind::Functions)
+        Ok(ast_c::ShowKind::Functions(show_executable(&k)))
     } else if first.starts_with("PROCEDURE") {
-        Ok(ast_c::ShowKind::Procedures)
+        Ok(ast_c::ShowKind::Procedures(show_executable(&k)))
     } else if first == "DATABASES" {
         Ok(ast_c::ShowKind::Databases)
     } else if first == "DATABASE" {
@@ -3869,6 +3869,28 @@ fn build_show_kind(k: ShowKind) -> Result<ast_c::ShowKind> {
             notes: Vec::new(),
             source: None,
         })
+    }
+}
+
+/// The `EXECUTABLE [BY …]` of a `SHOW FUNCTIONS` or `SHOW PROCEDURES` kind,
+/// if one is written. The user name is the only `SYMBOLIC_NAME` child.
+fn show_executable(k: &ShowKind) -> Option<ast_c::ShowExecutable> {
+    let mut tokens = k
+        .syntax()
+        .children_with_tokens()
+        .filter_map(rowan::NodeOrToken::into_token);
+    tokens.find(|t| t.text().eq_ignore_ascii_case("EXECUTABLE"))?;
+    if let Some(name) = k.syntax().children().find_map(cst_c::SymbolicName::cast) {
+        return Some(ast_c::ShowExecutable::ByUser(ast_c::SymbolicName {
+            name: symbolic_name_text(&name),
+            span: span_of(name.syntax()),
+        }));
+    }
+
+    if tokens.any(|t| t.kind() == SyntaxKind::KW_BY) {
+        Some(ast_c::ShowExecutable::ByCurrentUser)
+    } else {
+        Some(ast_c::ShowExecutable::Executable)
     }
 }
 

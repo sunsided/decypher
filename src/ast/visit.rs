@@ -2659,10 +2659,14 @@ pub fn walk_drop_constraint<'ast, V: Visit<'ast>>(v: &mut V, node: &'ast DropCon
     walk_command_name(v, &node.name);
 }
 
-/// Visits the database name of `SHOW DATABASE name`, if one is written.
+/// Visits the database name of `SHOW DATABASE name` or the user name of
+/// `EXECUTABLE BY name`, if one is written.
 pub fn walk_show_kind<'ast, V: Visit<'ast>>(v: &mut V, node: &'ast ShowKind) {
-    if let ShowKind::Database(Some(name)) = node {
-        walk_command_name(v, name);
+    match node {
+        ShowKind::Database(Some(name)) => walk_command_name(v, name),
+        ShowKind::Functions(Some(ShowExecutable::ByUser(user)))
+        | ShowKind::Procedures(Some(ShowExecutable::ByUser(user))) => v.visit_symbolic_name(user),
+        _ => {}
     }
 }
 
@@ -2870,8 +2874,11 @@ pub fn walk_drop_constraint_mut<V: VisitMut>(v: &mut V, node: &mut DropConstrain
 }
 
 pub fn walk_show_mut<V: VisitMut>(v: &mut V, node: &mut Show) {
-    if let ShowKind::Database(Some(name)) = &mut node.kind {
-        walk_command_name_mut(v, name);
+    match &mut node.kind {
+        ShowKind::Database(Some(name)) => walk_command_name_mut(v, name),
+        ShowKind::Functions(Some(ShowExecutable::ByUser(user)))
+        | ShowKind::Procedures(Some(ShowExecutable::ByUser(user))) => v.visit_symbolic_name(user),
+        _ => {}
     }
     if let Some(ys) = &mut node.yield_items {
         v.visit_show_yield_spec_mut(ys);
