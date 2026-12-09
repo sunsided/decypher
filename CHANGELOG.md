@@ -8,6 +8,30 @@ are marked **Breaking** below.
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-10
+
+Closes the parser gaps found by running the Cypher 25 listings of the Neo4j
+manual through `decypher`. It adds vector index filter properties (`WITH
+[n.p]`), the chronological comparisons `IS [NOT] BEFORE`, `AFTER`, `SAME
+INSTANT` and `SAME REPRESENTATION`, query annotations (`@Name(…)`), subpath
+variables and selectors in parenthesized paths, and composable `SHOW`: `SHOW
+… YIELD` as a clause inside a query or a subquery body, after `USE`, with
+`WHERE`, `EXECUTABLE BY` and `ORDER BY` / `SKIP` / `LIMIT`. Names such as
+`order`, `skip`, `limit` and `all` now read as variables where Neo4j reads
+them so. Bounds and integer literals follow Neo4j: a leading zero (`017`) is
+an error, and quantifier bounds and path counts reach `i64::MAX`. Scoping
+follows Neo4j 2026.x for `LET`, `FOREACH`, `LOAD CSV` and an importing `WITH
+*` in `CALL { … }`. The Neo4j oracle now also checks the `analyze` tests and
+test queries written with escapes.
+
+The chronological comparisons and query annotations are taken from the
+manual (Neo4j 2026.11 and 2026.12); no released server accepts them yet.
+
+New AST and HIR variants and fields are marked **Breaking** below; the
+largest are `ReadingClause::Show`, `QueryClause::Annotation`,
+`Expression::Chronological`, the `PatternElement::Parenthesized` fields and
+the `u64` bounds in the HIR.
+
 ### Added
 
 - `CREATE VECTOR INDEX … ON n.e WITH [n.p, …]` parses the additional filter
@@ -1274,7 +1298,8 @@ versioning from here on, so there are no breaking changes within 0.2.x
 See the [GitHub releases](https://github.com/sunsided/decypher/releases) for
 0.2.0-alpha.6 and earlier.
 
-[Unreleased]: https://github.com/sunsided/decypher/compare/v0.5.0...HEAD
+[Unreleased]: https://github.com/sunsided/decypher/compare/v0.6.0...HEAD
+[0.6.0]: https://github.com/sunsided/decypher/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/sunsided/decypher/compare/v0.4.2...v0.5.0
 [0.4.2]: https://github.com/sunsided/decypher/compare/v0.4.1...v0.4.2
 [0.4.1]: https://github.com/sunsided/decypher/compare/v0.4.0...v0.4.1

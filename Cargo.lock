@@ -140,7 +140,7 @@ dependencies = [
 
 [[package]]
 name = "decypher"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "assert2",
  "miette",
@@ -153,7 +153,7 @@ dependencies = [
 
 [[package]]
 name = "decypher-wasm"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "decypher",
  "serde",
