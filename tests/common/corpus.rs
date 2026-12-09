@@ -18,8 +18,7 @@ pub fn suite_queries(source: &str) -> Vec<String> {
 }
 
 /// The string literals of `tests/roundtrip.rs` that parse: the schema
-/// commands, `SHOW` and `CALL` forms that the suites lack. A literal with an
-/// escape is skipped, as its source text differs from its value.
+/// commands, `SHOW` and `CALL` forms that the suites lack.
 pub fn roundtrip_queries() -> Vec<String> {
     string_literal_queries(include_str!("../roundtrip.rs"))
 }
@@ -40,22 +39,21 @@ pub fn analyzer_test_queries() -> Vec<String> {
     .collect()
 }
 
-/// The string literals of the Rust `source` that parse, skipping those with
-/// an escape, as their source text differs from their value. Comments and
-/// character literals (`'"'`) are skipped, so their quotes do not shift
-/// which text counts as a literal.
+/// The values of the string literals of the Rust `source` that parse.
+/// Comments and character literals (`'"'`) are skipped, so their quotes do
+/// not shift which text counts as a literal.
 fn string_literal_queries(source: &str) -> Vec<String> {
     rust_string_literals(source)
         .into_iter()
-        .filter(|s| !s.contains('\\') && decypher::parse(*s).is_ok())
-        .map(str::to_string)
+        .filter(|s| decypher::parse(s).is_ok())
         .collect()
 }
 
-/// The raw text of every string literal of the Rust `source`, `r#"…"#` ones
-/// included. A shortcut that is enough for test files: no block comments,
-/// byte strings or nested raw-string hashes beyond what is written.
-fn rust_string_literals(source: &str) -> Vec<&str> {
+/// The value of every string literal of the Rust `source`: the text of a
+/// `r#"…"#` one, the [unescaped](unescape) text of a `"…"` one. A shortcut
+/// that is enough for test files: no block comments, byte strings or nested
+/// raw-string hashes beyond what is written.
+fn rust_string_literals(source: &str) -> Vec<String> {
     let bytes = source.as_bytes();
     let mut literals = Vec::new();
     let mut i = 0;
@@ -92,7 +90,7 @@ fn rust_string_literals(source: &str) -> Vec<&str> {
                 let close = format!("\"{}", "#".repeat(hashes));
                 let body = open + 1;
                 let len = source[body..].find(&close).unwrap_or(source.len() - body);
-                literals.push(&source[body..body + len]);
+                literals.push(source[body..body + len].to_string());
                 i = body + len + close.len();
             }
             b'"' => {
@@ -101,13 +99,71 @@ fn rust_string_literals(source: &str) -> Vec<&str> {
                 while j < bytes.len() && bytes[j] != b'"' {
                     j += if bytes[j] == b'\\' { 2 } else { 1 };
                 }
-                literals.push(&source[body..j.min(bytes.len())]);
+                literals.push(unescape(&source[body..j.min(bytes.len())]));
                 i = j + 1;
             }
             _ => i += 1,
         }
     }
     literals
+}
+
+/// The value of a `"…"` literal with the source text `body`, decoded the
+/// way rustc does: a `\` line continuation drops the newline and the
+/// leading whitespace of the next line. The test files compile, so every
+/// escape is valid.
+fn unescape(body: &str) -> String {
+    let mut value = String::with_capacity(body.len());
+    let mut chars = body.chars();
+    while let Some(c) = chars.next() {
+        if c != '\\' {
+            value.push(c);
+            continue;
+        }
+
+        match chars.next() {
+            Some('\n') => {
+                chars = chars
+                    .as_str()
+                    .trim_start_matches([' ', '\t', '\n', '\r'])
+                    .chars()
+            }
+            Some('n') => value.push('\n'),
+            Some('r') => value.push('\r'),
+            Some('t') => value.push('\t'),
+            Some('0') => value.push('\0'),
+            Some('x') => value.push(hex_escape(&mut chars, 2)),
+            Some('u') => {
+                let digits = chars.as_str().find('}').expect("`\\u{…}` is closed");
+                chars.next();
+                value.push(hex_escape(&mut chars, digits - 1));
+                chars.next();
+            }
+            // `\\`, `\"` and `\'` stand for the character itself.
+            Some(other) => value.push(other),
+            None => {}
+        }
+    }
+
+    value
+}
+
+/// Consumes the next `len` characters of `chars`, hexadecimal digits and
+/// `_` separators, and returns the character with that code.
+fn hex_escape(chars: &mut std::str::Chars<'_>, len: usize) -> char {
+    let digits: String = chars.take(len).filter(|&c| c != '_').collect();
+    u32::from_str_radix(&digits, 16)
+        .ok()
+        .and_then(char::from_u32)
+        .expect("the escape is a valid character code")
+}
+
+/// [`unescape`] decodes continuations and escapes as rustc does.
+#[test]
+fn unescape_decodes_like_rustc() {
+    let source = "MATCH (n) \\\n         RETURN \\\"a\\\\b\\'\\n\\t\\u{41}\\x42\\\"";
+    let value = "MATCH (n) RETURN \"a\\b'\n\tAB\"";
+    assert_eq!(unescape(source), value);
 }
 
 /// The source text of every query in the openCypher TCK projection
