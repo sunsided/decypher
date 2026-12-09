@@ -480,6 +480,15 @@ impl<'ast> Visit<'ast> for StructureChecker<'_> {
     fn visit_pattern_element(&mut self, node: &'ast PatternElement) {
         match node {
             PatternElement::Sequence(elements) => self.check_juxtaposition(elements),
+            PatternElement::Parenthesized {
+                selector: Some(selector),
+                ..
+            } => {
+                self.errors.push(StructuralError::InvalidPattern {
+                    reason: "a path selector or path mode cannot be inside a parenthesized path",
+                    span: selector.span,
+                });
+            }
             PatternElement::Quantified { element, span, .. }
                 if relationships(element).is_empty() =>
             {
@@ -832,13 +841,10 @@ fn subpath_variables(element: &PatternElement) -> Vec<&crate::ast::names::Variab
     }
 }
 
-/// Whether `element` is a quantified path pattern.
+/// Whether `element` is a quantified path pattern. A parenthesized path
+/// around one is not: Neo4j does not juxtapose `(((a)-->(b))+ WHERE …)`.
 fn is_quantified(element: &PatternElement) -> bool {
-    match element {
-        PatternElement::Quantified { .. } => true,
-        PatternElement::Parenthesized { element: inner, .. } => is_quantified(inner),
-        PatternElement::Path { .. } | PatternElement::Sequence(_) => false,
-    }
+    matches!(element, PatternElement::Quantified { .. })
 }
 
 /// The span of the start of `element`: its first node, or the whole

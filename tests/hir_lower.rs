@@ -4962,7 +4962,8 @@ fn analyze_binds_subpath_variable() {
 ///
 /// Unit: `analyze()` / `sema::analyze()`
 /// Precondition: No selector, `ALL`, a path mode only, a juxtaposed element,
-///               a quantified group, and `CREATE`.
+///               a quantified group, `CREATE`, and plain parentheses
+///               around the variable's group (#273).
 /// Expectation: Each fails with `InvalidPattern` at the variable.
 #[test]
 fn analyze_rejects_unsupported_subpath_variables() {
@@ -4974,6 +4975,7 @@ fn analyze_rejects_unsupported_subpath_variables() {
         "MATCH (:A)-[:S]->(:B) (p = ((a)-[r]->(b))+) RETURN 1",
         "MATCH SHORTEST 1 (p = (a)-->(b))+ RETURN 1",
         "CREATE (p = (a)-[:R]->(b))",
+        "MATCH SHORTEST 1 ((p = (a)--+(b))) RETURN p",
     ] {
         let err = analyze(query).unwrap_err();
         check!(
@@ -5055,5 +5057,61 @@ fn analyze_chronological_comparison() {
             assert_integer_literal(&hir, *rhs, 2);
         }
         other => panic!("expected a chronological comparison, got {other:?}"),
+    }
+}
+
+/// Juxtaposed elements inside parentheses form the one path the subpath
+/// variable names (#273).
+///
+/// Unit: `analyze()`
+/// Precondition: `SHORTEST 1 (p = (a) (()--())+ (b))`, which Neo4j accepts.
+/// Expectation: One path with `p` as its subpath variable.
+#[test]
+fn analyze_lowers_juxtaposed_elements_in_parentheses() {
+    let hir = analyze("MATCH SHORTEST 1 (p = (a) (()--())+ (b)) RETURN p").expect("query is valid");
+    let m = find_match_operation(&hir.parts[0].operations);
+    let [path] = m.pattern.paths.as_slice() else {
+        panic!("expected one path, got {:?}", m.pattern.paths);
+    };
+    let Some(p) = path.subpath_binding else {
+        panic!("expected a subpath binding, got {path:?}");
+    };
+
+    check!(hir.arenas.bindings.get(p).name == "p");
+}
+
+/// A path selector or path mode inside parentheses parses, as in Neo4j's
+/// grammar, and is reported, as Neo4j does (#273).
+///
+/// Unit: `analyze()` / `sema::analyze()`
+/// Precondition: `SHORTEST 1`, `ANY`, `ALL` and `ACYCLIC` inside the
+///               parentheses of a path, also after a subpath variable,
+///               under an outer selector and juxtaposed.
+/// Expectation: Each fails with `InvalidPattern` at the inner selector.
+#[test]
+fn analyze_rejects_selectors_in_parenthesized_paths() {
+    use decypher::ErrorKind;
+    for (query, selector) in [
+        ("MATCH (SHORTEST 1 (a)--+(b)) RETURN 1", "SHORTEST 1"),
+        ("MATCH (ANY (a)--+(b)) RETURN 1", "ANY"),
+        ("MATCH (ALL (a)--(b)) RETURN 1", "ALL"),
+        ("MATCH (ACYCLIC (a)--+(b)) RETURN 1", "ACYCLIC"),
+        ("MATCH (p = SHORTEST 1 (a)--+(b)) RETURN 1", "SHORTEST 1"),
+        (
+            "MATCH SHORTEST 1 (SHORTEST 1 (a)--+(b)) RETURN 1",
+            "SHORTEST 1",
+        ),
+    ] {
+        let sema = decypher::sema::analyze(&decypher::parse(query).unwrap()).unwrap_err();
+        check!(
+            sema.errors
+                .iter()
+                .any(|e| matches!(e.kind, ErrorKind::InvalidPattern { .. })
+                    && query[e.span.start..e.span.end].trim_end() == selector
+                    && e.span.start > query.find('(').unwrap_or_default()),
+            "query: {query}, sema got: {:?}",
+            sema.errors
+        );
+        check!(analyze(query).is_err(), "query: {query}");
     }
 }
