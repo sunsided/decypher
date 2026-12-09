@@ -616,7 +616,8 @@ fn test_incomplete_clauses_are_rejected() {
 /// Schema commands that would lose their meaning are reported (#164).
 ///
 /// Unit: `parse()`
-/// Precondition: `SHOW` kinds without an AST, `ON EACH` on a range index, a
+/// Precondition: `SHOW` kinds without an AST, `ON EACH` on a range index,
+///               `WITH [properties]` on a non-vector index or misplaced, a
 ///               pattern without a variable.
 /// Expectation: `Unsupported`, `InvalidClauseComposition`, and a syntax
 ///              error, instead of a different command.
@@ -633,6 +634,20 @@ fn test_schema_commands_that_would_lose_meaning() {
         err.kind,
         ErrorKind::InvalidClauseComposition { .. }
     ));
+    for query in [
+        "CREATE INDEX i FOR (n:A) ON n.x WITH [n.y]",
+        "CREATE TEXT INDEX i FOR (n:A) ON n.x WITH [n.y]",
+    ] {
+        let err = parse(query).unwrap_err();
+        check!(
+            matches!(err.kind, ErrorKind::InvalidClauseComposition { .. }),
+            "query: {query}"
+        );
+        check!(&query[err.span.start..err.span.end] == "WITH [n.y]");
+    }
+    check!(parse("CREATE VECTOR INDEX i FOR (n:A) ON n.x WITH []").is_err());
+    check!(parse("CREATE VECTOR INDEX i FOR (n:A) ON n.x WITH n.y").is_err());
+    check!(parse("CREATE VECTOR INDEX i FOR (n:A) ON n.x OPTIONS {} WITH [n.y]").is_err());
     check!(parse("CREATE INDEX FOR (:A) ON (n.x)").is_err());
     check!(parse("CREATE CONSTRAINT FOR (n:A) REQUIRE n.x").is_err());
 }

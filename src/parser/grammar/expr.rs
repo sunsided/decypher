@@ -4548,8 +4548,9 @@ pub(crate) fn at_create_index(p: &Parser) -> bool {
 }
 
 /// `CREATE [kind] INDEX [name] [IF NOT EXISTS] FOR pattern ON properties
-/// [OPTIONS map]` (Neo4j's `createIndex`, `createFulltextIndex` and
-/// `createLookupIndex`). The properties are `(n.a, n.b)`, `n.a`,
+/// [WITH [properties]] [OPTIONS map]` (Neo4j's `createIndex`,
+/// `createVectorIndex`, `createFulltextIndex` and `createLookupIndex`). The
+/// properties are `(n.a, n.b)`, `n.a`,
 /// `EACH [n.a, n.b]` (full-text) or `EACH labels(n)` / `EACH type(r)`
 /// (token lookup).
 fn parse_create_index(p: &mut Parser) {
@@ -4608,8 +4609,33 @@ fn parse_create_index(p: &mut Parser) {
     }
     p.builder.finish_node();
     p.skip_trivia();
+    parse_index_with_properties(p);
     parse_options(p);
     p.builder.finish_node();
+}
+
+/// `WITH [n.a, n.b]`, the additional filter properties of a Cypher 25
+/// vector index (Neo4j's `withProperties`), if present. It is parsed for
+/// every index kind; the AST builder rejects it on other kinds.
+fn parse_index_with_properties(p: &mut Parser) {
+    if !p.at_keyword(SyntaxKind::KW_WITH) {
+        return;
+    }
+    p.start_node(SyntaxKind::INDEX_WITH_PROPERTIES);
+    p.bump(); // WITH
+    p.skip_trivia();
+    p.expect(SyntaxKind::L_BRACKET);
+    p.skip_trivia();
+    expr_bp(p, Prec::MIN);
+    p.skip_trivia();
+    while p.eat(SyntaxKind::COMMA) {
+        p.skip_trivia();
+        expr_bp(p, Prec::MIN);
+        p.skip_trivia();
+    }
+    p.expect(SyntaxKind::R_BRACKET);
+    p.builder.finish_node();
+    p.skip_trivia();
 }
 
 /// The optional name of an index or constraint and `IF NOT EXISTS`, in this

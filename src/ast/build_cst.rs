@@ -3595,12 +3595,40 @@ fn build_create_index(c: cst_c::schema_cst::CreateIndex) -> Result<ast_c::Create
             source: None,
         });
     }
+
+    let with_properties = c
+        .syntax()
+        .children()
+        .find(|n| n.kind() == SyntaxKind::INDEX_WITH_PROPERTIES);
+    if let Some(with) = &with_properties
+        && kind != Some(ast_c::IndexKind::Vector)
+    {
+        return Err(CypherError {
+            kind: ErrorKind::InvalidClauseComposition {
+                reason: "WITH [properties] is only allowed for VECTOR indexes",
+            },
+            span: span_of(with),
+            source_label: None,
+            notes: Vec::new(),
+            source: None,
+        });
+    }
+
     Ok(ast_c::CreateIndex {
         kind,
         name: command_name(c.name())?,
         if_not_exists: c.if_not_exists(),
         pattern,
         properties: schema_properties(c.syntax())?,
+        with_properties: with_properties
+            .map(|with| {
+                expressions::comma_separated_exprs(&with)
+                    .into_iter()
+                    .map(build_expression)
+                    .collect()
+            })
+            .transpose()?
+            .unwrap_or_default(),
         options: schema_options(c.syntax())?,
         span: sp,
     })

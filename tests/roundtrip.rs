@@ -3883,3 +3883,33 @@ fn rt_extended_when_type_test_forms() {
         roundtrip(expected);
     }
 }
+
+/// Round-trip `rt vector index with properties`: a Cypher 25 vector index
+/// lists additional filter properties after `WITH`.
+///
+/// Unit: `ToCypher::to_cypher` / `parse`
+/// Precondition: `WITH [n.p]` on a node and a relationship vector index, with
+///               several properties, multiple labels, and before `OPTIONS`.
+/// Expectation: Each prints with the indexed property in parentheses and
+///              round-trips.
+#[test]
+fn rt_vector_index_with_properties() {
+    for (query, printed) in [
+        (
+            "CREATE VECTOR INDEX i FOR (n:A) ON n.e WITH [n.p]",
+            "CREATE VECTOR INDEX i FOR (n:A) ON (n.e) WITH [n.p];",
+        ),
+        (
+            "CREATE VECTOR INDEX i IF NOT EXISTS FOR (n:A|B) ON n.e WITH [n.p, n.q] OPTIONS {}",
+            "CREATE VECTOR INDEX i IF NOT EXISTS FOR (n:A|B) ON (n.e) WITH [n.p, n.q] OPTIONS {};",
+        ),
+        (
+            "CREATE VECTOR INDEX FOR ()-[r:R]-() ON r.e WITH [r.p]",
+            "CREATE VECTOR INDEX FOR ()-[r:R]-() ON (r.e) WITH [r.p];",
+        ),
+    ] {
+        let emitted = decypher::parse(query).unwrap().to_cypher();
+        check!(emitted == printed, "query: {query}");
+        roundtrip(printed);
+    }
+}
