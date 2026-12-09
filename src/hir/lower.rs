@@ -600,6 +600,8 @@ impl<'cfg> LoweringContext<'cfg> {
             match clause {
                 QueryClause::Reading(rc) => self.lower_reading_clause(rc),
                 QueryClause::Updating(uc) => self.lower_updating_clause(uc),
+                // Metadata for tools; it does not change what the query does.
+                QueryClause::Annotation(_) => {}
             }
         }
     }

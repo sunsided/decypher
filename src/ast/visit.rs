@@ -523,6 +523,9 @@ pub trait Visit<'ast> {
         walk_load_csv(self, node)
     }
     fn visit_finish(&mut self, _node: &'ast Finish) {}
+    /// Visits a query annotation. Its values are literals that do not
+    /// affect the query, so the default visits nothing inside.
+    fn visit_annotation(&mut self, _node: &'ast Annotation) {}
     fn visit_show_yield_spec(&mut self, node: &'ast ShowYieldSpec)
     where
         Self: Sized,
@@ -1024,6 +1027,9 @@ pub trait VisitMut {
         walk_load_csv_mut(self, node)
     }
     fn visit_finish_mut(&mut self, _node: &mut Finish) {}
+    /// Visits a query annotation (mutable). Its values are literals that do
+    /// not affect the query, so the default visits nothing inside.
+    fn visit_annotation_mut(&mut self, _node: &mut Annotation) {}
     fn visit_show_yield_spec_mut(&mut self, node: &mut ShowYieldSpec)
     where
         Self: Sized,
@@ -1080,6 +1086,7 @@ pub(crate) fn walk_query_clauses<'ast, V: Visit<'ast>>(v: &mut V, clauses: &'ast
             QueryClause::Updating(UpdatingClause::Set(s)) => v.visit_set(s),
             QueryClause::Updating(UpdatingClause::Remove(r)) => v.visit_remove(r),
             QueryClause::Updating(UpdatingClause::Foreach(f)) => v.visit_foreach(f),
+            QueryClause::Annotation(a) => v.visit_annotation(a),
         }
     }
 }
@@ -1836,6 +1843,7 @@ fn walk_query_clauses_mut<V: VisitMut>(v: &mut V, clauses: &mut [QueryClause]) {
             QueryClause::Updating(UpdatingClause::Set(s)) => v.visit_set(s),
             QueryClause::Updating(UpdatingClause::Remove(r)) => v.visit_remove(r),
             QueryClause::Updating(UpdatingClause::Foreach(f)) => v.visit_foreach_mut(f),
+            QueryClause::Annotation(a) => v.visit_annotation_mut(a),
         }
     }
 }

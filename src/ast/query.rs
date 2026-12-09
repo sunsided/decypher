@@ -8,8 +8,8 @@
 //! command, or a `USE` clause.
 
 use crate::ast::clause::{
-    Create, Delete, Finish, Foreach, LoadCsv, Match, Merge, ProjectionItem, Remove, Return, Set,
-    Unwind, With,
+    Annotation, Create, Delete, Finish, Foreach, LoadCsv, Match, Merge, ProjectionItem, Remove,
+    Return, Set, Unwind, With,
 };
 use crate::ast::expr::Expression;
 use crate::ast::names::{SymbolicName, Variable};
@@ -168,6 +168,10 @@ pub enum QueryClause {
     Reading(ReadingClause),
     /// `CREATE`, `MERGE`, `SET`, `REMOVE`, `DELETE`, `FOREACH`.
     Updating(UpdatingClause),
+    /// A query annotation, `@Name(…)` (Neo4j 2026.12). It stands before the
+    /// next clause of the list, or before the `WITH`, `RETURN` or `FINISH`
+    /// that follows the list when it is the last entry.
+    Annotation(Annotation),
 }
 
 /// A reading clause that introduces or filters graph data without writing.
@@ -297,7 +301,12 @@ fn importing_with(query: &SingleQuery) -> Option<&With> {
     };
     mp.parts
         .first()
-        .filter(|part| part.clauses.is_empty())
+        // An annotation before the `WITH` does not make it non-importing.
+        .filter(|part| {
+            part.clauses
+                .iter()
+                .all(|c| matches!(c, QueryClause::Annotation(_)))
+        })
         .map(|part| &part.with)
         .filter(|w| w.star || w.items.iter().any(|item| direct_reference(item).is_some()))
 }

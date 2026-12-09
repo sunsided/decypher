@@ -2699,8 +2699,64 @@ pub fn parse_clause(p: &mut Parser) {
         SyntaxKind::KW_USE => parse_use_clause(p),
         SyntaxKind::KW_LOAD => parse_load_csv_clause(p),
         SyntaxKind::KW_FINISH => parse_finish_clause(p),
+        SyntaxKind::AT => parse_annotation(p),
         _ => {}
     }
+}
+
+/// A query annotation, `@Name([argument, …])` (Neo4j 2026.12), in an
+/// `ANNOTATION` node. An argument is a value or `name: value`; the AST
+/// builder checks that the values are literals. A clause must follow.
+fn parse_annotation(p: &mut Parser) {
+    p.start_node(SyntaxKind::ANNOTATION);
+    p.bump(); // @
+    p.skip_trivia();
+    parse_annotation_name(p);
+    p.skip_trivia();
+    p.expect(SyntaxKind::L_PAREN);
+    p.skip_trivia();
+    if !p.at(SyntaxKind::R_PAREN) {
+        parse_annotation_argument(p);
+        while p.eat(SyntaxKind::COMMA) {
+            p.skip_trivia();
+            parse_annotation_argument(p);
+        }
+    }
+    p.expect(SyntaxKind::R_PAREN);
+    p.builder.finish_node();
+    p.skip_trivia();
+    if !p.is_clause_start() {
+        p.error_here(&[Expected::Category(Cow::Borrowed(
+            "clause after an annotation",
+        ))]);
+    }
+}
+
+/// The name of an annotation or of one of its arguments, as a
+/// `SYMBOLIC_NAME` node; keywords are names too.
+fn parse_annotation_name(p: &mut Parser) {
+    if at_name(p) {
+        p.start_node(SyntaxKind::SYMBOLIC_NAME);
+        p.bump();
+        p.builder.finish_node();
+    } else {
+        p.error_here(&[Expected::Category(Cow::Borrowed("annotation name"))]);
+    }
+}
+
+/// One argument of a query annotation, `[name:] value`, in an
+/// `ANNOTATION_ARGUMENT` node.
+fn parse_annotation_argument(p: &mut Parser) {
+    p.start_node(SyntaxKind::ANNOTATION_ARGUMENT);
+    if at_name(p) && p.peek_next_non_trivia() == Some(SyntaxKind::COLON) {
+        parse_annotation_name(p);
+        p.skip_trivia();
+        p.bump(); // :
+        p.skip_trivia();
+    }
+    expr_bp(p, Prec::MIN);
+    p.builder.finish_node();
+    p.skip_trivia();
 }
 
 fn parse_match_clause(p: &mut Parser) {

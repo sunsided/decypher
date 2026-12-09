@@ -1361,3 +1361,46 @@ fn test_rejects_what_neither_opencypher_nor_neo4j_accepts() {
         check!(parse(neighbour).is_ok(), "neighbour: {neighbour}");
     }
 }
+
+/// Malformed and misplaced query annotations are reported.
+///
+/// Unit: `parse()`
+/// Precondition: The manual's invalid annotations (duplicate argument names,
+///               a nested map, an expression, an annotation inside a
+///               pattern), `null`, several arguments not all named, and an
+///               annotation at the end, before `USE` or before `SHOW`.
+/// Expectation: Each is an error; the value rules give
+///              `InvalidClauseComposition` starting at the offending value.
+#[test]
+fn test_invalid_query_annotations() {
+    for (query, at) in [
+        (
+            "@Config(timeout: 100, timeout: 200)\nMATCH (n:Label)\nRETURN n",
+            "200",
+        ),
+        (
+            "@Meta(details: {owner: \"DevOps\", nested: {level: 2}})\nMATCH (n:Label)\nRETURN n",
+            "{level: 2}",
+        ),
+        ("MATCH (u:User)\n@Log(u.name)\nRETURN u", "u.name"),
+        ("@Note(null) RETURN 1", "null"),
+        ("@Note([1, null]) RETURN 1", "null"),
+        ("@Note(1, x: 2) RETURN 1", "1"),
+    ] {
+        let err = parse(query).unwrap_err();
+        check!(
+            matches!(err.kind, ErrorKind::InvalidClauseComposition { .. }),
+            "query: {query}, error: {err}"
+        );
+        check!(query[err.span.start..].starts_with(at), "query: {query}");
+    }
+    for query in [
+        "MATCH (@Node(label: \"TEST\", properties: {}) n:Label)\nRETURN n",
+        "MATCH (n) RETURN n @Late()",
+        "@Early() USE neo4j MATCH (n) RETURN n",
+        "@Early() SHOW INDEXES",
+        "@Early()",
+    ] {
+        check!(parse(query).is_err(), "query: {query}");
+    }
+}
