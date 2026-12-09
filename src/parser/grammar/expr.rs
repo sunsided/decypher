@@ -5119,6 +5119,9 @@ fn parse_drop_schema_name(p: &mut Parser) {
 
 // ── SHOW clause ─────────────────────────────────────────────────
 
+/// `SHOW kind [YIELD … [RETURN …] | WHERE expr]` (Neo4j's `showCommandYield`).
+/// A `RETURN` comes only after `YIELD`. A `WHERE` without `YIELD` is a
+/// direct child of the `SHOW_CLAUSE` node.
 fn parse_show_clause(p: &mut Parser) {
     p.start_node(SyntaxKind::SHOW_CLAUSE);
     p.bump(); // SHOW
@@ -5126,15 +5129,17 @@ fn parse_show_clause(p: &mut Parser) {
     // SHOW kind: INDEXES, CONSTRAINTS, DATABASES, PROCEDURES, FUNCTIONS, etc.
     parse_show_kind(p);
     p.skip_trivia();
-    // Optional YIELD
     if p.at(SyntaxKind::KW_YIELD) {
         p.bump();
         p.skip_trivia();
         parse_show_yield(p);
-    }
-    // Optional trailing RETURN <projection>
-    if p.at(SyntaxKind::KW_RETURN) {
-        parse_return_clause(p);
+        if p.at(SyntaxKind::KW_RETURN) {
+            parse_return_clause(p);
+        }
+    } else if p.at(SyntaxKind::KW_WHERE) {
+        p.bump();
+        p.skip_trivia();
+        expr_bp(p, Prec::MIN);
     }
     p.builder.finish_node();
 }

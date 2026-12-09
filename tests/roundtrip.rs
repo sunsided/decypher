@@ -3884,6 +3884,56 @@ fn rt_extended_when_type_test_forms() {
     }
 }
 
+/// Round-trip `rt show where`: a `SHOW` command takes a `WHERE` filter
+/// without `YIELD` (Neo4j's `showCommandYield`).
+///
+/// Unit: `ToCypher::to_cypher` / `parse`
+/// Precondition: `WHERE` after each modelled `SHOW` kind, and after `YIELD`.
+/// Expectation: Each prints as written, keeps its filter in
+///              `Show::where_clause` and round-trips. `RETURN` or `YIELD`
+///              after a bare `WHERE`, and `RETURN` without `YIELD`, are
+///              errors, as in Neo4j.
+#[test]
+fn rt_show_where() {
+    use decypher::ast::QueryBody;
+    for query in [
+        "SHOW INDEXES WHERE name = 'x';",
+        "SHOW INDEXES WHERE owningConstraint IS NOT NULL;",
+        "SHOW CONSTRAINTS WHERE ownedIndex IS NOT NULL;",
+        "SHOW FUNCTIONS WHERE name = 'abs';",
+        "SHOW PROCEDURES WHERE name STARTS WITH 'db.';",
+        "SHOW DATABASES WHERE name = 'neo4j';",
+        "SHOW DATABASE neo4j WHERE name = 'neo4j';",
+        "SHOW DATABASE WHERE name = 'neo4j';",
+        "SHOW INDEXES YIELD name WHERE name = 'x' RETURN name;",
+    ] {
+        let parsed = decypher::parse(query).unwrap();
+        check!(
+            matches!(
+                parsed.statements.as_slice(),
+                [decypher::ast::Statement {
+                    body: QueryBody::Show(decypher::ast::schema::Show {
+                        where_clause: Some(_),
+                        ..
+                    }),
+                    ..
+                }]
+            ),
+            "query: {query}"
+        );
+        check!(parsed.to_cypher() == query, "query: {query}");
+        roundtrip(query);
+    }
+    for query in [
+        "SHOW INDEXES WHERE name = 'x' RETURN name",
+        "SHOW INDEXES WHERE name = 'x' YIELD name",
+        "SHOW INDEXES RETURN name",
+        "SHOW FUNCTIONS WHERE",
+    ] {
+        check!(decypher::parse(query).is_err(), "query: {query}");
+    }
+}
+
 /// Bounds take digit separators, and a variable-length range keeps the
 /// hexadecimal and octal bounds of openCypher's `RangeLiteral` (#251).
 ///

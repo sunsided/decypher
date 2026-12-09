@@ -644,6 +644,9 @@ fn build_query_parts(clauses: Vec<Clause>, lenient: bool) -> Result<ast_c::Singl
                 body = Some(ast_c::SinglePartBody::Return(build_return(r)?));
             }
             Clause::Finish(f) => body = Some(ast_c::SinglePartBody::Finish(build_finish(f)?)),
+            // A `SHOW` command with other clauses (Cypher 25's composable
+            // `SHOW`) has no AST; it used to be dropped without an error.
+            Clause::Show(s) => return Err(composed_show(&s)),
             _ => {}
         }
     }
@@ -3808,6 +3811,20 @@ fn build_drop_constraint(d: cst_c::schema_cst::DropConstraint) -> Result<ast_c::
     })
 }
 
+/// The error for a `SHOW` command that other clauses follow or precede
+/// (`SHOW INDEXES RETURN name`, `SHOW FUNCTIONS YIELD name WITH …`).
+fn composed_show(c: &ShowClause) -> CypherError {
+    CypherError {
+        kind: ErrorKind::Unsupported {
+            production: std::borrow::Cow::Borrowed("SHOW combined with other clauses"),
+        },
+        span: span_of(c.syntax()),
+        source_label: None,
+        notes: Vec::new(),
+        source: None,
+    }
+}
+
 fn build_show(c: ShowClause) -> Result<ast_c::Show> {
     let sp = span_of(c.syntax());
     let kind = c
@@ -3848,6 +3865,7 @@ fn build_show(c: ShowClause) -> Result<ast_c::Show> {
     let where_clause = c
         .show_return()
         .and_then(|sr| sr.where_expr())
+        .or_else(|| c.where_expr())
         .map(build_expression)
         .transpose()?;
     let ret_clause = c.return_clause().map(build_return_body).transpose()?;

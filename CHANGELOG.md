@@ -73,6 +73,10 @@ are marked **Breaking** below.
   `ALL` is the default of `DISTINCT`. As in Neo4j, it is the modifier also
   before a sign: `count(all + 1)` counts `+1`. A variable named `all` is
   printed with backticks, so that `f(all)` does not read back as `f()` (#256).
+- `SHOW INDEXES`, `CONSTRAINTS`, `FUNCTIONS`, `PROCEDURES`, `DATABASES` and
+  `DATABASE` take a `WHERE` filter without `YIELD`
+  (`SHOW INDEXES WHERE name = 'x'`), as in Neo4j. A `RETURN` without `YIELD`
+  (`SHOW INDEXES RETURN name`) is rejected, as in Neo4j (#257).
 
 ## [0.5.0] - 2026-12-01
 
