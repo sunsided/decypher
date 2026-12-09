@@ -13,11 +13,19 @@ are marked **Breaking** below.
 - `CREATE VECTOR INDEX … ON n.e WITH [n.p, …]` parses the additional filter
   properties of a Cypher 25 vector index, as Neo4j 2026.x accepts them; on
   any other index kind `WITH` is reported (#257).
+- A parenthesized path may name its path with a subpath variable,
+  `MATCH SHORTEST 1 (p = (a)--+(b) WHERE length(p) > 1)`, as in Cypher 25
+  and GQL. As in Neo4j, `analyze` accepts it only around the whole path of a
+  selector other than `ALL`, and the `WHERE` inside the parentheses sees
+  it (#257).
 
 ### Changed
 
 - **Breaking:** `ast::CreateIndex` has a new `with_properties` field, the
   filter properties after `WITH` of a vector index (#257).
+- **Breaking:** `ast::pattern::PatternElement::Parenthesized` has a new
+  `variable` field for the subpath variable, and is kept when it has one;
+  `hir::pattern::PathPattern` has a new `subpath_binding` field (#257).
 - **Breaking:** `ast::With` has a new `let_clause` field, `true` for a
   Cypher 25 `LET` (#240).
 - **Breaking:** the HIR keeps quantifier bounds, variable-length bounds and

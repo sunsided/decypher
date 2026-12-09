@@ -4932,3 +4932,65 @@ proptest::proptest! {
         proptest::prop_assert_eq!(column, !free.contains("x"), "{}", query);
     }
 }
+
+/// A subpath variable names the whole path it is written around (#257).
+///
+/// Unit: `analyze()`
+/// Precondition: `q = SHORTEST 1 (p = (a)--+(b) WHERE length(p) > 1)`.
+/// Expectation: One path with both bindings, `q` as the path variable and
+///              `p` as the subpath variable, both distinct; the inner
+///              `WHERE` resolves `p`.
+#[test]
+fn analyze_binds_subpath_variable() {
+    let hir = analyze("MATCH q = SHORTEST 1 (p = (a)--+(b) WHERE length(p) > 1) RETURN p, q")
+        .expect("query is valid");
+    let m = find_match_operation(&hir.parts[0].operations);
+    let [path] = m.pattern.paths.as_slice() else {
+        panic!("expected one path, got {:?}", m.pattern.paths);
+    };
+    let (Some(q), Some(p)) = (path.binding, path.subpath_binding) else {
+        panic!("expected both bindings, got {path:?}");
+    };
+
+    check!(hir.arenas.bindings.get(q).name == "q");
+    check!(hir.arenas.bindings.get(p).name == "p");
+    check!(path.selector != decypher::hir::PathSelector::All);
+}
+
+/// A subpath variable anywhere but around the whole path of a selector that
+/// keeps some paths is reported, as in Neo4j (#257).
+///
+/// Unit: `analyze()` / `sema::analyze()`
+/// Precondition: No selector, `ALL`, a path mode only, a juxtaposed element,
+///               a quantified group, and `CREATE`.
+/// Expectation: Each fails with `InvalidPattern` at the variable.
+#[test]
+fn analyze_rejects_unsupported_subpath_variables() {
+    use decypher::ErrorKind;
+    for query in [
+        "MATCH (p = (a)-->(b)) RETURN p",
+        "MATCH ALL (p = (a)--(b)) RETURN p",
+        "MATCH TRAIL (p = (a)--+(b)) RETURN p",
+        "MATCH (:A)-[:S]->(:B) (p = ((a)-[r]->(b))+) RETURN 1",
+        "MATCH SHORTEST 1 (p = (a)-->(b))+ RETURN 1",
+        "CREATE (p = (a)-[:R]->(b))",
+    ] {
+        let err = analyze(query).unwrap_err();
+        check!(
+            matches!(err.kind, ErrorKind::InvalidPattern { .. }),
+            "query: {query}, got: {err}"
+        );
+        check!(
+            &query[err.span.start..err.span.end] == "p",
+            "query: {query}"
+        );
+        let sema = decypher::sema::analyze(&decypher::parse(query).unwrap()).unwrap_err();
+        check!(
+            sema.errors
+                .iter()
+                .any(|e| matches!(e.kind, ErrorKind::InvalidPattern { .. })),
+            "query: {query}, sema got: {:?}",
+            sema.errors
+        );
+    }
+}

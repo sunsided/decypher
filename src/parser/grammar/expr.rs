@@ -3699,11 +3699,23 @@ fn parse_pattern_element_unguarded(p: &mut Parser) {
         // Check if this is a parenthesized PatternElement: ((a)-[r]->(b))
         // or just a regular node pattern: (a)-[r]->(b)
         // Use the same heuristic as parse_atom
-        is_nested = looks_like_nested_pattern_element(p);
+        is_nested = looks_like_nested_pattern_element(p) || looks_like_subpath_variable(p);
         if is_nested {
             // ((a)-[r]->(b)) — outer parens wrapping inner PatternElement
             p.bump(); // outer (
             p.skip_trivia();
+            // `(p = (a)-->(b))`: a subpath variable (Neo4j's `pattern` in
+            // `parenthesizedPath`).
+            if at_name(p) && p.peek_next_non_trivia() == Some(SyntaxKind::EQ) {
+                p.start_node(SyntaxKind::VARIABLE);
+                p.start_node(SyntaxKind::SYMBOLIC_NAME);
+                p.bump();
+                p.builder.finish_node();
+                p.builder.finish_node();
+                p.skip_trivia();
+                p.bump(); // =
+                p.skip_trivia();
+            }
             // Inner could be another L_PAREN (recursive nested) or NodePattern
             if p.at(SyntaxKind::L_PAREN) {
                 parse_pattern_element(p);
@@ -3757,6 +3769,17 @@ fn looks_like_nested_pattern_element(p: &Parser) -> bool {
             None => return false,
         }
     }
+}
+
+/// Whether the parser is at `( name =`, a parenthesized path with a subpath
+/// variable. A node pattern never has `=` after its variable.
+fn looks_like_subpath_variable(p: &Parser) -> bool {
+    let mut lx = p.lexer.clone();
+    let mut significant = std::iter::from_fn(|| lx.advance())
+        .filter(|tok| tok.kind != SyntaxKind::WHITESPACE)
+        .map(|tok| tok.kind);
+    significant.next();
+    significant.next() == Some(SyntaxKind::EQ)
 }
 
 fn parse_pattern_element_chain(p: &mut Parser) {
