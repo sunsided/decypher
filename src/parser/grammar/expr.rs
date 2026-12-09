@@ -1519,6 +1519,15 @@ fn parse_atom(p: &mut Parser) {
     match p.current_kind() {
         SyntaxKind::IDENT if at_all_reduce(p) => parse_all_reduce(p),
         SyntaxKind::INTEGER | SyntaxKind::FLOAT => {
+            if p.at(SyntaxKind::INTEGER) && has_leading_zero(current_text(p)) {
+                p.error_here_with_help(
+                    &[Expected::Category(Cow::Borrowed(
+                        "integer without a leading zero",
+                    ))],
+                    "write an octal integer as `0o17`, or drop the leading zero",
+                );
+            }
+
             p.start_node(SyntaxKind::NUMBER_LITERAL);
             p.bump();
             p.builder.finish_node();
@@ -3770,6 +3779,15 @@ fn parse_selector_count(p: &mut Parser) {
     p.skip_trivia();
 }
 
+/// Whether `text`, the text of an `INTEGER` token, is a decimal integer
+/// with a leading zero (`017`, `00`, `0_1`).
+///
+/// Neo4j rejects this legacy octal form, and openCypher has no such
+/// `IntegerLiteral`; only `0` itself may start with a zero (#270).
+fn has_leading_zero(text: &str) -> bool {
+    matches!(text.as_bytes(), [b'0', b'0'..=b'9' | b'_', ..])
+}
+
 /// The integer forms a bound or count of a pattern takes.
 #[derive(Clone, Copy)]
 enum IntegerBound {
@@ -3789,9 +3807,9 @@ impl IntegerBound {
     /// Whether `text`, the text of an `INTEGER` token, has this form.
     fn accepts(self, text: &str) -> bool {
         let bytes = text.as_bytes();
-        let decimal = text == "0" || bytes.first().is_some_and(|b| matches!(b, b'1'..=b'9'));
-        let radix_prefixed =
-            matches!(bytes, [b'0', b'x' | b'X' | b'o' | b'O', ..]) && !text.contains('_');
+        let radix_prefix = matches!(bytes, [b'0', b'x' | b'X' | b'o' | b'O', ..]);
+        let decimal = !radix_prefix && !has_leading_zero(text);
+        let radix_prefixed = radix_prefix && !text.contains('_');
         match self {
             Self::Decimal => decimal,
             Self::Range => decimal || radix_prefixed,
@@ -3854,7 +3872,9 @@ fn parse_pattern_element_unguarded(p: &mut Parser) {
         // Check if this is a parenthesized PatternElement: ((a)-[r]->(b))
         // or just a regular node pattern: (a)-[r]->(b)
         // Use the same heuristic as parse_atom
-        is_nested = looks_like_nested_pattern_element(p) || looks_like_subpath_variable(p);
+        is_nested = looks_like_nested_pattern_element(p)
+            || looks_like_subpath_variable(p)
+            || looks_like_parenthesized_selector(p);
         if is_nested {
             // ((a)-[r]->(b)) — outer parens wrapping inner PatternElement
             p.bump(); // outer (
@@ -3871,9 +3891,20 @@ fn parse_pattern_element_unguarded(p: &mut Parser) {
                 p.bump(); // =
                 p.skip_trivia();
             }
+            // `(SHORTEST 1 (a)--+(b))`: Neo4j's grammar takes a selector
+            // here; `analyze` rejects it, as Neo4j does.
+            if at_path_selector(p) {
+                parse_path_selector(p);
+            }
             // Inner could be another L_PAREN (recursive nested) or NodePattern
             if p.at(SyntaxKind::L_PAREN) {
                 parse_pattern_element(p);
+                p.skip_trivia();
+                // `((a) (()--())+ (b))`: juxtaposed elements form one path.
+                while p.at(SyntaxKind::L_PAREN) {
+                    parse_pattern_element(p);
+                    p.skip_trivia();
+                }
             } else {
                 parse_node_pattern(p);
                 p.skip_trivia();
@@ -3935,6 +3966,45 @@ fn looks_like_subpath_variable(p: &Parser) -> bool {
         .map(|tok| tok.kind);
     significant.next();
     significant.next() == Some(SyntaxKind::EQ)
+}
+
+/// Whether the parser is at `(` before a path selector or a path mode, as in
+/// `(SHORTEST 1 (a)--+(b))` or `(ACYCLIC (a)--+(b))`.
+///
+/// The selector words are also node variables (`(shortest)`, `(all:L)`), so
+/// only the token after a selector decides: a `(` or another selector word.
+/// `(shortest $p)` stays a node pattern with parameter properties.
+fn looks_like_parenthesized_selector(p: &Parser) -> bool {
+    let kinds: Vec<SyntaxKind> = peek_kinds(p).take(4).collect();
+    let texts = peek_texts(p, 4);
+    let word_at = |i: usize, words: &[&str]| {
+        kinds.get(i) == Some(&SyntaxKind::IDENT)
+            && texts
+                .get(i)
+                .is_some_and(|t| words.iter().any(|w| t.eq_ignore_ascii_case(w)))
+    };
+    let selector_follows = |i: usize| {
+        kinds.get(i) == Some(&SyntaxKind::L_PAREN)
+            || word_at(
+                i,
+                &[
+                    "SHORTEST", "WALK", "TRAIL", "ACYCLIC", "PATH", "PATHS", "GROUP", "GROUPS",
+                ],
+            )
+    };
+    // After `ANY` or `SHORTEST`: an optional count, then the selector goes on.
+    let counted_selector_follows = |i: usize| match kinds.get(i) {
+        Some(SyntaxKind::INTEGER) => true,
+        Some(SyntaxKind::DOLLAR) => selector_follows(i + 2),
+        _ => selector_follows(i),
+    };
+
+    match kinds.first() {
+        Some(SyntaxKind::KW_ANY | SyntaxKind::KW_ALL) => counted_selector_follows(1),
+        _ if word_at(0, &["SHORTEST"]) => counted_selector_follows(1),
+        _ if word_at(0, &["WALK", "TRAIL", "ACYCLIC"]) => selector_follows(1),
+        _ => false,
+    }
 }
 
 fn parse_pattern_element_chain(p: &mut Parser) {

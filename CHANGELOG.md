@@ -56,6 +56,11 @@ are marked **Breaking** below.
 - **Breaking:** `ast::pattern::PatternElement::Parenthesized` has a new
   `variable` field for the subpath variable, and is kept when it has one;
   `hir::pattern::PathPattern` has a new `subpath_binding` field (#257).
+- **Breaking:** `ast::pattern::PatternElement::Parenthesized` has a new
+  `selector` field, a path selector or path mode inside the parentheses.
+  Plain parentheses now stay in the AST around a juxtaposed element and
+  around a group with a subpath variable, where Neo4j tells them apart
+  (#273).
 - **Breaking:** `ast::With` has a new `let_clause` field, `true` for a
   Cypher 25 `LET` (#240).
 - **Breaking:** the HIR keeps quantifier bounds, variable-length bounds and
@@ -75,6 +80,13 @@ are marked **Breaking** below.
   Before, it reported the columns as unresolved. Each statement of a script
   now starts with nothing bound, so `CALL db.labels() YIELD label; CALL
   db.labels() YIELD label` no longer reports `label` redeclared (#272).
+- A parenthesized path may hold juxtaposed elements, `MATCH SHORTEST 1
+  (p = (a) (()--())+ (b))`, as in Neo4j. A path selector or path mode inside
+  the parentheses (`(SHORTEST 1 (a)--+(b))`) now parses, as in Neo4j's
+  grammar, and `analyze` reports it. `analyze` also reports plain
+  parentheses around a subpath variable (`SHORTEST 1 ((p = …))`) and a
+  parenthesized path juxtaposed with a node (`(x) (((a)--(b))+)`), as Neo4j
+  does (#273).
 - `order`, `skip` and `limit` can be the first projection item
   (`WITH 1 AS order RETURN order`), as in Neo4j. Before, `RETURN order` read
   `ORDER` as the start of `ORDER BY` (#257).
@@ -83,6 +95,9 @@ are marked **Breaking** below.
   A variable-length bound rejects a leading zero (`[*017]`) and a separator
   in a `0x`/`0o` bound, but keeps `0x` and `0o` bounds (`[*0x10]`), which
   openCypher's `RangeLiteral` takes and Neo4j rejects (#251).
+- A legacy leading-zero octal integer literal (`RETURN 017`, `00`, `0_1`)
+  is a syntax error with a hint to write `0o17`, as in Neo4j 5.26 and 2026.x
+  and openCypher. `0`, `0o17` and floats such as `01.5` stay valid (#270).
 - Quantifier bounds (`{4294967296}`) and path counts (`ANY 4294967296`) are
   accepted up to `9223372036854775807`, as in Neo4j 5.26 and 2026.x, instead
   of stopping at `4294967295` (#246).
@@ -101,6 +116,9 @@ are marked **Breaking** below.
 - The Neo4j oracle also checks the queries of the `analyze` and
   `sema::analyze` tests, and records a Neo4j internal error as `unknown`
   instead of failing (#240).
+- The Neo4j oracle also checks the test query literals that contain an
+  escape or a `\` line continuation, decoded as rustc does, instead of
+  skipping them (#271).
 - A `FOREACH` variable may shadow a visible name, and a `CREATE` / `MERGE`
   in a `FOREACH` body may re-create a bound node, relationship or path
   (`MATCH (a) FOREACH (x IN [1] | CREATE (a))`), which then gets a binding of

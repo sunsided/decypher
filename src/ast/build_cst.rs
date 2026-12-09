@@ -1480,9 +1480,14 @@ fn build_path_selector(pp: &PatternPart) -> Result<Option<ast_c::PathSelector>> 
         }));
     }
 
-    let Some(selector) = pp.selector() else {
-        return Ok(None);
-    };
+    pp.selector().map(build_gql_selector).transpose()
+}
+
+/// Builds a GQL path selector such as `ANY SHORTEST` or `SHORTEST 2 GROUPS`,
+/// or a bare path mode, from its `PATH_SELECTOR` node.
+fn build_gql_selector(selector: PathSelector) -> Result<ast_c::PathSelector> {
+    use ast_c::PathSelectorKind as K;
+
     let span = span_of(selector.syntax());
     let count = match selector.syntax().children().find_map(|n| {
         expressions::Parameter::cast(n.clone())
@@ -1530,7 +1535,7 @@ fn build_path_selector(pp: &PatternPart) -> Result<Option<ast_c::PathSelector>> 
         _ => return Err(internal("malformed path selector", span)),
     };
 
-    Ok(Some(ast_c::PathSelector { kind, mode, span }))
+    Ok(ast_c::PathSelector { kind, mode, span })
 }
 
 fn build_selector_count(lit: Literal, span: Span) -> Result<i64> {
@@ -1544,16 +1549,51 @@ fn build_selector_count(lit: Literal, span: Span) -> Result<i64> {
 }
 
 fn build_anonymous_pattern_part(app: AnonymousPatternPart) -> Result<ast_c::AnonymousPatternPart> {
-    let mut elements = app
-        .elements()
-        .map(build_pattern_element)
-        .collect::<Result<Vec<_>>>()?;
-    let element = match elements.len() {
-        0 => return Err(internal("missing element", span_of(app.syntax()))),
-        1 => elements.remove(0),
-        _ => ast_c::PatternElement::Sequence(elements),
-    };
+    let element = build_element_sequence(app.elements(), span_of(app.syntax()))?;
     Ok(ast_c::AnonymousPatternPart { element })
+}
+
+/// Builds the elements of one path: the single element, or a
+/// [`ast_c::PatternElement::Sequence`] of juxtaposed ones.
+///
+/// A juxtaposed element keeps its plain parentheses: Neo4j juxtaposes
+/// quantified path patterns, but not a parenthesized path around one
+/// (`(x) (((a)-->(b))+)`).
+fn build_element_sequence(
+    elements: impl Iterator<Item = PatternElement>,
+    span: Span,
+) -> Result<ast_c::PatternElement> {
+    let mut elements = elements.peekable();
+    let first = elements
+        .next()
+        .ok_or_else(|| internal("missing element", span))?;
+    if elements.peek().is_none() {
+        return build_pattern_element(first);
+    }
+
+    let built = std::iter::once(first)
+        .chain(elements)
+        .map(build_juxtaposed_element)
+        .collect::<Result<Vec<_>>>()?;
+    Ok(ast_c::PatternElement::Sequence(built))
+}
+
+/// Builds one of several juxtaposed elements, keeping plain parentheses
+/// as a [`ast_c::PatternElement::Parenthesized`] without variable, selector
+/// or `WHERE`.
+fn build_juxtaposed_element(pe: PatternElement) -> Result<ast_c::PatternElement> {
+    let parenthesized = is_parenthesized(&pe);
+    let element = build_pattern_element(pe)?;
+    if !parenthesized || matches!(element, ast_c::PatternElement::Parenthesized { .. }) {
+        return Ok(element);
+    }
+
+    Ok(ast_c::PatternElement::Parenthesized {
+        variable: None,
+        selector: None,
+        element: Box::new(element),
+        where_clause: None,
+    })
 }
 
 /// Builds a pattern element. Nested groups recurse through here, so it only
@@ -1563,10 +1603,20 @@ fn build_pattern_element(pe: PatternElement) -> Result<ast_c::PatternElement> {
     if pe.syntax().kind() == SyntaxKind::QUANTIFIED_PATH_PATTERN {
         return build_quantified_element(pe);
     }
-    if let Some(inner) = pe.syntax().children().find_map(PatternElement::cast) {
-        return build_parenthesized_element(&pe, inner);
+    if is_parenthesized(&pe) {
+        return build_parenthesized_element(&pe);
     }
     build_path_element(pe)
+}
+
+/// Whether `pe` is written in parentheses around other elements,
+/// `([p =] … [WHERE …])`, and not a quantified path pattern.
+fn is_parenthesized(pe: &PatternElement) -> bool {
+    pe.syntax().kind() == SyntaxKind::PATTERN_ELEMENT
+        && pe
+            .syntax()
+            .children()
+            .any(|n| PatternElement::can_cast(n.kind()))
 }
 
 /// Builds a quantified path pattern, `((a)-->(b)){1,2}`.
@@ -1594,19 +1644,23 @@ fn build_quantified_element(pe: PatternElement) -> Result<ast_c::PatternElement>
     })
 }
 
-/// Builds a parenthesised pattern element `([p =] inner [WHERE predicate])`.
+/// Builds a parenthesised pattern element
+/// `([p =] [selector] elements [WHERE predicate])`.
 #[inline(never)]
-fn build_parenthesized_element(
-    pe: &PatternElement,
-    inner: PatternElement,
-) -> Result<ast_c::PatternElement> {
-    let element = build_pattern_element(inner)?;
-    // `([p =] element [WHERE predicate])`; plain parentheses are dropped.
+fn build_parenthesized_element(pe: &PatternElement) -> Result<ast_c::PatternElement> {
+    let inner = pe.syntax().children().filter_map(PatternElement::cast);
+    let element = build_element_sequence(inner, span_of(pe.syntax()))?;
     let variable = pe
         .syntax()
         .children()
         .find_map(expressions::Variable::cast)
         .map(build_variable);
+    let selector = pe
+        .syntax()
+        .children()
+        .find_map(PathSelector::cast)
+        .map(build_gql_selector)
+        .transpose()?;
     let where_clause = pe
         .syntax()
         .children()
@@ -1614,15 +1668,31 @@ fn build_parenthesized_element(
         .and_then(|w| expressions::comma_separated_exprs(&w).pop())
         .map(build_expression)
         .transpose()?;
-    Ok(if variable.is_none() && where_clause.is_none() {
-        element
-    } else {
+    // Plain parentheses are dropped, unless they wrap a subpath variable:
+    // `SHORTEST 1 ((p = …))` does not name the whole path.
+    let wraps_subpath_variable = matches!(
+        element,
         ast_c::PatternElement::Parenthesized {
-            variable,
-            element: Box::new(element),
-            where_clause: where_clause.map(Box::new),
+            variable: Some(_),
+            ..
         }
-    })
+    );
+    Ok(
+        if variable.is_none()
+            && selector.is_none()
+            && where_clause.is_none()
+            && !wraps_subpath_variable
+        {
+            element
+        } else {
+            ast_c::PatternElement::Parenthesized {
+                variable,
+                selector,
+                element: Box::new(element),
+                where_clause: where_clause.map(Box::new),
+            }
+        },
+    )
 }
 
 /// Builds a path pattern element, a node and its relationship chains.

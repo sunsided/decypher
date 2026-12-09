@@ -1447,6 +1447,7 @@ pub fn walk_pattern_element<'ast, V: Visit<'ast>>(v: &mut V, node: &'ast Pattern
             variable,
             element,
             where_clause,
+            ..
         } => {
             if let Some(var) = variable {
                 v.visit_variable(var);
@@ -2202,6 +2203,7 @@ pub fn walk_pattern_element_mut<V: VisitMut>(v: &mut V, node: &mut PatternElemen
             variable,
             element,
             where_clause,
+            ..
         } => {
             if let Some(var) = variable {
                 v.visit_variable(var);

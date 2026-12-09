@@ -4247,6 +4247,103 @@ fn rt_subpath_variable() {
     }
 }
 
+/// Round-trip `rt parenthesized path elements`: parentheses around a path
+/// hold juxtaposed elements and, in Neo4j's grammar, a path selector
+/// (`parenthesizedPath: ( pattern [WHERE] )`) (#273).
+///
+/// Unit: `ToCypher::to_cypher` / `parse` / `analyze`
+/// Precondition: Juxtaposed elements inside the parentheses, with and
+///               without a selector, subpath variable or `WHERE`; and the
+///               forms Neo4j rejects: a selector or path mode inside the
+///               parentheses, plain parentheses around a subpath variable,
+///               and a parenthesized path juxtaposed with a node.
+/// Expectation: Each prints as written and round-trips. `analyze` accepts
+///              the first group and rejects the second, as Neo4j 5.26 and
+///              2026.x do. `(shortest)` and `(trail WHERE …)` stay node patterns.
+#[test]
+fn rt_parenthesized_path_elements() {
+    for (query, printed) in [
+        (
+            "MATCH SHORTEST 1 (p = (a) (()--())+ (b)) RETURN p",
+            "MATCH SHORTEST 1 (p = (a) (()--()){1,} (b)) RETURN p;",
+        ),
+        (
+            "MATCH SHORTEST 1 ((a) (()--())+ (b)) RETURN 1",
+            "MATCH SHORTEST 1 (a) (()--()){1,} (b) RETURN 1;",
+        ),
+        (
+            "MATCH ((a) (()--())+ (b) WHERE a.x = 1) RETURN 1",
+            "MATCH ((a) (()--()){1,} (b) WHERE a.x = 1) RETURN 1;",
+        ),
+        (
+            "MATCH (x) ((a)--(b))+ ((c)--(d) WHERE true) RETURN 1",
+            "MATCH (x) ((a)--(b)){1,} ((c)--(d) WHERE true) RETURN 1;",
+        ),
+        (
+            "MATCH SHORTEST 1 (p = ((a)--+(b))) RETURN p",
+            "MATCH SHORTEST 1 (p = (a)--{1,}(b)) RETURN p;",
+        ),
+        (
+            "MATCH (shortest), (trail WHERE true) RETURN 1",
+            "MATCH (shortest), (trail WHERE true) RETURN 1;",
+        ),
+    ] {
+        let emitted = decypher::parse(query).unwrap().to_cypher();
+        check!(emitted == printed, "query: {query}");
+        roundtrip(printed);
+        #[cfg(feature = "hir")]
+        check!(decypher::analyze(query).is_ok(), "query: {query}");
+    }
+    // Neo4j rejects these: "Path selectors such as `SHORTEST 1 PATHS` are
+    // not supported within parenthesized path patterns", "Sub-path
+    // assignment is currently not supported" and "Juxtaposition is
+    // currently only supported for quantified path patterns".
+    for (query, printed) in [
+        (
+            "MATCH (SHORTEST 1 (a)--+(b)) RETURN 1",
+            "MATCH (SHORTEST 1 (a)--{1,}(b)) RETURN 1;",
+        ),
+        (
+            "MATCH (ANY (a)--+(b)) RETURN 1",
+            "MATCH (ANY (a)--{1,}(b)) RETURN 1;",
+        ),
+        (
+            "MATCH (ALL (a)--(b)) RETURN 1",
+            "MATCH (ALL (a)--(b)) RETURN 1;",
+        ),
+        (
+            "MATCH (ACYCLIC (a)--+(b)) RETURN 1",
+            "MATCH (ACYCLIC (a)--{1,}(b)) RETURN 1;",
+        ),
+        (
+            "MATCH (p = ANY $k TRAIL PATHS (a)--+(b)) RETURN 1",
+            "MATCH (p = ANY $k TRAIL (a)--{1,}(b)) RETURN 1;",
+        ),
+        (
+            "MATCH (shortest 2 GROUPS (a)--+(b)) RETURN 1",
+            "MATCH (SHORTEST 2 GROUPS (a)--{1,}(b)) RETURN 1;",
+        ),
+        (
+            "MATCH SHORTEST 1 ((p = (a)--+(b))) RETURN p",
+            "MATCH SHORTEST 1 ((p = (a)--{1,}(b))) RETURN p;",
+        ),
+        (
+            "MATCH (x) (((a)--(b))+) RETURN 1",
+            "MATCH (x) (((a)--(b)){1,}) RETURN 1;",
+        ),
+        (
+            "MATCH (x) ((()--())+ (c)) RETURN 1",
+            "MATCH (x) ((()--()){1,} (c)) RETURN 1;",
+        ),
+    ] {
+        let emitted = decypher::parse(query).unwrap().to_cypher();
+        check!(emitted == printed, "query: {query}");
+        roundtrip(printed);
+        #[cfg(feature = "hir")]
+        check!(decypher::analyze(query).is_err(), "query: {query}");
+    }
+}
+
 /// Round-trip `rt show yield order by`: the `YIELD` of a `SHOW` command takes
 /// `ORDER BY`, `SKIP` / `OFFSET` and `LIMIT`, then `WHERE` (Neo4j's
 /// `yieldClause`).
