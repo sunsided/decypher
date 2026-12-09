@@ -2991,7 +2991,32 @@ fn parse_order_skip_limit_clause(p: &mut Parser) {
 /// its expression (`RETURN all ORDER BY …`, `RETURN all NEXT …`,
 /// `RETURN all AND x`), so an `ALL` before it is a name, not the modifier.
 fn ends_projection_item(next: &Parser) -> bool {
-    next.is_clause_start()
+    if next.at(SyntaxKind::KW_SKIP) || next.at(SyntaxKind::KW_LIMIT) {
+        return !is_whole_item(next);
+    }
+    ends_item_before(next)
+}
+
+/// Whether the `SKIP` or `LIMIT` at `next` is a whole projection item
+/// (`RETURN ALL skip`, `count(ALL limit)`). Then the token after it ends the
+/// item. Otherwise it starts the clause with its count, which can be any
+/// expression (`RETURN all LIMIT toInteger(1)`), as in Neo4j.
+fn is_whole_item(next: &Parser) -> bool {
+    let after = next.lookahead();
+    after.current_len() == 0
+        || matches!(
+            after.current_kind(),
+            SyntaxKind::SEMICOLON | SyntaxKind::COMMA | SyntaxKind::R_PAREN | SyntaxKind::R_BRACE
+        )
+        || ends_item_before(&after)
+}
+
+/// Whether the token at `next` ends a projection item before it, where
+/// `SKIP` and `LIMIT` always start their clause.
+fn ends_item_before(next: &Parser) -> bool {
+    // `ORDER` without `BY` is a name (`RETURN ALL order`).
+    (next.is_clause_start() && !next.at(SyntaxKind::KW_ORDER))
+        || at_order_skip_limit(next)
         || at_query_end(next)
         // `GROUP BY` (Cypher 25) ends the items without starting a clause.
         || next.at_bare_word("GROUP")
@@ -4068,6 +4093,20 @@ fn parse_order_skip_limit(p: &mut Parser) {
     }
 }
 
+/// Whether `ORDER BY`, `SKIP n` or `LIMIT n` starts at the cursor, where
+/// projection items are missing (`RETURN ORDER BY 1`). Without `BY` or a
+/// count, `order`, `skip` and `limit` are names (`RETURN order`), as in Neo4j.
+/// A name followed by a count (`RETURN skip 1`) is invalid in Neo4j too, so it
+/// is reported as a missing projection, where Neo4j reports the count.
+fn at_order_skip_limit(p: &Parser) -> bool {
+    let next = p.peek_next_non_trivia();
+    if p.at(SyntaxKind::KW_ORDER) {
+        return next == Some(SyntaxKind::KW_BY);
+    }
+    (p.at(SyntaxKind::KW_SKIP) || p.at(SyntaxKind::KW_LIMIT))
+        && matches!(next, Some(SyntaxKind::INTEGER | SyntaxKind::DOLLAR))
+}
+
 fn parse_projection_items(p: &mut Parser) {
     p.start_node(SyntaxKind::PROJECTION_ITEMS);
     if p.at(SyntaxKind::STAR) {
@@ -4083,9 +4122,7 @@ fn parse_projection_items(p: &mut Parser) {
                 p.skip_trivia();
             }
         }
-    } else if p.at(SyntaxKind::KW_ORDER)
-        || p.at(SyntaxKind::KW_SKIP)
-        || p.at(SyntaxKind::KW_LIMIT)
+    } else if at_order_skip_limit(p)
         || p.at(SyntaxKind::SEMICOLON)
         || p.at(SyntaxKind::KW_UNION)
         || p.at(SyntaxKind::KW_END)
@@ -5142,6 +5179,9 @@ fn parse_drop_schema_name(p: &mut Parser) {
 
 // ── SHOW clause ─────────────────────────────────────────────────
 
+/// `SHOW kind [YIELD … [RETURN …] | WHERE expr]` (Neo4j's `showCommandYield`).
+/// A `RETURN` comes only after `YIELD`. A `WHERE` without `YIELD` is a
+/// direct child of the `SHOW_CLAUSE` node.
 fn parse_show_clause(p: &mut Parser) {
     p.start_node(SyntaxKind::SHOW_CLAUSE);
     p.bump(); // SHOW
@@ -5149,28 +5189,34 @@ fn parse_show_clause(p: &mut Parser) {
     // SHOW kind: INDEXES, CONSTRAINTS, DATABASES, PROCEDURES, FUNCTIONS, etc.
     parse_show_kind(p);
     p.skip_trivia();
-    // Optional YIELD
     if p.at(SyntaxKind::KW_YIELD) {
         p.bump();
         p.skip_trivia();
         parse_show_yield(p);
-    }
-    // Optional trailing RETURN <projection>
-    if p.at(SyntaxKind::KW_RETURN) {
-        parse_return_clause(p);
+        if p.at(SyntaxKind::KW_RETURN) {
+            parse_return_clause(p);
+        }
+    } else if p.at(SyntaxKind::KW_WHERE) {
+        p.bump();
+        p.skip_trivia();
+        expr_bp(p, Prec::MIN);
     }
     p.builder.finish_node();
 }
 
+/// What a `SHOW` command shows, in a `SHOW_KIND` node: the kind keyword and
+/// what belongs to it (a database name, `EXECUTABLE BY …`).
 fn parse_show_kind(p: &mut Parser) {
     p.start_node(SyntaxKind::SHOW_KIND);
-    if p.at(SyntaxKind::KW_INDEX)
+    if p.at_keyword(SyntaxKind::KW_PROCEDURES) || p.at_keyword(SyntaxKind::KW_FUNCTIONS) {
+        p.bump();
+        p.skip_trivia();
+        parse_show_executable_by(p);
+    } else if p.at(SyntaxKind::KW_INDEX)
         || p.at(SyntaxKind::KW_INDEXES)
         || p.at(SyntaxKind::KW_CONSTRAINT)
         || p.at(SyntaxKind::KW_CONSTRAINTS)
         || p.at_keyword(SyntaxKind::KW_DATABASES)
-        || p.at_keyword(SyntaxKind::KW_PROCEDURES)
-        || p.at_keyword(SyntaxKind::KW_FUNCTIONS)
         || p.at_keyword(SyntaxKind::KW_TYPES)
     {
         p.bump();
@@ -5222,6 +5268,42 @@ fn parse_show_kind(p: &mut Parser) {
         p.error_here(&[Expected::Category(Cow::Borrowed("what to show"))]);
     }
     p.builder.finish_node();
+}
+
+/// The optional `EXECUTABLE [BY (CURRENT USER | name)]` of `SHOW FUNCTIONS`
+/// and `SHOW PROCEDURES` (Neo4j's `executableBy`). `BY CURRENT` without
+/// `USER` names a user called `CURRENT`, as in Neo4j. The user name is a
+/// `SYMBOLIC_NAME` node.
+fn parse_show_executable_by(p: &mut Parser) {
+    if !p.at_bare_word("EXECUTABLE") {
+        return;
+    }
+
+    p.bump();
+    p.skip_trivia();
+    if !p.eat(SyntaxKind::KW_BY) {
+        return;
+    }
+
+    p.skip_trivia();
+    let current_user = p.at_bare_word("CURRENT")
+        && peek_texts(p, 1)
+            .first()
+            .is_some_and(|word| word.eq_ignore_ascii_case("USER"));
+    if current_user {
+        p.bump();
+        p.skip_trivia();
+        p.bump(); // USER
+    } else if at_name(p) {
+        p.start_node(SyntaxKind::SYMBOLIC_NAME);
+        p.bump();
+        p.builder.finish_node();
+    } else {
+        p.error_here(&[
+            Expected::Category(Cow::Borrowed("a user name")),
+            Expected::Keyword(Cow::Borrowed("CURRENT USER")),
+        ]);
+    }
 }
 
 fn parse_show_yield(p: &mut Parser) {

@@ -644,6 +644,9 @@ fn build_query_parts(clauses: Vec<Clause>, lenient: bool) -> Result<ast_c::Singl
                 body = Some(ast_c::SinglePartBody::Return(build_return(r)?));
             }
             Clause::Finish(f) => body = Some(ast_c::SinglePartBody::Finish(build_finish(f)?)),
+            // A `SHOW` command with other clauses (Cypher 25's composable
+            // `SHOW`) has no AST; it used to be dropped without an error.
+            Clause::Show(s) => return Err(composed_show(&s)),
             _ => {}
         }
     }
@@ -3815,6 +3818,20 @@ fn build_drop_constraint(d: cst_c::schema_cst::DropConstraint) -> Result<ast_c::
     })
 }
 
+/// The error for a `SHOW` command that other clauses follow or precede
+/// (`SHOW INDEXES RETURN name`, `SHOW FUNCTIONS YIELD name WITH …`).
+fn composed_show(c: &ShowClause) -> CypherError {
+    CypherError {
+        kind: ErrorKind::Unsupported {
+            production: std::borrow::Cow::Borrowed("SHOW combined with other clauses"),
+        },
+        span: span_of(c.syntax()),
+        source_label: None,
+        notes: Vec::new(),
+        source: None,
+    }
+}
+
 fn build_show(c: ShowClause) -> Result<ast_c::Show> {
     let sp = span_of(c.syntax());
     let kind = c
@@ -3855,6 +3872,7 @@ fn build_show(c: ShowClause) -> Result<ast_c::Show> {
     let where_clause = c
         .show_return()
         .and_then(|sr| sr.where_expr())
+        .or_else(|| c.where_expr())
         .map(build_expression)
         .transpose()?;
     let ret_clause = c.return_clause().map(build_return_body).transpose()?;
@@ -3881,9 +3899,9 @@ fn build_show_kind(k: ShowKind) -> Result<ast_c::ShowKind> {
     } else if first.starts_with("CONSTRAINT") {
         Ok(ast_c::ShowKind::Constraints)
     } else if first.starts_with("FUNCTION") {
-        Ok(ast_c::ShowKind::Functions)
+        Ok(ast_c::ShowKind::Functions(show_executable(&k)))
     } else if first.starts_with("PROCEDURE") {
-        Ok(ast_c::ShowKind::Procedures)
+        Ok(ast_c::ShowKind::Procedures(show_executable(&k)))
     } else if first == "DATABASES" {
         Ok(ast_c::ShowKind::Databases)
     } else if first == "DATABASE" {
@@ -3904,6 +3922,28 @@ fn build_show_kind(k: ShowKind) -> Result<ast_c::ShowKind> {
             notes: Vec::new(),
             source: None,
         })
+    }
+}
+
+/// The `EXECUTABLE [BY …]` of a `SHOW FUNCTIONS` or `SHOW PROCEDURES` kind,
+/// if one is written. The user name is the only `SYMBOLIC_NAME` child.
+fn show_executable(k: &ShowKind) -> Option<ast_c::ShowExecutable> {
+    let mut tokens = k
+        .syntax()
+        .children_with_tokens()
+        .filter_map(rowan::NodeOrToken::into_token);
+    tokens.find(|t| t.text().eq_ignore_ascii_case("EXECUTABLE"))?;
+    if let Some(name) = k.syntax().children().find_map(cst_c::SymbolicName::cast) {
+        return Some(ast_c::ShowExecutable::ByUser(ast_c::SymbolicName {
+            name: symbolic_name_text(&name),
+            span: span_of(name.syntax()),
+        }));
+    }
+
+    if tokens.any(|t| t.kind() == SyntaxKind::KW_BY) {
+        Some(ast_c::ShowExecutable::ByCurrentUser)
+    } else {
+        Some(ast_c::ShowExecutable::Executable)
     }
 }
 

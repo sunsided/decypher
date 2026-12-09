@@ -3884,6 +3884,56 @@ fn rt_extended_when_type_test_forms() {
     }
 }
 
+/// Round-trip `rt show where`: a `SHOW` command takes a `WHERE` filter
+/// without `YIELD` (Neo4j's `showCommandYield`).
+///
+/// Unit: `ToCypher::to_cypher` / `parse`
+/// Precondition: `WHERE` after each modelled `SHOW` kind, and after `YIELD`.
+/// Expectation: Each prints as written, keeps its filter in
+///              `Show::where_clause` and round-trips. `RETURN` or `YIELD`
+///              after a bare `WHERE`, and `RETURN` without `YIELD`, are
+///              errors, as in Neo4j.
+#[test]
+fn rt_show_where() {
+    use decypher::ast::QueryBody;
+    for query in [
+        "SHOW INDEXES WHERE name = 'x';",
+        "SHOW INDEXES WHERE owningConstraint IS NOT NULL;",
+        "SHOW CONSTRAINTS WHERE ownedIndex IS NOT NULL;",
+        "SHOW FUNCTIONS WHERE name = 'abs';",
+        "SHOW PROCEDURES WHERE name STARTS WITH 'db.';",
+        "SHOW DATABASES WHERE name = 'neo4j';",
+        "SHOW DATABASE neo4j WHERE name = 'neo4j';",
+        "SHOW DATABASE WHERE name = 'neo4j';",
+        "SHOW INDEXES YIELD name WHERE name = 'x' RETURN name;",
+    ] {
+        let parsed = decypher::parse(query).unwrap();
+        check!(
+            matches!(
+                parsed.statements.as_slice(),
+                [decypher::ast::Statement {
+                    body: QueryBody::Show(decypher::ast::schema::Show {
+                        where_clause: Some(_),
+                        ..
+                    }),
+                    ..
+                }]
+            ),
+            "query: {query}"
+        );
+        check!(parsed.to_cypher() == query, "query: {query}");
+        roundtrip(query);
+    }
+    for query in [
+        "SHOW INDEXES WHERE name = 'x' RETURN name",
+        "SHOW INDEXES WHERE name = 'x' YIELD name",
+        "SHOW INDEXES RETURN name",
+        "SHOW FUNCTIONS WHERE",
+    ] {
+        check!(decypher::parse(query).is_err(), "query: {query}");
+    }
+}
+
 /// Bounds take digit separators, and a variable-length range keeps the
 /// hexadecimal and octal bounds of openCypher's `RangeLiteral` (#251).
 ///
@@ -3952,6 +4002,153 @@ fn rt_vector_index_with_properties() {
         let emitted = decypher::parse(query).unwrap().to_cypher();
         check!(emitted == printed, "query: {query}");
         roundtrip(printed);
+    }
+}
+
+/// `order`, `skip` and `limit` are names wherever a projection item can
+/// start, as in Neo4j; only `ORDER BY`, `SKIP n` and `LIMIT n` begin the
+/// clause tail there (#257).
+///
+/// Unit: `ToCypher::to_cypher` / `parse` / `analyze`
+/// Precondition: `order`, `skip` and `limit` as aliases and as projection
+///               items, also after `ALL`, with and without a following
+///               `ORDER BY`, `SKIP` or `LIMIT`; `all` before `SKIP` or
+///               `LIMIT` with any count expression.
+/// Expectation: Each prints with the names in backticks and round-trips.
+#[test]
+fn rt_order_skip_limit_as_names() {
+    for (query, printed) in [
+        (
+            "WITH 1 AS order RETURN order",
+            "WITH 1 AS `order` RETURN `order`;",
+        ),
+        (
+            "WITH 1 AS order RETURN order ORDER BY order",
+            "WITH 1 AS `order` RETURN `order` ORDER BY `order`;",
+        ),
+        (
+            "MATCH (order) RETURN order",
+            "MATCH (`order`) RETURN `order`;",
+        ),
+        (
+            "WITH 1 AS order, 2 AS by RETURN order, by",
+            "WITH 1 AS `order`, 2 AS by RETURN `order`, by;",
+        ),
+        (
+            "WITH 1 AS skip RETURN skip SKIP 1 LIMIT 2",
+            "WITH 1 AS `skip` RETURN `skip` SKIP 1 LIMIT 2;",
+        ),
+        (
+            "WITH 1 AS limit WITH limit RETURN limit LIMIT 1",
+            "WITH 1 AS `limit` WITH `limit` RETURN `limit` LIMIT 1;",
+        ),
+        (
+            "WITH 1 AS order RETURN ALL order",
+            "WITH 1 AS `order` RETURN `order`;",
+        ),
+        (
+            "WITH 1 AS skip RETURN 1 AS x, skip",
+            "WITH 1 AS `skip` RETURN 1 AS x, `skip`;",
+        ),
+        (
+            "WITH 1 AS skip RETURN skip, 1",
+            "WITH 1 AS `skip` RETURN `skip`, 1;",
+        ),
+        ("RETURN 1 AS limit, $n", "RETURN 1 AS `limit`, $n;"),
+        ("RETURN 1 AS skip, 2", "RETURN 1 AS `skip`, 2;"),
+        (
+            "WITH 1 AS skip RETURN ALL skip",
+            "WITH 1 AS `skip` RETURN `skip`;",
+        ),
+        (
+            "WITH 1 AS limit RETURN ALL limit AS l",
+            "WITH 1 AS `limit` RETURN `limit` AS l;",
+        ),
+        (
+            "WITH 1 AS skip RETURN ALL skip SKIP 1",
+            "WITH 1 AS `skip` RETURN `skip` SKIP 1;",
+        ),
+        (
+            "WITH 1 AS all RETURN all SKIP 1",
+            "WITH 1 AS `all` RETURN `all` SKIP 1;",
+        ),
+        (
+            "WITH 1 AS all RETURN all LIMIT toInteger(1)",
+            "WITH 1 AS `all` RETURN `all` LIMIT toInteger(1);",
+        ),
+        (
+            "UNWIND [1] AS order RETURN DISTINCT order",
+            "UNWIND [1] AS `order` RETURN DISTINCT `order`;",
+        ),
+    ] {
+        let emitted = decypher::parse(query).unwrap().to_cypher();
+        check!(emitted == printed, "query: {query}");
+        roundtrip(printed);
+        #[cfg(feature = "hir")]
+        check!(decypher::analyze(query).is_ok(), "query: {query}");
+    }
+    check!(decypher::parse("RETURN ORDER BY 1").is_err());
+    check!(decypher::parse("RETURN SKIP 1").is_err());
+    check!(decypher::parse("WITH 1 AS skip RETURN skip 1").is_err());
+    check!(decypher::parse("WITH 1 AS limit RETURN limit $n").is_err());
+}
+
+/// Round-trip `rt show executable by`: `SHOW FUNCTIONS` and `SHOW
+/// PROCEDURES` take Neo4j's `EXECUTABLE [BY (CURRENT USER | name)]`.
+///
+/// Unit: `ToCypher::to_cypher` / `parse`
+/// Precondition: `EXECUTABLE` alone, `BY CURRENT USER`, `BY` a user name, a
+///               user named `current`, and a `YIELD` after it.
+/// Expectation: Each prints as written, keeps its filter in the `ShowKind`
+///              and round-trips. `BY` without a user name is an error.
+#[test]
+fn rt_show_executable_by() {
+    use decypher::ast::QueryBody;
+    use decypher::ast::schema::{Show, ShowExecutable, ShowKind};
+    // The filter as text: `EXECUTABLE`, `CURRENT USER` or the user name.
+    let filter = |e: &ShowExecutable| match e {
+        ShowExecutable::Executable => "EXECUTABLE".to_owned(),
+        ShowExecutable::ByCurrentUser => "CURRENT USER".to_owned(),
+        ShowExecutable::ByUser(user) => user.name.clone(),
+    };
+    for (query, expected) in [
+        ("SHOW FUNCTIONS EXECUTABLE BY CURRENT USER;", "CURRENT USER"),
+        ("SHOW FUNCTIONS EXECUTABLE;", "EXECUTABLE"),
+        ("SHOW PROCEDURES EXECUTABLE BY jake;", "jake"),
+        ("SHOW FUNCTIONS EXECUTABLE BY current;", "current"),
+        (
+            "SHOW FUNCTIONS EXECUTABLE BY CURRENT USER YIELD name, category;",
+            "CURRENT USER",
+        ),
+        (
+            "SHOW PROCEDURES EXECUTABLE YIELD name WHERE name = 'x';",
+            "EXECUTABLE",
+        ),
+    ] {
+        let parsed = decypher::parse(query).unwrap();
+        let [
+            decypher::ast::Statement {
+                body: QueryBody::Show(Show { kind, .. }),
+                ..
+            },
+        ] = parsed.statements.as_slice()
+        else {
+            panic!("not a SHOW command: {query}");
+        };
+        let (ShowKind::Functions(Some(executable)) | ShowKind::Procedures(Some(executable))) = kind
+        else {
+            panic!("no EXECUTABLE filter: {query}");
+        };
+        check!(filter(executable) == expected, "query: {query}");
+        check!(parsed.to_cypher() == query, "query: {query}");
+        roundtrip(query);
+    }
+    for query in [
+        "SHOW FUNCTIONS EXECUTABLE BY",
+        "SHOW FUNCTIONS EXECUTABLE BY $u",
+        "SHOW FUNCTIONS EXECUTABLE BY a.b",
+    ] {
+        check!(decypher::parse(query).is_err(), "query: {query}");
     }
 }
 

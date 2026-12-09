@@ -792,14 +792,19 @@ impl YieldItems {
     }
 
     pub fn where_expr(&self) -> Option<Expression> {
-        // Flat chain after WHERE: the last expression node is the composed one.
-        self.0
-            .children_with_tokens()
-            .skip_while(|el| !matches!(el.as_token().map(|t| t.kind()), Some(SyntaxKind::KW_WHERE)))
-            .filter_map(|el| el.into_node())
-            .filter_map(Expression::cast)
-            .last()
+        where_expr_after_keyword(&self.0)
     }
+}
+
+/// The expression after the `WHERE` token among the children of `node`.
+/// The chain after `WHERE` is flat, so the last expression node is the
+/// composed one.
+fn where_expr_after_keyword(node: &SyntaxNode) -> Option<Expression> {
+    node.children_with_tokens()
+        .skip_while(|el| !matches!(el.as_token().map(|t| t.kind()), Some(SyntaxKind::KW_WHERE)))
+        .filter_map(|el| el.into_node())
+        .filter_map(Expression::cast)
+        .last()
 }
 
 // ============================================================
@@ -977,6 +982,12 @@ impl ShowClause {
     pub fn return_clause(&self) -> Option<ReturnClause> {
         child(&self.0)
     }
+
+    /// The filter of `SHOW kind WHERE expr`, written without `YIELD`. The
+    /// filter after `YIELD` is [`ShowReturn::where_expr`].
+    pub fn where_expr(&self) -> Option<Expression> {
+        where_expr_after_keyword(&self.0)
+    }
 }
 
 // ============================================================
@@ -1039,13 +1050,7 @@ impl ShowReturn {
     }
 
     pub fn where_expr(&self) -> Option<Expression> {
-        // Flat chain after WHERE: the last expression node is the composed one.
-        self.0
-            .children_with_tokens()
-            .skip_while(|el| !matches!(el.as_token().map(|t| t.kind()), Some(SyntaxKind::KW_WHERE)))
-            .filter_map(|el| el.into_node())
-            .filter_map(Expression::cast)
-            .last()
+        where_expr_after_keyword(&self.0)
     }
 }
 
