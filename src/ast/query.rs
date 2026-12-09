@@ -65,7 +65,9 @@ pub enum QueryBody {
     Standalone(StandaloneCall),
     /// A DDL command (`CREATE INDEX`, `CREATE CONSTRAINT`, …).
     SchemaCommand(SchemaCommand),
-    /// A `SHOW` command.
+    /// A standalone `SHOW` command: `SHOW …` alone or `SHOW … YIELD …
+    /// RETURN …`. Combined with other clauses it is a
+    /// [`ReadingClause::Show`].
     Show(Show),
     /// A `USE` graph-selector clause.
     Use(Use),
@@ -164,7 +166,7 @@ pub struct MultiPartQueryPart {
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize))]
 pub enum QueryClause {
-    /// `MATCH`, `UNWIND`, `CALL`, `LOAD CSV`.
+    /// `MATCH`, `UNWIND`, `CALL`, `LOAD CSV`, `SHOW`.
     Reading(ReadingClause),
     /// `CREATE`, `MERGE`, `SET`, `REMOVE`, `DELETE`, `FOREACH`.
     Updating(UpdatingClause),
@@ -188,6 +190,11 @@ pub enum ReadingClause {
     CallSubquery(Box<CallSubquery>),
     /// `LOAD CSV FROM … AS …` clause.
     LoadCsv(LoadCsv),
+    /// A `SHOW` command as a clause of a query (Cypher 25's composable
+    /// `SHOW`, `SHOW FUNCTIONS YIELD name WITH …`). It always has `YIELD`
+    /// items, never `YIELD *`, and no [`Show::return_clause`]: a `RETURN`
+    /// after it is a clause of the query.
+    Show(Box<Show>),
 }
 
 /// `CALL { subquery } [IN TRANSACTIONS]`

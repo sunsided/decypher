@@ -4578,3 +4578,51 @@ fn rt_query_annotations() {
         check!(decypher::analyze(query).is_ok(), "query: {query}");
     }
 }
+
+/// Round-trip `rt composable show`: a `SHOW` command is a clause of a query
+/// in Cypher 25 (Neo4j's `composableShowCommandClauses`), so `UNION`, `NEXT`,
+/// `WITH`, `MATCH`, another `SHOW` and `CALL { … }` combine with it (#272).
+///
+/// Unit: `ToCypher::to_cypher` / `parse`
+/// Precondition: The `UNION` query of the manual's `clauses/show.adoc`,
+///               `SHOW` before and after other clauses, two `SHOW`s, and
+///               `SHOW` in `CALL { … }`, `COUNT { … }` and after `NEXT`
+///               (all accepted by Neo4j 2026.10.2); then the forms Neo4j
+///               rejects.
+/// Expectation: Each prints as written, is a query rather than a
+///              standalone `QueryBody::Show`, and round-trips. A combined
+///              `SHOW` without `YIELD` or with `YIELD *`, and a query that
+///              ends with a `SHOW` or a `WITH`, are errors.
+#[test]
+fn rt_composable_show() {
+    use decypher::ast::QueryBody;
+    for query in [
+        "SHOW PROCEDURES YIELD name, signature RETURN name, signature, 'procedure' AS type UNION SHOW FUNCTIONS YIELD name, signature RETURN name, signature, 'function' AS type;",
+        "SHOW FUNCTIONS YIELD name, signature WITH name RETURN name;",
+        "SHOW FUNCTIONS YIELD name ORDER BY name LIMIT 2 WHERE name STARTS WITH 'a' WITH name RETURN name;",
+        "SHOW FUNCTIONS YIELD name MATCH (n) RETURN name, n;",
+        "MATCH (n) SHOW INDEXES YIELD name RETURN n, name;",
+        "SHOW FUNCTIONS YIELD name AS n SHOW PROCEDURES YIELD name RETURN n, name;",
+        "SHOW FUNCTIONS YIELD name FINISH;",
+        "CALL () { SHOW FUNCTIONS YIELD name RETURN name } RETURN name;",
+        "RETURN COUNT { SHOW FUNCTIONS YIELD name RETURN name } AS c;",
+        "SHOW FUNCTIONS YIELD name RETURN name NEXT SHOW PROCEDURES YIELD name AS p RETURN name, p;",
+    ] {
+        let parsed = decypher::parse(query).unwrap();
+        check!(
+            !matches!(parsed.statements[0].body, QueryBody::Show(_)),
+            "query: {query}"
+        );
+        check!(parsed.to_cypher() == query, "query: {query}");
+        roundtrip(query);
+    }
+    for query in [
+        "SHOW FUNCTIONS RETURN 1",
+        "SHOW FUNCTIONS UNION SHOW PROCEDURES",
+        "MATCH (n) SHOW FUNCTIONS YIELD * RETURN n",
+        "SHOW FUNCTIONS YIELD name SHOW PROCEDURES YIELD name AS p",
+        "SHOW FUNCTIONS YIELD name WITH name",
+    ] {
+        check!(decypher::parse(query).is_err(), "query: {query}");
+    }
+}

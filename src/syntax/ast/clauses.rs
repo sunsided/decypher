@@ -985,10 +985,6 @@ impl ShowClause {
         child(&self.0)
     }
 
-    pub fn return_clause(&self) -> Option<ReturnClause> {
-        child(&self.0)
-    }
-
     /// The filter of `SHOW kind WHERE expr`, written without `YIELD`. The
     /// filter after `YIELD` is [`ShowReturn::where_expr`].
     pub fn where_expr(&self) -> Option<Expression> {

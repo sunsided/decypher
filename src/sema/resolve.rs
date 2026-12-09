@@ -202,6 +202,23 @@ impl<'a> NameResolver<'a> {
 }
 
 impl<'ast> Visit<'ast> for NameResolver<'_> {
+    /// Resolves each statement of a script on its own: what one statement
+    /// binds (`CALL … YIELD x;`, `SHOW … YIELD x;`) is not visible in the
+    /// next.
+    fn visit_query(&mut self, node: &'ast Query) {
+        for stmt in &node.statements {
+            self.scopes = ScopeStack::new();
+            match &stmt.body {
+                QueryBody::SingleQuery(sq) => self.visit_single_query(sq),
+                QueryBody::Composite(ns) => self.visit_next_statement(ns),
+                QueryBody::Standalone(sc) => self.visit_standalone_call(sc),
+                QueryBody::SchemaCommand(sc) => self.visit_schema_command(sc),
+                QueryBody::Show(s) => self.visit_show(s),
+                QueryBody::Use(u) => self.visit_use(u),
+            }
+        }
+    }
+
     fn visit_single_query(&mut self, node: &'ast SingleQuery) {
         // Override to handle WITH scope boundaries in multi-part queries
         match &node.kind {
@@ -451,6 +468,47 @@ impl<'ast> Visit<'ast> for NameResolver<'_> {
                     }
                 }
             }
+        }
+    }
+
+    /// Binds the `YIELD`ed columns of a `SHOW` command, standalone or a
+    /// clause of a query, before its `ORDER BY`, `SKIP`, `LIMIT`, `WHERE`
+    /// and standalone `RETURN` read them.
+    fn visit_show(&mut self, node: &'ast crate::ast::schema::Show) {
+        // shortcut: the columns of `YIELD *` and of a `SHOW` without `YIELD`
+        // depend on the command and are not modelled, so what reads them is
+        // not resolved; model them per `ShowKind` to resolve it.
+        let Some(crate::ast::schema::ShowYieldSpec::Items(items)) = &node.yield_items else {
+            return;
+        };
+        for item in items {
+            let (name, span) = match &item.alias {
+                Some(alias) => (&alias.name.name, alias.name.span),
+                None => (&item.procedure_field.name, item.procedure_field.span),
+            };
+            if let Err(first_span) = self.scopes.bind(name, SymbolKind::YieldAlias, span) {
+                self.emit(SemaError::RedeclaredVariable {
+                    name: name.clone(),
+                    first_span,
+                    redecl_span: span,
+                });
+            }
+        }
+
+        let order = node
+            .order
+            .iter()
+            .flat_map(|o| &o.items)
+            .map(|i| &i.expression);
+        let paging = node.skip.iter().chain(&node.limit).map(AsRef::as_ref);
+        for expr in order.chain(paging).chain(&node.where_clause) {
+            self.visit_expression(expr);
+        }
+
+        // shortcut: a standalone `RETURN`'s `ORDER BY` may name its columns,
+        // so only its items are resolved.
+        for item in node.return_clause.iter().flat_map(|r| &r.items) {
+            self.visit_expression(&item.expression);
         }
     }
 

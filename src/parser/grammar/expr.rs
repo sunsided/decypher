@@ -4821,9 +4821,10 @@ fn skip_stray_token(p: &mut Parser, reported: &mut bool) {
 
 /// Whether a clause of a subquery body starts here. Neo4j's subquery bodies
 /// are `queryWithLocalDefinitions`, so only query clauses, not commands such
-/// as `SHOW` or `DROP`.
+/// as `DROP`. `SHOW` is a query clause in Cypher 25
+/// (`composableShowCommandClauses`).
 fn is_clause_start_for_subquery(p: &Parser) -> bool {
-    p.is_clause_start() && !p.at(SyntaxKind::KW_SHOW) && !p.at(SyntaxKind::KW_DROP)
+    p.is_clause_start() && !p.at(SyntaxKind::KW_DROP)
 }
 
 // ── Schema commands ─────────────────────────────────────────────
@@ -5379,9 +5380,10 @@ fn parse_drop_schema_name(p: &mut Parser) {
 
 // ── SHOW clause ─────────────────────────────────────────────────
 
-/// `SHOW kind [YIELD … [RETURN …] | WHERE expr]` (Neo4j's `showCommandYield`).
-/// A `RETURN` comes only after `YIELD`. A `WHERE` without `YIELD` is a
-/// direct child of the `SHOW_CLAUSE` node.
+/// `SHOW kind [YIELD … | WHERE expr]` (Neo4j's `showCommandYieldWhere`). A
+/// `RETURN` after it is a clause of its own, so a `SHOW` composes with other
+/// clauses (Cypher 25). A `WHERE` without `YIELD` is a direct child of the
+/// `SHOW_CLAUSE` node.
 fn parse_show_clause(p: &mut Parser) {
     p.start_node(SyntaxKind::SHOW_CLAUSE);
     p.bump(); // SHOW
@@ -5393,9 +5395,6 @@ fn parse_show_clause(p: &mut Parser) {
         p.bump();
         p.skip_trivia();
         parse_show_yield(p);
-        if p.at(SyntaxKind::KW_RETURN) {
-            parse_return_clause(p);
-        }
     } else if p.at(SyntaxKind::KW_WHERE) {
         p.bump();
         p.skip_trivia();

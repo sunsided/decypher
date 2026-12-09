@@ -280,6 +280,7 @@ impl ToCypher for ReadingClause {
             ReadingClause::InQueryCall(i) => i.write_cypher(w),
             ReadingClause::CallSubquery(c) => c.write_cypher(w),
             ReadingClause::LoadCsv(l) => l.write_cypher(w),
+            ReadingClause::Show(s) => s.write_cypher(w),
         }
     }
 }

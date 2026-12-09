@@ -208,7 +208,8 @@ pub struct Show {
     pub limit: Option<Box<Expression>>,
     /// Optional `WHERE` filter.
     pub where_clause: Option<Expression>,
-    /// Optional `RETURN` clause.
+    /// The `RETURN` of a standalone `SHOW … YIELD … RETURN …`; always
+    /// `None` in a [`ReadingClause::Show`](crate::ast::query::ReadingClause::Show).
     pub return_clause: Option<ReturnBody>,
     /// Byte-offset span of the command.
     pub span: Span,

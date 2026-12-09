@@ -5115,3 +5115,61 @@ fn analyze_rejects_selectors_in_parenthesized_paths() {
         check!(analyze(query).is_err(), "query: {query}");
     }
 }
+
+/// A `SHOW … YIELD` clause binds its yielded columns for the clauses after
+/// it, and sorts, pages and filters its rows in the grammar's order (#272).
+///
+/// Unit: `analyze()` and `sema::analyze()`
+/// Precondition: `SHOW FUNCTIONS YIELD name AS n ORDER BY n LIMIT 2 WHERE …
+///               WITH n RETURN n`; a later clause that reads the field name
+///               instead of its alias; a column bound twice; and the
+///               standalone `SHOW … YIELD … WHERE`, `RETURN count(*)`, and
+///               two statements yielding the same name.
+/// Expectation: A Show yielding `name` as one binding, then Sort, Limit and
+///              Filter; reading `name` or binding `name` twice is an error
+///              in both passes; the standalone forms pass `sema::analyze`,
+///              each statement with its own scope.
+#[test]
+fn analyze_show_clause_binds_yields() {
+    let query =
+        "SHOW FUNCTIONS YIELD name AS n ORDER BY n LIMIT 2 WHERE n STARTS WITH 'a' WITH n RETURN n";
+    let hir = analyze(query).unwrap();
+    let [
+        Operation::Show(show),
+        Operation::Sort(_),
+        Operation::Limit(_),
+        Operation::Filter(_),
+        ..,
+    ] = hir.parts[0].operations.as_slice()
+    else {
+        panic!(
+            "expected Show, Sort, Limit, Filter, got {:?}",
+            hir.parts[0].operations
+        );
+    };
+    check!(show.yields.len() == 1);
+    check!(show.yields[0].field == "name");
+
+    for query in [
+        "SHOW FUNCTIONS YIELD name AS n WITH n RETURN name",
+        "MATCH (n) SHOW FUNCTIONS YIELD name RETURN signature",
+        "WITH 1 AS name SHOW FUNCTIONS YIELD name RETURN name",
+    ] {
+        check!(analyze(query).is_err(), "query: {query}");
+        check!(
+            decypher::sema::analyze(&decypher::parse(query).unwrap()).is_err(),
+            "query: {query}"
+        );
+    }
+
+    for query in [
+        "SHOW FUNCTIONS YIELD name WHERE name = 'abs'",
+        "SHOW FUNCTIONS YIELD name RETURN count(*) AS c",
+        "SHOW INDEXES YIELD name; SHOW CONSTRAINTS YIELD name",
+    ] {
+        check!(
+            decypher::sema::analyze(&decypher::parse(query).unwrap()).is_ok(),
+            "query: {query}"
+        );
+    }
+}

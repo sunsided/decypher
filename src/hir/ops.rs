@@ -58,6 +58,11 @@ pub enum Operation {
     CallSubquery(CallSubqueryOp),
     /// `CALL procedure() YIELD …`
     CallProcedure(CallProcedureOp),
+    /// `SHOW … YIELD …` as a clause of a query (Cypher 25's composable
+    /// `SHOW`). Its `ORDER BY`, `SKIP`, `LIMIT` and `WHERE` follow it as
+    /// [`Operation::Sort`], [`Operation::Skip`], [`Operation::Limit`] and
+    /// [`Operation::Filter`], in that order.
+    Show(ShowOp),
     /// `LOAD CSV FROM … AS variable`
     LoadCsv(LoadCsvOp),
     /// `FOREACH (var IN list | updates)`
@@ -385,6 +390,16 @@ pub struct ProcedureYield {
     pub field: String,
     /// The binding that receives the field value.
     pub alias: BindingId,
+}
+
+/// `SHOW … YIELD …` operation: a command whose result columns are bound
+/// like the yielded fields of a procedure call.
+#[derive(Debug, Clone)]
+pub struct ShowOp {
+    /// What the command shows (`FUNCTIONS`, `INDEXES`, …).
+    pub kind: crate::ast::schema::ShowKind,
+    /// The yielded result columns, in `YIELD` order.
+    pub yields: Vec<ProcedureYield>,
 }
 
 /// `LOAD CSV FROM source AS variable` operation.
