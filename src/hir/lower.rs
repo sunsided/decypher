@@ -9,7 +9,7 @@
 //! The public entry point is [`lower`].
 
 use std::collections::HashMap;
-use std::num::NonZeroU32;
+use std::num::NonZeroU64;
 
 use crate::ast::ToCypher;
 use crate::ast::clause::{
@@ -649,21 +649,21 @@ impl<'cfg> LoweringContext<'cfg> {
         }
     }
 
-    /// The selector of a pattern part. A count outside `1..=u32::MAX` is
-    /// reported by the structural checks, so the query fails; it lowers to 1
-    /// here only to give the lowering a value.
+    /// The selector of a pattern part. A count of 0 is reported by the
+    /// structural checks, so the query fails; it lowers to 1 here only to
+    /// give the lowering a value.
     fn lower_path_selector(
         &mut self,
         selector: Option<&crate::ast::pattern::PathSelector>,
     ) -> HirPathSelector {
         use crate::ast::pattern::{PathSelectorKind as K, SelectorCount};
 
-        let one = HirPathCount::Fixed(NonZeroU32::MIN);
+        let one = HirPathCount::Fixed(NonZeroU64::MIN);
         let mut count = |k: Option<&SelectorCount>| match k {
             None => one,
-            Some(SelectorCount::Literal(k)) => u32::try_from(*k)
+            Some(SelectorCount::Literal(k)) => u64::try_from(*k)
                 .ok()
-                .and_then(NonZeroU32::new)
+                .and_then(NonZeroU64::new)
                 .map_or(one, HirPathCount::Fixed),
             Some(SelectorCount::Parameter(p)) => {
                 HirPathCount::Parameter(self.arenas.parameters.intern(&p.name.name, Id))
@@ -2231,8 +2231,8 @@ impl<'cfg> LoweringContext<'cfg> {
 
         QuantifiedPattern {
             inner,
-            min: quantifier_bound(quantifier.start).unwrap_or(0),
-            max: quantifier_bound(quantifier.end),
+            min: hop_bound(quantifier.start).unwrap_or(0),
+            max: hop_bound(quantifier.end),
             left,
             right: left,
             group_variables,
@@ -2263,8 +2263,8 @@ impl<'cfg> LoweringContext<'cfg> {
 
         builder.push_quantified(QuantifiedPattern {
             inner,
-            min: quantifier_bound(quantifier.start).unwrap_or(0),
-            max: quantifier_bound(quantifier.end),
+            min: hop_bound(quantifier.start).unwrap_or(0),
+            max: hop_bound(quantifier.end),
             left,
             right,
             group_variables,
@@ -2394,8 +2394,8 @@ impl<'cfg> LoweringContext<'cfg> {
                     .range
                     .as_ref()
                     .map(|r| RelationshipLength::Variable {
-                        min: r.start.map(|n| n as u32),
-                        max: r.end.map(|n| n as u32),
+                        min: hop_bound(r.start),
+                        max: hop_bound(r.end),
                     })
                     .unwrap_or(RelationshipLength::Single);
                 let properties = detail.properties.as_ref().map(|p| self.lower_properties(p));
@@ -3318,13 +3318,13 @@ fn as_quantified(element: &PatternElement) -> Option<(&PatternElement, &Quantifi
     }
 }
 
-/// A quantifier bound as a `u32`.
+/// A quantifier or variable-length bound as a `u64`.
 ///
-/// A bound above `u32::MAX` is reported by the structural checks, so the
-/// query fails. It lowers to `u32::MAX` here only to give the lowering a
-/// value.
-fn quantifier_bound(bound: Option<i64>) -> Option<u32> {
-    bound.map(|b| u32::try_from(b.max(0)).unwrap_or(u32::MAX))
+/// The parser gives no negative bound. One in a hand-built AST is reported
+/// by the structural checks, so the query fails; it lowers to 0 here only to
+/// give the lowering a value, without panicking.
+fn hop_bound(bound: Option<i64>) -> Option<u64> {
+    bound.map(|b| u64::try_from(b).unwrap_or(0))
 }
 
 #[cfg(test)]
