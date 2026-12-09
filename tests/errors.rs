@@ -438,6 +438,42 @@ fn test_non_decimal_bounds_rejected() {
     }
 }
 
+/// An integer literal must not have a leading zero: Neo4j rejects the
+/// legacy octal form, and openCypher has none (#270).
+///
+/// Unit: `parse()`
+/// Precondition: Leading-zero integers in expressions; `0`, `0o17` and
+///               floats with a leading zero.
+/// Expectation: `ErrorKind::UnexpectedToken` naming the literal for the
+///              former; the latter parse.
+#[test]
+fn test_leading_zero_integer_rejected() {
+    for (input, found) in [
+        ("RETURN 017", "017"),
+        ("RETURN -017", "017"),
+        ("RETURN 00", "00"),
+        ("RETURN 0_1", "0_1"),
+        ("RETURN 019", "019"),
+        ("RETURN [1, 2][01]", "01"),
+        ("MATCH (n) RETURN n SKIP 01", "01"),
+    ] {
+        let err = parse(input).unwrap_err();
+        check!(
+            matches!(&err.kind, ErrorKind::UnexpectedToken { found: f, .. } if f == found),
+            "input: {input}, got: {:?}",
+            err.kind
+        );
+    }
+
+    for input in [
+        "RETURN 0, 0o17, 0x0F, 1_0",
+        "RETURN 01.5, 00.5, 0.5, 1e01, 0e0, 01e2",
+        "RETURN '017' AS `017`",
+    ] {
+        check!(parse(input).is_ok(), "input: {input}");
+    }
+}
+
 /// The legacy `|:` alternation is only valid for relationship types, not for
 /// node labels.
 ///

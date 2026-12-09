@@ -1519,6 +1519,15 @@ fn parse_atom(p: &mut Parser) {
     match p.current_kind() {
         SyntaxKind::IDENT if at_all_reduce(p) => parse_all_reduce(p),
         SyntaxKind::INTEGER | SyntaxKind::FLOAT => {
+            if p.at(SyntaxKind::INTEGER) && has_leading_zero(current_text(p)) {
+                p.error_here_with_help(
+                    &[Expected::Category(Cow::Borrowed(
+                        "integer without a leading zero",
+                    ))],
+                    "write an octal integer as `0o17`, or drop the leading zero",
+                );
+            }
+
             p.start_node(SyntaxKind::NUMBER_LITERAL);
             p.bump();
             p.builder.finish_node();
@@ -3770,6 +3779,15 @@ fn parse_selector_count(p: &mut Parser) {
     p.skip_trivia();
 }
 
+/// Whether `text`, the text of an `INTEGER` token, is a decimal integer
+/// with a leading zero (`017`, `00`, `0_1`).
+///
+/// Neo4j rejects this legacy octal form, and openCypher has no such
+/// `IntegerLiteral`; only `0` itself may start with a zero (#270).
+fn has_leading_zero(text: &str) -> bool {
+    matches!(text.as_bytes(), [b'0', b'0'..=b'9' | b'_', ..])
+}
+
 /// The integer forms a bound or count of a pattern takes.
 #[derive(Clone, Copy)]
 enum IntegerBound {
@@ -3789,9 +3807,9 @@ impl IntegerBound {
     /// Whether `text`, the text of an `INTEGER` token, has this form.
     fn accepts(self, text: &str) -> bool {
         let bytes = text.as_bytes();
-        let decimal = text == "0" || bytes.first().is_some_and(|b| matches!(b, b'1'..=b'9'));
-        let radix_prefixed =
-            matches!(bytes, [b'0', b'x' | b'X' | b'o' | b'O', ..]) && !text.contains('_');
+        let radix_prefix = matches!(bytes, [b'0', b'x' | b'X' | b'o' | b'O', ..]);
+        let decimal = !radix_prefix && !has_leading_zero(text);
+        let radix_prefixed = radix_prefix && !text.contains('_');
         match self {
             Self::Decimal => decimal,
             Self::Range => decimal || radix_prefixed,
