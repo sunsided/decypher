@@ -2906,6 +2906,81 @@ fn analyze_reports_redeclared_clause_variables() {
     analyze("MATCH (n) WITH n.x AS x UNWIND [1] AS n RETURN n, x").unwrap();
 }
 
+/// `LET` may only introduce new variables (#240): it means `WITH *, … AS x`,
+/// but a visible `x` is a redeclaration, as in Neo4j 2026.x.
+///
+/// Unit: `analyze()` / `sema::analyze()`
+/// Precondition: `LET` rebinding a matched, unwound or earlier `LET` variable.
+/// Expectation: Both analyzers report a redeclared variable; `LET` of new
+///              names, and `WITH *, … AS x` over a visible `x`, still pass.
+#[test]
+fn analyze_let_rejects_visible_names() {
+    for query in [
+        "MATCH (n) LET n = 1 RETURN n",
+        "LET a = 1 LET a = 2 RETURN a",
+        "UNWIND [1] AS x LET y = x, x = 2 RETURN y",
+        "MATCH (n) WITH n.x AS x LET x = 1 RETURN x",
+    ] {
+        let err = analyze(query).unwrap_err();
+        check!(
+            err.to_string().contains("redeclared"),
+            "query: {query}, got: {err}"
+        );
+        let parsed = decypher::parse(query).unwrap();
+        check!(
+            decypher::sema::analyze(&parsed).is_err(),
+            "query: {query}: sema accepts it"
+        );
+    }
+    for query in [
+        "MATCH (n) LET m = 1 RETURN n, m",
+        "UNWIND [1] AS x LET y = x RETURN y",
+        "MATCH (n) WITH n.x AS x LET n = 1 RETURN n, x",
+        "MATCH (n) WITH *, 1 AS n RETURN n",
+        "MATCH (n) RETURN *, 1 AS n",
+    ] {
+        if let Err(err) = analyze(query) {
+            panic!("query: {query}, got: {err}");
+        }
+        let parsed = decypher::parse(query).unwrap();
+        check!(decypher::sema::analyze(&parsed).is_ok(), "query: {query}");
+    }
+}
+
+/// An item of `WITH *, …` or `RETURN *, …` named like a visible variable
+/// replaces it (#240): Neo4j returns one column `n` holding the item.
+///
+/// Unit: `analyze()`
+/// Precondition: `UNWIND [1] AS n UNWIND [2] AS m RETURN *, 3 AS n`, and the
+///               same through `WITH *, 3 AS n`.
+/// Expectation: The result has the columns `m` and `n`, and `n` is the
+///              item's binding, not the unwound one.
+#[test]
+fn analyze_star_item_replaces_visible_variable() {
+    for query in [
+        "UNWIND [1] AS n UNWIND [2] AS m RETURN *, 3 AS n",
+        "UNWIND [1] AS n UNWIND [2] AS m WITH *, 3 AS n RETURN *",
+    ] {
+        let hir = analyze(query).unwrap();
+        let ops = &hir.parts.last().unwrap().operations;
+        let Some(Operation::Return(ret)) = ops.last() else {
+            panic!("query: {query}: no Return in {ops:?}");
+        };
+        let bindings = &hir.arenas.bindings;
+        let names: Vec<&str> = ret
+            .columns
+            .iter()
+            .map(|&id| bindings.get(id).name.as_str())
+            .collect();
+        check!(names == ["m", "n"], "query: {query}");
+        let n = bindings.get(ret.columns[1]);
+        check!(
+            n.introduced_at.start > query.find("3 AS n").unwrap(),
+            "query: {query}"
+        );
+    }
+}
+
 /// Aggregates are only allowed in projection items and in the `WHERE` and
 /// `ORDER BY` of an aggregating projection (#103).
 ///
@@ -2932,6 +3007,9 @@ fn analyze_reports_misplaced_aggregates() {
         ),
         ("MATCH (n) RETURN count(count(*))", "count"),
         ("MATCH (n) SET n.c = count(*)", "count"),
+        // `LET` items may not aggregate (#240).
+        ("MATCH (n) LET c = count(*) RETURN c", "count"),
+        ("MATCH (n) LET c = 1 + sum(n.x) RETURN c", "sum"),
     ] {
         let expected = ErrorKind::AggregateNotAllowed {
             function: function.into(),
