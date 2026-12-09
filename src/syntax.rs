@@ -337,6 +337,8 @@ pub enum SyntaxKind {
     INDEX_KIND,
     CONSTRAINT_KIND,
     OPTIONS_CLAUSE,
+    // `WITH [n.a, …]` filter properties of a vector index (Cypher 25).
+    INDEX_WITH_PROPERTIES,
     SHOW_CLAUSE,
     SHOW_KIND,
     SHOW_RETURN,
