@@ -337,7 +337,16 @@ impl<'a> TypeChecker<'a> {
                     self.bind_node(&chain.node);
                 }
             }
-            PatternElement::Parenthesized { element: inner, .. } => self.bind_element(inner),
+            PatternElement::Parenthesized {
+                variable,
+                element: inner,
+                ..
+            } => {
+                self.bind_element(inner);
+                if let Some(var) = variable {
+                    self.vars.entry(var.name.name.clone()).or_insert(PATH);
+                }
+            }
             // Outside the group, its variables are lists of what they bind
             // inside (see `visit_pattern_element`). A group cannot reuse an
             // outer variable, so its own are bound apart from those.

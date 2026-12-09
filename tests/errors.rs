@@ -409,6 +409,35 @@ fn test_invalid_number_literals() {
     }
 }
 
+/// A quantifier bound or path count must be a decimal integer, and a
+/// variable-length bound must not have a leading zero, as in Neo4j (#251).
+///
+/// Unit: `parse()`
+/// Precondition: Hexadecimal, octal and leading-zero bounds and counts.
+/// Expectation: `ErrorKind::UnexpectedToken` naming the bound.
+#[test]
+fn test_non_decimal_bounds_rejected() {
+    for (input, found) in [
+        ("MATCH (a) ((x)-->(y)){0x2} (b) RETURN a", "0x2"),
+        ("MATCH (a) ((x)-->(y)){1,0x3} (b) RETURN a", "0x3"),
+        ("MATCH (a) ((x)-->(y)){,0o3} (b) RETURN a", "0o3"),
+        ("MATCH (a) ((x)-->(y)){017} (b) RETURN a", "017"),
+        ("MATCH (a)-[r]->{0_1}(b) RETURN a", "0_1"),
+        ("MATCH p = ANY 0x2 (a)-->(b) RETURN p", "0x2"),
+        ("MATCH p = SHORTEST 0o2 GROUPS (a)-->+(b) RETURN p", "0o2"),
+        ("MATCH (a)-[*017]->(b) RETURN a", "017"),
+        ("MATCH (a)-[*1..00]->(b) RETURN a", "00"),
+        ("MATCH (a)-[*0x1_0]->(b) RETURN a", "0x1_0"),
+    ] {
+        let err = parse(input).unwrap_err();
+        check!(
+            matches!(&err.kind, ErrorKind::UnexpectedToken { found: f, .. } if f == found),
+            "input: {input}, got: {:?}",
+            err.kind
+        );
+    }
+}
+
 /// The legacy `|:` alternation is only valid for relationship types, not for
 /// node labels.
 ///

@@ -1436,9 +1436,13 @@ pub fn walk_pattern_element<'ast, V: Visit<'ast>>(v: &mut V, node: &'ast Pattern
             }
         }
         PatternElement::Parenthesized {
+            variable,
             element,
             where_clause,
         } => {
+            if let Some(var) = variable {
+                v.visit_variable(var);
+            }
             v.visit_pattern_element(element);
             if let Some(predicate) = where_clause {
                 v.visit_expression(predicate);
@@ -2185,9 +2189,13 @@ pub fn walk_pattern_element_mut<V: VisitMut>(v: &mut V, node: &mut PatternElemen
             }
         }
         PatternElement::Parenthesized {
+            variable,
             element,
             where_clause,
         } => {
+            if let Some(var) = variable {
+                v.visit_variable(var);
+            }
             v.visit_pattern_element(element);
             if let Some(predicate) = where_clause {
                 v.visit_expression(predicate);
@@ -2662,10 +2670,14 @@ pub fn walk_drop_constraint<'ast, V: Visit<'ast>>(v: &mut V, node: &'ast DropCon
     walk_command_name(v, &node.name);
 }
 
-/// Visits the database name of `SHOW DATABASE name`, if one is written.
+/// Visits the database name of `SHOW DATABASE name` or the user name of
+/// `EXECUTABLE BY name`, if one is written.
 pub fn walk_show_kind<'ast, V: Visit<'ast>>(v: &mut V, node: &'ast ShowKind) {
-    if let ShowKind::Database(Some(name)) = node {
-        walk_command_name(v, name);
+    match node {
+        ShowKind::Database(Some(name)) => walk_command_name(v, name),
+        ShowKind::Functions(Some(ShowExecutable::ByUser(user)))
+        | ShowKind::Procedures(Some(ShowExecutable::ByUser(user))) => v.visit_symbolic_name(user),
+        _ => {}
     }
 }
 
@@ -2673,6 +2685,15 @@ pub fn walk_show<'ast, V: Visit<'ast>>(v: &mut V, node: &'ast Show) {
     v.visit_show_kind(&node.kind);
     if let Some(ys) = &node.yield_items {
         v.visit_show_yield_spec(ys);
+    }
+    if let Some(order) = &node.order {
+        v.visit_order(order);
+    }
+    if let Some(skip) = &node.skip {
+        v.visit_expression(skip);
+    }
+    if let Some(limit) = &node.limit {
+        v.visit_expression(limit);
     }
     if let Some(wc) = &node.where_clause {
         v.visit_expression(wc);
@@ -2876,11 +2897,23 @@ pub fn walk_drop_constraint_mut<V: VisitMut>(v: &mut V, node: &mut DropConstrain
 }
 
 pub fn walk_show_mut<V: VisitMut>(v: &mut V, node: &mut Show) {
-    if let ShowKind::Database(Some(name)) = &mut node.kind {
-        walk_command_name_mut(v, name);
+    match &mut node.kind {
+        ShowKind::Database(Some(name)) => walk_command_name_mut(v, name),
+        ShowKind::Functions(Some(ShowExecutable::ByUser(user)))
+        | ShowKind::Procedures(Some(ShowExecutable::ByUser(user))) => v.visit_symbolic_name(user),
+        _ => {}
     }
     if let Some(ys) = &mut node.yield_items {
         v.visit_show_yield_spec_mut(ys);
+    }
+    if let Some(order) = &mut node.order {
+        v.visit_order(order);
+    }
+    if let Some(skip) = &mut node.skip {
+        v.visit_expression(skip);
+    }
+    if let Some(limit) = &mut node.limit {
+        v.visit_expression(limit);
     }
     if let Some(wc) = &mut node.where_clause {
         v.visit_expression(wc);
