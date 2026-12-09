@@ -4224,6 +4224,7 @@ fn build_show_kind(k: ShowKind) -> Result<ast_c::ShowKind> {
         .map(|t| t.text().to_uppercase())
         .unwrap_or_default();
     if is_terminate(&k) {
+        check_show_arguments(&k)?;
         Ok(ast_c::ShowKind::Terminate(show_kind_text(&k)))
     } else if first.starts_with("INDEX") {
         Ok(ast_c::ShowKind::Indexes)
@@ -4242,6 +4243,7 @@ fn build_show_kind(k: ShowKind) -> Result<ast_c::ShowKind> {
             .find_map(cst_c::schema_cst::SchemaName::cast);
         Ok(ast_c::ShowKind::Database(command_name(name)?))
     } else if is_composable_show_kind(&show_kind_words(&k)) {
+        check_show_arguments(&k)?;
         Ok(ast_c::ShowKind::Other(show_kind_text(&k)))
     } else {
         // `SHOW USERS`, `SHOW PRIVILEGES`, … are administration commands,
@@ -4261,6 +4263,36 @@ fn build_show_kind(k: ShowKind) -> Result<ast_c::ShowKind> {
     }
 }
 
+/// Checks the ids of `SHOW`/`TERMINATE TRANSACTIONS` and the names of `SHOW
+/// SETTINGS` (Neo4j's `stringsOrExpression`): one expression, or several
+/// string literals separated by commas.
+fn check_show_arguments(k: &ShowKind) -> Result<()> {
+    let is_list = k
+        .syntax()
+        .children_with_tokens()
+        .any(|t| t.kind() == SyntaxKind::COMMA);
+    if !is_list {
+        return Ok(());
+    }
+
+    for argument in k.syntax().children().filter_map(Expression::cast) {
+        let built = build_expression(argument)?;
+        if !matches!(built, ast_c::Expression::Literal(ast_c::Literal::String(_))) {
+            return Err(CypherError {
+                kind: ErrorKind::InvalidClauseComposition {
+                    reason: "a list of SHOW or TERMINATE arguments must be string literals",
+                },
+                span: built.span(),
+                source_label: None,
+                notes: Vec::new(),
+                source: None,
+            });
+        }
+    }
+
+    Ok(())
+}
+
 /// Whether `k` belongs to `TERMINATE TRANSACTIONS …` rather than `SHOW …`.
 fn is_terminate(k: &ShowKind) -> bool {
     k.syntax()
@@ -4269,9 +4301,30 @@ fn is_terminate(k: &ShowKind) -> bool {
         .is_some_and(|t| t.text().eq_ignore_ascii_case("TERMINATE"))
 }
 
-/// The text of a `SHOW` kind as written, trimmed.
+/// The text of a `SHOW` kind without its comments: its tokens as written,
+/// with one space where whitespace or a comment separated two of them
+/// (`SHOW RANGE /* x */ INDEXES` gives `RANGE INDEXES`).
 fn show_kind_text(k: &ShowKind) -> String {
-    k.syntax().text().to_string().trim().to_owned()
+    let mut text = String::new();
+    let mut separated = false;
+    for token in k
+        .syntax()
+        .descendants_with_tokens()
+        .filter_map(rowan::NodeOrToken::into_token)
+    {
+        if matches!(token.kind(), SyntaxKind::WHITESPACE | SyntaxKind::COMMENT) {
+            separated = true;
+            continue;
+        }
+
+        if separated && !text.is_empty() {
+            text.push(' ');
+        }
+        separated = false;
+        text.push_str(token.text());
+    }
+
+    text
 }
 
 /// The words of a `SHOW` kind, upper-cased, before its arguments and its

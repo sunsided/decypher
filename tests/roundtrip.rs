@@ -4644,6 +4644,23 @@ fn show_kinds(query: &str) -> Vec<decypher::ast::schema::ShowKind> {
     kinds.0
 }
 
+/// How many `USE` clauses a visitor sees in `query`.
+fn use_count(query: &str) -> usize {
+    use decypher::ast::visit::Visit;
+
+    /// Counts the `USE` clauses it visits.
+    struct Uses(usize);
+    impl<'ast> Visit<'ast> for Uses {
+        fn visit_use(&mut self, _: &'ast decypher::ast::schema::Use) {
+            self.0 += 1;
+        }
+    }
+
+    let mut uses = Uses(0);
+    uses.visit_query(&parse(query).unwrap());
+    uses.0
+}
+
 /// The `SHOW` forms of #279: a lone `SHOW` as a subquery body, `USE` before
 /// a standalone `SHOW`, the kinds kept as text inside a query, `TERMINATE`,
 /// and a `SKIP`/`LIMIT` value that only a `RETURN` may follow. Checked with
@@ -4707,6 +4724,21 @@ fn rt_show_leftovers() {
         show_kinds("WITH 't' AS t TERMINATE TRANSACTIONS t YIELD message RETURN message")
             == [ShowKind::Terminate("TRANSACTIONS t".into())]
     );
+    check!(
+        show_kinds("MATCH (n) SHOW RANGE /* x */ INDEXES YIELD name RETURN name")
+            == [ShowKind::Other("RANGE INDEXES".into())]
+    );
+    check!(
+        show_kinds("MATCH (n) SHOW TRANSACTIONS 'a',\n  'b' // ids\n YIELD transactionId RETURN 1")
+            == [ShowKind::Other("TRANSACTIONS 'a', 'b'".into())]
+    );
+    for query in [
+        "USE neo4j SHOW FUNCTIONS",
+        "USE neo4j SHOW FUNCTIONS YIELD name RETURN name",
+        "CALL { USE neo4j SHOW FUNCTIONS } RETURN 1",
+    ] {
+        check!(use_count(query) == 1, "query: {query}");
+    }
 
     for query in [
         "CALL { SHOW FUNCTIONS }",
@@ -4717,6 +4749,9 @@ fn rt_show_leftovers() {
         "{ SHOW FUNCTIONS }",
         "USE neo4j SHOW USERS",
         "MATCH (n) SHOW USERS YIELD user RETURN user",
+        "MATCH (n) SHOW `RANGE` INDEXES YIELD name RETURN name",
+        "MATCH (n) SHOW TRANSACTIONS n.id, 'a' YIELD transactionId RETURN 1",
+        "WITH 'x' AS t TERMINATE TRANSACTIONS t, 'y' YIELD message RETURN message",
         "MATCH (n) SHOW ALL ROLES YIELD role RETURN role",
         "MATCH (n) SHOW TRANSACTIONS RETURN 1",
         "WITH 'x' AS t TERMINATE TRANSACTIONS t",

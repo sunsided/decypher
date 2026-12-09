@@ -1202,6 +1202,7 @@ neo4j5 over-accept 5edf97d55e80d7ba  # SyntaxError: Invalid input ''esc \' and \
 neo4j5 over-accept 62a14a23313586b2  # SyntaxError: Composing commands other than `SHOW TRANSACTIONS` and `TERMINATE TRANSACTIONS` is not available in this imp… | SHOW FUNCTIONS YIELD name AS n SHOW PROCEDURES YIELD name RETURN n, name;
 neo4j5 over-accept 62b6b545bd8d6636  # SyntaxError: Invalid input 'NEXT': expected an expression, ',', 'AS', 'ORDER BY', 'LIMIT', 'OFFSET', 'SHOW', 'SKIP', 'TE… | SHOW FUNCTIONS YIELD name RETURN name NEXT SHOW PROCEDURES YIELD name AS p RETURN name, p;
 neo4j5 over-accept 62d03dd9207c0117  # SyntaxError: Invalid input 'SHOW': expected a graph pattern, 'FOREACH', ',', 'ORDER BY', 'CALL', 'CREATE', 'LOAD CSV', '… | MATCH (n) SHOW SETTINGS YIELD name RETURN n, name;
+neo4j5 over-accept 6403700847c6d66b  # SyntaxError: Invalid input 'SHOW': expected a database name, '(', 'FOREACH', '.', 'ORDER BY', 'CALL', 'CREATE', 'LOAD CS… | CALL { USE neo4j SHOW FUNCTIONS } RETURN 1
 neo4j5 over-accept 642e184fd9e278ff  # SyntaxError: Invalid input '{': expected a database name, '(', 'FOREACH', '.', 'ALTER', 'ORDER BY', 'CALL', 'CREATE', 'L… | USE g { MATCH (n) RETURN n }
 neo4j5 over-accept 677c719c6bb89504  # SyntaxError: Invalid input '+': expected 'RETURN', 'SHOW', 'TERMINATE', 'WHERE' or <EOF> (line 1, column 43 (offset: 42)… | SHOW FUNCTIONS YIELD name LIMIT 1 + 1 WITH name RETURN name;
 neo4j5 over-accept 67a4c8a9a098fb04  # SyntaxError: Invalid input '[': expected an expression, '.' or '=' (line 1, column 30 (offset: 29)) | MATCH (n) SET n.props[$key] = $value RETURN n
@@ -1250,6 +1251,7 @@ neo4j5 over-accept 97a6649fdd0fd542  # SyntaxError: Invalid input 'FUNCTIONS': e
 neo4j5 over-accept 989343ded782c62e  # SyntaxError: Dynamic Label and Types are only allowed in MATCH, CREATE, MERGE, SET and REMOVE clauses. (line 1, column 2… | MATCH (a) WHERE a:$any(['A']) RETURN a;
 neo4j5 over-accept 996701298e45d55b  # SyntaxError: Invalid input 'FINISH': expected ',', 'AS', 'ORDER BY', 'LIMIT', 'OFFSET', 'RETURN', 'SHOW', 'SKIP', 'TERMI… | SHOW FUNCTIONS YIELD name FINISH;
 neo4j5 over-accept 9a94abceec0c6f1a  # SyntaxError: Invalid input '{': expected 'FOREACH', 'ALTER', 'ORDER BY', 'CALL', 'USING PERIODIC COMMIT', 'CREATE', 'LOA… | { MATCH (n) RETURN n } UNION { MATCH (m) RETURN m AS n }
+neo4j5 over-accept 9ec863a05de407a3  # SyntaxError: Invalid input 'SHOW': expected a graph pattern, 'FOREACH', ',', 'ORDER BY', 'CALL', 'CREATE', 'LOAD CSV', '… | MATCH (n) SHOW TRANSACTIONS 'a', 'b' // ids YIELD transactionId RETURN 1
 neo4j5 over-accept 9f0402b14214fb6d  # SyntaxError: Type mismatch: expected Integer but was Map (line 1, column 22 (offset: 21)) | RETURN range({start: 0}, 1, 1)
 neo4j5 over-accept a0a5c8f8b3b4eb38  # SyntaxError: Invalid input '@': expected 'FOREACH', 'ALTER', 'ORDER BY', 'CALL', 'USING PERIODIC COMMIT', 'CREATE', 'LOA… | @Author(name: "John Doe", year: 2023) @Note(-1.5) MATCH (n) RETURN n;
 neo4j5 over-accept a2897515e3940ca4  # SyntaxError: Invalid input 'A': expected an expression, ',', 'NFC', 'NFD', 'NFKC', 'NFKD', 'NORMALIZED', 'NOT', 'NULL', … | MATCH (n) RETURN CASE n WHEN IS A&B THEN 1 END AS x;
@@ -1288,6 +1290,7 @@ neo4j5 over-accept c8628a892656947c  # SyntaxError: Invalid input '"sum: {1 + 2}
 neo4j5 over-accept c9dc2337116b102b  # SyntaxError: Invalid input 'SHOW': expected 'FOREACH', 'ORDER BY', 'CALL', 'CREATE', 'LOAD CSV', 'DELETE', 'DETACH', 'FI… | CALL { SHOW FUNCTIONS WHERE name = 'x' } RETURN 1
 neo4j5 over-accept cb5f5413f56ef846  # SyntaxError: Invalid input 'SHOW': expected a graph pattern, 'FOREACH', ',', 'ORDER BY', 'CALL', 'CREATE', 'LOAD CSV', '… | MATCH (n) SHOW CURRENT USER YIELD user RETURN user;
 neo4j5 over-accept cb7a3852f9c0515d  # SyntaxError: WITH is required between SET and CALL (line 1, column 31 (offset: 30)) | MATCH (n) SET n.x = 1 CALL db.foo();
+neo4j5 over-accept cd21df320b889aa2  # SyntaxError: Invalid input 'SHOW': expected a graph pattern, 'FOREACH', ',', 'ORDER BY', 'CALL', 'CREATE', 'LOAD CSV', '… | MATCH (n) SHOW RANGE /* x */ INDEXES YIELD name RETURN name
 neo4j5 over-accept ce587827d72f6151  # SyntaxError: Invalid input 'TERMINATE': expected 'FOREACH', ',', 'ORDER BY', 'CALL', 'CREATE', 'LOAD CSV', 'DELETE', 'DE… | WITH 'x' AS t TERMINATE TRANSACTIONS t YIELD message RETURN message;
 neo4j5 over-accept d2f1bde67926e08d  # SyntaxError: Invalid input 'FUNCTIONS': expected an expression (line 1, column 29 (offset: 28)) | RETURN COUNT { SHOW FUNCTIONS } AS c
 neo4j5 over-accept d3221076797481f5  # SyntaxError: Invalid input 'LET': expected 'FOREACH', 'ALTER', 'ORDER BY', 'CALL', 'USING PERIODIC COMMIT', 'CREATE', 'L… | LET v = 1 RETURN 1
