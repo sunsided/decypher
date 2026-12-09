@@ -206,6 +206,7 @@ neo4j25 over-accept-parse 27e650ea67c847d2  # SyntaxError: Type mismatch: expect
 neo4j25 over-accept-parse 281f816c3ee928a6  # SyntaxError: Illegal aggregation expression(s) in order by: max(n.num2). If an aggregation expression is used in order b… | MATCH (n) WITH n.num1 AS foo ORDER BY n.name, max(n.num2), n.name2 RETURN foo AS foo
 neo4j25 over-accept-parse 285c5000128b4539  # SyntaxError: Variable `p` already declared (line 1, column 15 (offset: 14)) | MATCH p = ()-[p*]->() RETURN p
 neo4j25 over-accept-parse 28756bbee762a10c  # SyntaxError: Type mismatch: expected Boolean but was String (line 1, column 16 (offset: 15)) | RETURN 'foo' OR {x: []}
+neo4j25 over-accept-parse 28eda923d1791681  # SyntaxError: The path count needs to be greater than 0. (line 1, column 23 (offset: 22)) | MATCH p = ANY 0 (a)-[*]-(c) RETURN p
 neo4j25 over-accept-parse 291725039a94a434  # SyntaxError: Coercion of list to boolean is not allowed. Please use `NOT isEmpty(...)` instead. (line 1, column 20 (offs… | RETURN NOT [1, 2, 3]
 neo4j25 over-accept-parse 2940210f988849a5  # SyntaxError: Variable `n` not defined (line 1, column 16 (offset: 15)) | RETURN n{.a, b: s'{n.b}'}
 neo4j25 over-accept-parse 298e540f278e9af2  # SyntaxError: Type mismatch: expected Map, Node or Relationship but was Integer (line 1, column 27 (offset: 26)) | RETURN properties(1)
@@ -418,6 +419,7 @@ neo4j25 over-accept-parse 5e7fe241812d7403  # SyntaxError: Variable `a` already 
 neo4j25 over-accept-parse 5e91ba2b06e9ed64  # SyntaxError: Variable `n` not defined (line 1, column 16 (offset: 15)) | RETURN n IS A
 neo4j25 over-accept-parse 5ea2b1be6c0821b3  # SyntaxError: Relationship pattern predicates are not allowed in a MERGE clause, but only in a MATCH clause or inside a p… | MERGE (a)-[:R WHERE true]->(b)
 neo4j25 over-accept-parse 5ee514d1a0e3736f  # SyntaxError: Variable `p` already declared (line 1, column 15 (offset: 14)) | MATCH p = (p)-[]->() RETURN p
+neo4j25 over-accept-parse 5f09f6a5325fee6d  # SyntaxError: The group count needs to be greater than 0. (line 1, column 28 (offset: 27)) | MATCH p = SHORTEST 0 GROUPS (a)-[*]-(c) RETURN p
 neo4j25 over-accept-parse 5f8d6343fcde7037  # SyntaxError: Can't create node `n` with labels or properties here. The variable is already declared in this context (lin… | CREATE ()<-[:T2]-(n:Foo), (n:Bar)<-[:T1]-()
 neo4j25 over-accept-parse 6088b6ec3ee6a3a6  # SyntaxError: Type mismatch: expected Boolean but was String (line 1, column 32 (offset: 31)) | RETURN (['a'] || ['b'])[0] AND true
 neo4j25 over-accept-parse 60c9de0bde775d83  # SyntaxError: Variable `e` not defined (line 4, column 15 (offset: 80)) | WITH 1 AS a, 'b' AS b, 3 AS c, true AS d WITH a, b WITH a ORDER BY a, e, f RETURN a
@@ -1277,6 +1279,7 @@ neo4j5 over-accept-parse 27fefca2fce3e1a4  # SyntaxError: Invalid input ''{ {a: 
 neo4j5 over-accept-parse 281f816c3ee928a6  # SyntaxError: Cannot use aggregation in ORDER BY if there are no aggregate expressions in the preceding WITH (line 2, col… | MATCH (n) WITH n.num1 AS foo ORDER BY n.name, max(n.num2), n.name2 RETURN foo AS foo
 neo4j5 over-accept-parse 285c5000128b4539  # SyntaxError: Variable `p` already declared (line 1, column 15 (offset: 14)) | MATCH p = ()-[p*]->() RETURN p
 neo4j5 over-accept-parse 28756bbee762a10c  # SyntaxError: Type mismatch: expected Boolean but was String (line 1, column 16 (offset: 15)) | RETURN 'foo' OR {x: []}
+neo4j5 over-accept-parse 28eda923d1791681  # SyntaxError: The path count needs to be greater than 0. (line 1, column 23 (offset: 22)) | MATCH p = ANY 0 (a)-[*]-(c) RETURN p
 neo4j5 over-accept-parse 291725039a94a434  # SyntaxError: Coercion of list to boolean is not allowed. Please use `NOT isEmpty(...)` instead. (line 1, column 20 (offs… | RETURN NOT [1, 2, 3]
 neo4j5 over-accept-parse 2940210f988849a5  # SyntaxError: Invalid input ''{n.b}'': expected an expression, ',' or '}' (line 1, column 26 (offset: 25)) | RETURN n{.a, b: s'{n.b}'}
 neo4j5 over-accept-parse 298e540f278e9af2  # SyntaxError: Type mismatch: expected Map, Node or Relationship but was Integer (line 1, column 27 (offset: 26)) | RETURN properties(1)
@@ -1496,6 +1499,7 @@ neo4j5 over-accept-parse 5e7fe241812d7403  # SyntaxError: Variable `a` already d
 neo4j5 over-accept-parse 5e91ba2b06e9ed64  # SyntaxError: Variable `n` not defined (line 1, column 16 (offset: 15)) | RETURN n IS A
 neo4j5 over-accept-parse 5ea2b1be6c0821b3  # SyntaxError: Relationship pattern predicates are not allowed in a MERGE clause, but only in a MATCH clause or inside a p… | MERGE (a)-[:R WHERE true]->(b)
 neo4j5 over-accept-parse 5ee514d1a0e3736f  # SyntaxError: Variable `p` already declared (line 1, column 15 (offset: 14)) | MATCH p = (p)-[]->() RETURN p
+neo4j5 over-accept-parse 5f09f6a5325fee6d  # SyntaxError: The group count needs to be greater than 0. (line 1, column 28 (offset: 27)) | MATCH p = SHORTEST 0 GROUPS (a)-[*]-(c) RETURN p
 neo4j5 over-accept-parse 5f8d6343fcde7037  # SyntaxError: Can't create node `n` with labels or properties here. The variable is already declared in this context | CREATE ()<-[:T2]-(n:Foo), (n:Bar)<-[:T1]-()
 neo4j5 over-accept-parse 6088b6ec3ee6a3a6  # SyntaxError: Type mismatch: expected Boolean but was String (line 1, column 33 (offset: 32)) | RETURN (['a'] || ['b'])[0] AND true
 neo4j5 over-accept-parse 60c9de0bde775d83  # SyntaxError: Variable `e` not defined (line 4, column 15 (offset: 80)) | WITH 1 AS a, 'b' AS b, 3 AS c, true AS d WITH a, b WITH a ORDER BY a, e, f RETURN a
