@@ -29,6 +29,9 @@ are marked **Breaking** below.
 
 ### Fixed
 
+- `order`, `skip` and `limit` can be the first projection item
+  (`WITH 1 AS order RETURN order`), as in Neo4j. Before, `RETURN order` read
+  `ORDER` as the start of `ORDER BY` (#257).
 - A hexadecimal, octal or leading-zero quantifier bound (`{0x2}`, `{017}`)
   or path count (`ANY 0x2`) is a syntax error, as in Neo4j 5.26 and 2026.x.
   A variable-length bound rejects a leading zero (`[*017]`) and a separator

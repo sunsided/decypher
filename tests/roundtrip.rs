@@ -4005,6 +4005,94 @@ fn rt_vector_index_with_properties() {
     }
 }
 
+/// `order`, `skip` and `limit` are names wherever a projection item can
+/// start, as in Neo4j; only `ORDER BY`, `SKIP n` and `LIMIT n` begin the
+/// clause tail there (#257).
+///
+/// Unit: `ToCypher::to_cypher` / `parse` / `analyze`
+/// Precondition: `order`, `skip` and `limit` as aliases and as projection
+///               items, also after `ALL`, with and without a following
+///               `ORDER BY`, `SKIP` or `LIMIT`; `all` before `SKIP` or
+///               `LIMIT` with any count expression.
+/// Expectation: Each prints with the names in backticks and round-trips.
+#[test]
+fn rt_order_skip_limit_as_names() {
+    for (query, printed) in [
+        (
+            "WITH 1 AS order RETURN order",
+            "WITH 1 AS `order` RETURN `order`;",
+        ),
+        (
+            "WITH 1 AS order RETURN order ORDER BY order",
+            "WITH 1 AS `order` RETURN `order` ORDER BY `order`;",
+        ),
+        (
+            "MATCH (order) RETURN order",
+            "MATCH (`order`) RETURN `order`;",
+        ),
+        (
+            "WITH 1 AS order, 2 AS by RETURN order, by",
+            "WITH 1 AS `order`, 2 AS by RETURN `order`, by;",
+        ),
+        (
+            "WITH 1 AS skip RETURN skip SKIP 1 LIMIT 2",
+            "WITH 1 AS `skip` RETURN `skip` SKIP 1 LIMIT 2;",
+        ),
+        (
+            "WITH 1 AS limit WITH limit RETURN limit LIMIT 1",
+            "WITH 1 AS `limit` WITH `limit` RETURN `limit` LIMIT 1;",
+        ),
+        (
+            "WITH 1 AS order RETURN ALL order",
+            "WITH 1 AS `order` RETURN `order`;",
+        ),
+        (
+            "WITH 1 AS skip RETURN 1 AS x, skip",
+            "WITH 1 AS `skip` RETURN 1 AS x, `skip`;",
+        ),
+        (
+            "WITH 1 AS skip RETURN skip, 1",
+            "WITH 1 AS `skip` RETURN `skip`, 1;",
+        ),
+        ("RETURN 1 AS limit, $n", "RETURN 1 AS `limit`, $n;"),
+        ("RETURN 1 AS skip, 2", "RETURN 1 AS `skip`, 2;"),
+        (
+            "WITH 1 AS skip RETURN ALL skip",
+            "WITH 1 AS `skip` RETURN `skip`;",
+        ),
+        (
+            "WITH 1 AS limit RETURN ALL limit AS l",
+            "WITH 1 AS `limit` RETURN `limit` AS l;",
+        ),
+        (
+            "WITH 1 AS skip RETURN ALL skip SKIP 1",
+            "WITH 1 AS `skip` RETURN `skip` SKIP 1;",
+        ),
+        (
+            "WITH 1 AS all RETURN all SKIP 1",
+            "WITH 1 AS `all` RETURN `all` SKIP 1;",
+        ),
+        (
+            "WITH 1 AS all RETURN all LIMIT toInteger(1)",
+            "WITH 1 AS `all` RETURN `all` LIMIT toInteger(1);",
+        ),
+        (
+            "UNWIND [1] AS order RETURN DISTINCT order",
+            "UNWIND [1] AS `order` RETURN DISTINCT `order`;",
+        ),
+    ] {
+        let emitted = decypher::parse(query).unwrap().to_cypher();
+        check!(emitted == printed, "query: {query}");
+        roundtrip(printed);
+        #[cfg(feature = "hir")]
+        check!(decypher::analyze(query).is_ok(), "query: {query}");
+    }
+    check!(decypher::parse("RETURN ORDER BY 1").is_err());
+    check!(decypher::parse("RETURN SKIP 1").is_err());
+    check!(decypher::parse("WITH 1 AS skip RETURN skip 1").is_err());
+    check!(decypher::parse("WITH 1 AS limit RETURN limit $n").is_err());
+}
+
 /// Round-trip `rt show executable by`: `SHOW FUNCTIONS` and `SHOW
 /// PROCEDURES` take Neo4j's `EXECUTABLE [BY (CURRENT USER | name)]`.
 ///
