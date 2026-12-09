@@ -4002,6 +4002,18 @@ fn parse_order_skip_limit(p: &mut Parser) {
     }
 }
 
+/// Whether `ORDER BY`, `SKIP n` or `LIMIT n` starts at the cursor, where
+/// projection items are missing (`RETURN ORDER BY 1`). Without `BY` or a
+/// count, `order`, `skip` and `limit` are names (`RETURN order`), as in Neo4j.
+fn at_order_skip_limit(p: &Parser) -> bool {
+    let next = p.peek_next_non_trivia();
+    if p.at(SyntaxKind::KW_ORDER) {
+        return next == Some(SyntaxKind::KW_BY);
+    }
+    (p.at(SyntaxKind::KW_SKIP) || p.at(SyntaxKind::KW_LIMIT))
+        && matches!(next, Some(SyntaxKind::INTEGER | SyntaxKind::DOLLAR))
+}
+
 fn parse_projection_items(p: &mut Parser) {
     p.start_node(SyntaxKind::PROJECTION_ITEMS);
     if p.at(SyntaxKind::STAR) {
@@ -4017,9 +4029,7 @@ fn parse_projection_items(p: &mut Parser) {
                 p.skip_trivia();
             }
         }
-    } else if p.at(SyntaxKind::KW_ORDER)
-        || p.at(SyntaxKind::KW_SKIP)
-        || p.at(SyntaxKind::KW_LIMIT)
+    } else if at_order_skip_limit(p)
         || p.at(SyntaxKind::SEMICOLON)
         || p.at(SyntaxKind::KW_UNION)
         || p.at(SyntaxKind::KW_END)

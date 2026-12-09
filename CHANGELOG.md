@@ -19,6 +19,9 @@ are marked **Breaking** below.
 
 ### Fixed
 
+- `order`, `skip` and `limit` can be the first projection item
+  (`WITH 1 AS order RETURN order`), as in Neo4j. Before, `RETURN order` read
+  `ORDER` as the start of `ORDER BY` (#257).
 - Quantifier bounds (`{4294967296}`) and path counts (`ANY 4294967296`) are
   accepted up to `9223372036854775807`, as in Neo4j 5.26 and 2026.x, instead
   of stopping at `4294967295` (#246).
