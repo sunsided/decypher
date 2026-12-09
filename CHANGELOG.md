@@ -42,6 +42,11 @@ are marked **Breaking** below.
 - **Breaking:** `ast::pattern::PatternElement::Parenthesized` has a new
   `variable` field for the subpath variable, and is kept when it has one;
   `hir::pattern::PathPattern` has a new `subpath_binding` field (#257).
+- **Breaking:** `ast::pattern::PatternElement::Parenthesized` has a new
+  `selector` field, a path selector or path mode inside the parentheses.
+  Plain parentheses now stay in the AST around a juxtaposed element and
+  around a group with a subpath variable, where Neo4j tells them apart
+  (#273).
 - **Breaking:** `ast::With` has a new `let_clause` field, `true` for a
   Cypher 25 `LET` (#240).
 - **Breaking:** the HIR keeps quantifier bounds, variable-length bounds and
@@ -55,6 +60,13 @@ are marked **Breaking** below.
 
 ### Fixed
 
+- A parenthesized path may hold juxtaposed elements, `MATCH SHORTEST 1
+  (p = (a) (()--())+ (b))`, as in Neo4j. A path selector or path mode inside
+  the parentheses (`(SHORTEST 1 (a)--+(b))`) now parses, as in Neo4j's
+  grammar, and `analyze` reports it. `analyze` also reports plain
+  parentheses around a subpath variable (`SHORTEST 1 ((p = …))`) and a
+  parenthesized path juxtaposed with a node (`(x) (((a)--(b))+)`), as Neo4j
+  does (#273).
 - `order`, `skip` and `limit` can be the first projection item
   (`WITH 1 AS order RETURN order`), as in Neo4j. Before, `RETURN order` read
   `ORDER` as the start of `ORDER BY` (#257).
