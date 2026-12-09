@@ -23,6 +23,10 @@ are marked **Breaking** below.
 - The Neo4j oracle also checks the queries of the `analyze` and
   `sema::analyze` tests, and records a Neo4j internal error as `unknown`
   instead of failing (#240).
+- A `FOREACH` variable may shadow a visible name, and a `CREATE` / `MERGE`
+  in a `FOREACH` body may re-create a bound node, relationship or path
+  (`MATCH (a) FOREACH (x IN [1] | CREATE (a))`), which then gets a binding of
+  its own, as in Neo4j; re-creating the loop variable stays an error (#242).
 
 ## [0.5.0] - 2026-12-01
 
