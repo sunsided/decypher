@@ -2696,6 +2696,60 @@ fn rt_function_all_modifier() {
     }
 }
 
+/// Round-trip `rt string newline`: a quoted string may contain a line break.
+///
+/// Unit: `ToCypher::to_cypher` / `parse`
+/// Precondition: Single and double quoted strings with a raw line break, one
+///               of them next to a concatenation, as langchain sends them.
+/// Expectation: Each parses; the printed form writes the break as `\n`, and
+///              that round-trips (a string with a break is printed in single
+///              quotes).
+#[test]
+fn rt_string_literal_with_newline() {
+    for (query, printed) in [
+        ("RETURN 'a\nb' AS s", "RETURN 'a\\nb' AS s;"),
+        ("RETURN \"a\nb\" AS s", "RETURN 'a\\nb' AS s;"),
+        (
+            "WITH \"type:\" + 'x' + \"\ntitle: \" AS c RETURN c",
+            "WITH \"type:\" + 'x' + '\\ntitle: ' AS c RETURN c;",
+        ),
+    ] {
+        let emitted = decypher::parse(query).unwrap().to_cypher();
+        check!(emitted == printed, "query: {query}");
+        roundtrip(printed);
+    }
+}
+
+/// Round-trip `rt keyword map projection`: a non-reserved keyword is the
+/// variable of a map projection, as in `node{.*, embedding: null}`.
+///
+/// Unit: `ToCypher::to_cypher` / `parse`
+/// Precondition: Map projections whose variable is the keyword `node`, with
+///               and without a space before the `{`, in `RETURN` and `WITH`.
+/// Expectation: Each parses and keeps its items; the printed form, which
+///              quotes the keyword, round-trips.
+#[test]
+fn rt_keyword_map_projection() {
+    for (query, printed) in [
+        (
+            "MATCH (node) RETURN node{.*, embedding: null} AS p",
+            "MATCH (node) RETURN `node`{.*, embedding: NULL} AS p;",
+        ),
+        (
+            "MATCH (node) RETURN node {.name, x: 1} AS p",
+            "MATCH (node) RETURN `node`{.name, x: 1} AS p;",
+        ),
+        (
+            "MATCH (node) WITH node{.name} AS m RETURN m",
+            "MATCH (node) WITH `node`{.name} AS m RETURN m;",
+        ),
+    ] {
+        let emitted = decypher::parse(query).unwrap().to_cypher();
+        check!(emitted == printed, "query: {query}");
+        roundtrip(printed);
+    }
+}
+
 /// Round-trip interpolated strings (`s'Hello {name}!'`, Cypher 25).
 ///
 /// Unit: `ToCypher::to_cypher` / `parse`

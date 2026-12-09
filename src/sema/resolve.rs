@@ -70,6 +70,30 @@ struct NameResolver<'a> {
     /// scope each branch of its first query starts with, holding what its
     /// importing `WITH` imports.
     branch_scopes: Option<Vec<ScopeStack>>,
+    /// While visiting the body of a `FOREACH`: the depth of its scope.
+    foreach_depth: Option<usize>,
+    /// The variables the subquery being visited took from its enclosing
+    /// query, which a `LOAD CSV` row may not replace.
+    outer_names: Vec<String>,
+}
+
+/// Whether a pattern creates the entities it names.
+#[derive(Clone, Copy)]
+enum Creating {
+    /// `MATCH`, `EXISTS { … }`: a bound name refers to its entity.
+    No,
+    /// `CREATE` / `MERGE`: a bound entity may not be re-created.
+    Yes,
+    /// `CREATE` / `MERGE` in the body of a `FOREACH` whose scope is at this
+    /// depth, where Neo4j lets a created entity shadow a bound name (#242).
+    InForeach(usize),
+}
+
+impl Creating {
+    /// Whether the pattern creates its entities.
+    fn is_creating(self) -> bool {
+        !matches!(self, Self::No)
+    }
 }
 
 impl<'a> NameResolver<'a> {
@@ -82,6 +106,8 @@ impl<'a> NameResolver<'a> {
             projected: Vec::new(),
             grouped: None,
             branch_scopes: None,
+            foreach_depth: None,
+            outer_names: Vec::new(),
         }
     }
 
@@ -150,23 +176,22 @@ impl<'a> NameResolver<'a> {
         self.grouped = outer;
     }
 
-    /// Emit a semantic error, converting it to a [`CypherError`] first.
     /// Reports projection items that produce the same column name
-    /// (`RETURN 1 AS a, 2 AS a`, `RETURN count(*), count(*)`, `WITH n, n`).
-    fn report_duplicate_columns(&mut self, items: &[ProjectionItem]) {
-        let mut seen: std::collections::HashMap<String, crate::error::Span> =
-            std::collections::HashMap::new();
-        for item in items {
-            let (name, span) = item.column();
-            if let Some(&first_span) = seen.get(&name) {
-                self.emit(SemaError::RedeclaredVariable {
-                    name,
-                    first_span,
-                    redecl_span: span,
-                });
-            } else {
-                seen.insert(name, span);
-            }
+    /// (`RETURN 1 AS a, 2 AS a`, `RETURN count(*), count(*)`, `WITH n, n`)
+    /// and, for a `LET`, a visible variable (`MATCH (n) LET n = 1`).
+    fn report_duplicate_columns(&mut self, let_clause: bool, items: &[ProjectionItem]) {
+        let visible = if let_clause {
+            self.scopes.visible_bindings()
+        } else {
+            Vec::new()
+        };
+        let taken = visible.into_iter().map(|(name, entry)| (name, entry.span));
+        for (name, first_span, redecl_span) in crate::ast::clause::duplicate_columns(taken, items) {
+            self.emit(SemaError::RedeclaredVariable {
+                name,
+                first_span,
+                redecl_span,
+            });
         }
     }
 
@@ -203,7 +228,7 @@ impl<'ast> Visit<'ast> for NameResolver<'_> {
             &mut self.scopes,
             &node.pattern,
             SymbolKind::PatternBound,
-            false,
+            Creating::No,
             &mut self.errors,
         );
         walk_match(self, node);
@@ -214,7 +239,8 @@ impl<'ast> Visit<'ast> for NameResolver<'_> {
             &mut self.scopes,
             &node.pattern,
             SymbolKind::PatternBound,
-            true,
+            self.foreach_depth
+                .map_or(Creating::Yes, Creating::InForeach),
             &mut self.errors,
         );
         walk_create(self, node);
@@ -225,7 +251,8 @@ impl<'ast> Visit<'ast> for NameResolver<'_> {
             &mut self.scopes,
             &node.pattern,
             SymbolKind::PatternBound,
-            true,
+            self.foreach_depth
+                .map_or(Creating::Yes, Creating::InForeach),
             &mut self.errors,
         );
         walk_merge(self, node);
@@ -234,17 +261,19 @@ impl<'ast> Visit<'ast> for NameResolver<'_> {
     fn visit_load_csv(&mut self, node: &'ast LoadCsv) {
         // The source is evaluated first, then the row variable is bound.
         self.visit_expression(&node.source);
-        if let Err(first_span) = self.scopes.bind(
-            &node.variable.name.name,
-            SymbolKind::UnwindBound,
-            node.variable.name.span,
-        ) {
+        let (name, span) = (&node.variable.name.name, node.variable.name.span);
+        // Neo4j 2026.x lets the row replace a visible variable of this query,
+        // but not one of an enclosing query (#243).
+        if let Some((entry, _)) = self.scopes.resolve(name)
+            && self.outer_names.contains(name)
+        {
             self.emit(SemaError::RedeclaredVariable {
-                name: node.variable.name.name.clone(),
-                first_span,
-                redecl_span: node.variable.name.span,
+                name: name.clone(),
+                first_span: entry.span,
+                redecl_span: span,
             });
         }
+        self.scopes.rebind(name, SymbolKind::UnwindBound, span);
     }
 
     fn visit_unwind(&mut self, node: &'ast Unwind) {
@@ -270,15 +299,17 @@ impl<'ast> Visit<'ast> for NameResolver<'_> {
         let mut projected = Vec::new();
 
         if node.star {
+            let redefined = crate::ast::clause::column_names(&node.items);
             projected.extend(
                 self.scopes
                     .visible_bindings()
                     .into_iter()
+                    .filter(|(name, _)| !redefined.contains(name))
                     .map(|(name, entry)| (name, entry.span)),
             );
         }
 
-        self.report_duplicate_columns(&node.items);
+        self.report_duplicate_columns(node.let_clause, &node.items);
         for item in &node.items {
             self.visit_expression(&item.expression);
 
@@ -327,7 +358,7 @@ impl<'ast> Visit<'ast> for NameResolver<'_> {
     }
 
     fn visit_return(&mut self, node: &'ast Return) {
-        self.report_duplicate_columns(&node.items);
+        self.report_duplicate_columns(false, &node.items);
         // All items are evaluated before any alias becomes visible: in
         // `RETURN a.id AS a, a IS NOT NULL AS b` the second `a` is still the
         // matched node.
@@ -427,9 +458,11 @@ impl<'ast> Visit<'ast> for NameResolver<'_> {
         // The subquery sees only the outer variables it imports, and nothing
         // it binds leaks out except the columns it returns.
         let outer = self.scopes.clone();
+        let outer_names = std::mem::take(&mut self.outer_names);
         match &node.scope {
             // `CALL (a, b) { … }` sees only `a` and `b`; `CALL () { … }` nothing.
             Some(SubqueryScope::Variables(vars)) => {
+                self.outer_names = vars.iter().map(|v| v.name.name.clone()).collect();
                 for var in vars {
                     if outer.resolve(&var.name.name).is_none() {
                         self.emit(SemaError::UnresolvedVariable {
@@ -441,9 +474,9 @@ impl<'ast> Visit<'ast> for NameResolver<'_> {
                 self.scopes = imported_scope(&outer, vars.iter());
             }
             // `CALL (*) { … }` sees every variable in scope.
-            Some(SubqueryScope::All) => {}
+            Some(SubqueryScope::All) => self.outer_names = self.scopes.bound_names(),
             // `CALL { … }`: each branch sees what its importing `WITH`
-            // imports, or nothing.
+            // imports (everything for `WITH *`), or nothing.
             None => {
                 for (reason, span) in node.invalid_importing_withs() {
                     self.emit(SemaError::InvalidClauseComposition { reason, span });
@@ -451,7 +484,12 @@ impl<'ast> Visit<'ast> for NameResolver<'_> {
                 let imports = node.importing_with_variables().unwrap_or_default();
                 let scopes = imports
                     .into_iter()
-                    .map(|vars| imported_scope(&outer, vars.into_iter()))
+                    .map(|vars| {
+                        vars.map_or_else(
+                            || outer.clone(),
+                            |v| imported_scope(&outer, v.into_iter()),
+                        )
+                    })
                     .collect();
                 self.branch_scopes = Some(scopes);
                 self.scopes = ScopeStack::new();
@@ -459,6 +497,7 @@ impl<'ast> Visit<'ast> for NameResolver<'_> {
         }
         self.visit_next_statement(&node.query);
         self.scopes = outer;
+        self.outer_names = outer_names;
         for (name, span) in node.query.returned_columns() {
             if let Err(first_span) = self.scopes.bind(&name, SymbolKind::ReturnAlias, span) {
                 self.emit(SemaError::RedeclaredVariable {
@@ -576,6 +615,7 @@ impl<'ast> Visit<'ast> for NameResolver<'_> {
 
     fn visit_exists_inner(&mut self, node: &'ast ExistsInner) {
         let outer = self.scopes.clone();
+        let outer_names = std::mem::replace(&mut self.outer_names, self.scopes.bound_names());
         match node {
             ExistsInner::Pattern(pattern, where_clause) => {
                 // New pattern variables are local to the predicate.
@@ -584,7 +624,7 @@ impl<'ast> Visit<'ast> for NameResolver<'_> {
                     &mut self.scopes,
                     pattern,
                     SymbolKind::PatternBound,
-                    false,
+                    Creating::No,
                     &mut self.errors,
                 );
                 // Property maps and inline `WHERE`s inside the pattern.
@@ -596,6 +636,7 @@ impl<'ast> Visit<'ast> for NameResolver<'_> {
             ExistsInner::Query(q) => self.visit_next_statement(q),
         }
         self.scopes = outer;
+        self.outer_names = outer_names;
     }
 
     fn visit_count_subquery_expression(&mut self, node: &'ast CountSubqueryExpression) {
@@ -604,28 +645,28 @@ impl<'ast> Visit<'ast> for NameResolver<'_> {
 
     fn visit_collect_subquery_expression(&mut self, node: &'ast CollectSubqueryExpression) {
         let outer = self.scopes.clone();
+        let outer_names = std::mem::replace(&mut self.outer_names, self.scopes.bound_names());
         self.visit_next_statement(&node.query);
         self.scopes = outer;
+        self.outer_names = outer_names;
     }
 
     fn visit_foreach(&mut self, node: &'ast Foreach) {
-        // FOREACH inner updates are scoped; the list expr is evaluated in outer scope
+        // FOREACH inner updates are scoped; the list expr is evaluated in outer
+        // scope. The variable shadows a visible name (#242).
         self.visit_expression(&node.list);
         self.scopes.push_scope();
-        if let Err(first_span) = self.scopes.bind(
+        // Can't fail: the scope was just pushed.
+        let _ = self.scopes.bind(
             &node.variable.name.name,
             SymbolKind::ForeachVar,
             node.variable.name.span,
-        ) {
-            self.emit(SemaError::RedeclaredVariable {
-                name: node.variable.name.name.clone(),
-                first_span,
-                redecl_span: node.variable.name.span,
-            });
-        }
+        );
+        let outer = self.foreach_depth.replace(self.scopes.depth());
         for update in &node.updates {
             self.visit_foreach_update(update);
         }
+        self.foreach_depth = outer;
         self.scopes.pop_scope();
     }
 
@@ -783,7 +824,7 @@ fn bind_pattern(
     scopes: &mut ScopeStack,
     pattern: &Pattern,
     kind: SymbolKind,
-    creating: bool,
+    creating: Creating,
     errors: &mut Vec<CypherError>,
 ) {
     for part in &pattern.parts {
@@ -798,12 +839,17 @@ fn bind_pattern_part(
     scopes: &mut ScopeStack,
     part: &PatternPart,
     kind: SymbolKind,
-    creating: bool,
+    creating: Creating,
     errors: &mut Vec<CypherError>,
 ) {
     bind_node_pattern(scopes, &part.anonymous.element, kind, creating, errors);
     if let Some(var) = &part.variable {
         let first_span = match scopes.resolve(&var.name.name) {
+            // A path created in a `FOREACH` body shadows names from outside
+            // the body (#242).
+            Some((_, depth)) if matches!(creating, Creating::InForeach(d) if depth < d) => {
+                scopes.bind(&var.name.name, kind, var.name.span).err()
+            }
             Some((entry, _)) => Some(entry.span),
             None => scopes.bind(&var.name.name, kind, var.name.span).err(),
         };
@@ -826,7 +872,7 @@ fn bind_node_pattern(
     scopes: &mut ScopeStack,
     element: &PatternElement,
     kind: SymbolKind,
-    creating: bool,
+    creating: Creating,
     errors: &mut Vec<CypherError>,
 ) {
     match element {
@@ -841,9 +887,13 @@ fn bind_node_pattern(
                 {
                     // A created relationship is always new, and so is the
                     // group variable of a quantified relationship.
-                    let new = creating || chain.relationship.quantifier.is_some();
                     match scopes.resolve(&var.name.name) {
-                        Some((entry, _)) if new => errors.push(redeclared(var, entry.span)),
+                        Some((entry, _)) if chain.relationship.quantifier.is_some() => {
+                            errors.push(redeclared(var, entry.span));
+                        }
+                        Some(_) if creating.is_creating() => {
+                            recreate(scopes, var, kind, creating, errors);
+                        }
                         _ => bind_or_reuse(scopes, var, kind),
                     }
                 }
@@ -903,18 +953,40 @@ fn bind_node(
     node: &NodePattern,
     standalone: bool,
     kind: SymbolKind,
-    creating: bool,
+    creating: Creating,
     errors: &mut Vec<CypherError>,
 ) {
     let Some(var) = &node.variable else { return };
-    if creating
+    if creating.is_creating()
         && (standalone || !node.labels.is_empty() || node.properties.is_some())
-        && let Some((entry, _)) = scopes.resolve(&var.name.name)
+        && scopes.is_bound(&var.name.name)
     {
-        errors.push(redeclared(var, entry.span));
+        recreate(scopes, var, kind, creating, errors);
         return;
     }
     bind_or_reuse(scopes, var, kind);
+}
+
+/// Re-creates the bound `var` in a `CREATE` / `MERGE`: a redeclaration,
+/// except in a `FOREACH` body, where the created entity shadows any name but
+/// the loop variable, as in Neo4j (#242).
+fn recreate(
+    scopes: &mut ScopeStack,
+    var: &crate::ast::names::Variable,
+    kind: SymbolKind,
+    creating: Creating,
+    errors: &mut Vec<CypherError>,
+) {
+    let Some((entry, depth)) = scopes.resolve(&var.name.name) else {
+        return;
+    };
+    let loop_variable = matches!(creating, Creating::InForeach(d) if d == depth)
+        && entry.kind == SymbolKind::ForeachVar;
+    if matches!(creating, Creating::InForeach(_)) && !loop_variable {
+        scopes.rebind(&var.name.name, kind, var.name.span);
+    } else {
+        errors.push(redeclared(var, entry.span));
+    }
 }
 
 /// Binds a node or relationship variable of a pattern. A name that is
