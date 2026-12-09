@@ -75,6 +75,9 @@ are marked **Breaking** below.
   A variable-length bound rejects a leading zero (`[*017]`) and a separator
   in a `0x`/`0o` bound, but keeps `0x` and `0o` bounds (`[*0x10]`), which
   openCypher's `RangeLiteral` takes and Neo4j rejects (#251).
+- A legacy leading-zero octal integer literal (`RETURN 017`, `00`, `0_1`)
+  is a syntax error with a hint to write `0o17`, as in Neo4j 5.26 and 2026.x
+  and openCypher. `0`, `0o17` and floats such as `01.5` stay valid (#270).
 - Quantifier bounds (`{4294967296}`) and path counts (`ANY 4294967296`) are
   accepted up to `9223372036854775807`, as in Neo4j 5.26 and 2026.x, instead
   of stopping at `4294967295` (#246).
@@ -93,6 +96,9 @@ are marked **Breaking** below.
 - The Neo4j oracle also checks the queries of the `analyze` and
   `sema::analyze` tests, and records a Neo4j internal error as `unknown`
   instead of failing (#240).
+- The Neo4j oracle also checks the test query literals that contain an
+  escape or a `\` line continuation, decoded as rustc does, instead of
+  skipping them (#271).
 - A `FOREACH` variable may shadow a visible name, and a `CREATE` / `MERGE`
   in a `FOREACH` body may re-create a bound node, relationship or path
   (`MATCH (a) FOREACH (x IN [1] | CREATE (a))`), which then gets a binding of
