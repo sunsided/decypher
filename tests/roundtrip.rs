@@ -3087,6 +3087,30 @@ fn rt_precedence_without_parenthesized_nodes() {
             "RETURN (-9223372036854775808)[0] AS x",
             "RETURN (-9223372036854775808)[0] AS x;",
         ),
+        (
+            "RETURN n IS BEFORE (NOT m) AS x",
+            "RETURN n IS BEFORE (NOT m) AS x;",
+        ),
+        (
+            "RETURN a IS BEFORE (b AND c) AS x",
+            "RETURN a IS BEFORE (b AND c) AS x;",
+        ),
+        (
+            "RETURN a IS NOT AFTER (b IS NULL) AS x",
+            "RETURN a IS NOT AFTER (b IS NULL) AS x;",
+        ),
+        (
+            "RETURN a IS SAME INSTANT (b + c) AS x",
+            "RETURN a IS SAME INSTANT b + c AS x;",
+        ),
+        (
+            "RETURN a IS SAME REPRESENTATION (-1) AS x",
+            "RETURN a IS SAME REPRESENTATION (-1) AS x;",
+        ),
+        (
+            "RETURN (a IS BEFORE b) IS AFTER c AS x",
+            "RETURN a IS BEFORE b IS AFTER c AS x;",
+        ),
     ] {
         let ast = unparenthesized(query);
         let emitted = ast.to_cypher();
@@ -3977,4 +4001,35 @@ fn rt_chronological_comparison() {
     }
     #[cfg(feature = "hir")]
     check!(decypher::analyze("RETURN 1 IS BEFORE x").is_err());
+}
+
+/// `SAME INSTANT` and `SAME REPRESENTATION` parse as comparisons outside an
+/// extended `WHEN`, and only a `NOT` right after `IS` negates one.
+///
+/// Unit: `parse` / `build_chronological`
+/// Precondition: `SAME` forms in `RETURN`, and a negated right operand with
+///               and without `IS NOT`.
+/// Expectation: Each is a `Chronological` with the operator and `negated`
+///              as written.
+#[test]
+fn chronological_comparison_operator_and_negation() {
+    use decypher::ast::expr::{ChronologicalOperator as Op, Expression};
+
+    for (query, want_op, want_negated) in [
+        ("RETURN x IS SAME INSTANT y", Op::SameInstant, false),
+        (
+            "RETURN 1 IS NOT SAME REPRESENTATION 2",
+            Op::SameRepresentation,
+            true,
+        ),
+        ("RETURN x IS BEFORE (NOT y)", Op::Before, false),
+        ("RETURN x IS NOT BEFORE (NOT y)", Op::Before, true),
+        ("RETURN x IS SAME INSTANT (NOT y)", Op::SameInstant, false),
+    ] {
+        let mut ast = parse(query).unwrap();
+        let Expression::Chronological { op, negated, .. } = first_return_item(&mut ast) else {
+            panic!("not chronological: {query}");
+        };
+        check!((*op, *negated) == (want_op, want_negated), "query: {query}");
+    }
 }

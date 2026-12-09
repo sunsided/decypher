@@ -2111,7 +2111,10 @@ fn finish_binary_expr(
             let form = tokens().find_map(|t| normal_form(t.text()));
             Ok(ast_c::Expression::IsNormalized {
                 operand: Box::new(lhs),
-                negated: tokens().any(|t| t.kind() == SyntaxKind::KW_NOT),
+                // Only a `NOT` between `IS` and the operator word negates.
+                negated: tokens()
+                    .take_while(|t| chronological_operator(t.text()).is_none())
+                    .any(|t| t.kind() == SyntaxKind::KW_NOT),
                 form,
                 span: sp,
             })
@@ -2800,7 +2803,6 @@ fn build_call(
     }))
 }
 
-/// The normal form a keyword names (`NFC`, `NFD`, `NFKC`, `NFKD`, in any case).
 /// Builds `lhs IS [NOT] <op> rhs` from the `IS`, `NOT` and operator words
 /// of its `CHRONOLOGICAL_PREDICATE_EXPR`.
 fn build_chronological(
@@ -2838,6 +2840,7 @@ fn chronological_operator(text: &str) -> Option<ast_c::ChronologicalOperator> {
     }
 }
 
+/// The normal form a keyword names (`NFC`, `NFD`, `NFKC`, `NFKD`, in any case).
 fn normal_form(text: &str) -> Option<ast_c::NormalForm> {
     match text.to_ascii_uppercase().as_str() {
         "NFC" => Some(ast_c::NormalForm::Nfc),
