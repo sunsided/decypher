@@ -8,8 +8,16 @@ are marked **Breaking** below.
 
 ## [Unreleased]
 
+### Added
+
+- `CREATE VECTOR INDEX … ON n.e WITH [n.p, …]` parses the additional filter
+  properties of a Cypher 25 vector index, as Neo4j 2026.x accepts them; on
+  any other index kind `WITH` is reported (#257).
+
 ### Changed
 
+- **Breaking:** `ast::CreateIndex` has a new `with_properties` field, the
+  filter properties after `WITH` of a vector index (#257).
 - **Breaking:** `ast::With` has a new `let_clause` field, `true` for a
   Cypher 25 `LET` (#240).
 - **Breaking:** the HIR keeps quantifier bounds, variable-length bounds and
