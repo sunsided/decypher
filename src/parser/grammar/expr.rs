@@ -1549,7 +1549,7 @@ fn parse_atom(p: &mut Parser) {
                 p.expect(SyntaxKind::L_PAREN);
                 p.skip_trivia();
                 if !p.eat(SyntaxKind::KW_DISTINCT) {
-                    eat_all_modifier(p);
+                    eat_call_all_modifier(p);
                 }
                 p.skip_trivia();
                 if !p.at(SyntaxKind::R_PAREN) {
@@ -1594,7 +1594,7 @@ fn parse_atom(p: &mut Parser) {
                 p.bump(); // L_PAREN
                 p.skip_trivia();
                 if !p.eat(SyntaxKind::KW_DISTINCT) {
-                    eat_all_modifier(p);
+                    eat_call_all_modifier(p);
                 }
                 p.skip_trivia();
                 if is_trim {
@@ -3912,6 +3912,22 @@ fn eat_all_modifier(p: &mut Parser) {
                 ))
     } {
         p.bump();
+    }
+}
+
+/// Eats the `ALL` of `count(ALL x)`. Neo4j reads `ALL` as the modifier
+/// wherever that parses: also before a sign (`count(all + 1)` counts `+1`)
+/// and before `)` (`count(all)` is `count()` without arguments).
+fn eat_call_all_modifier(p: &mut Parser) {
+    if p.at(SyntaxKind::KW_ALL)
+        && matches!(
+            p.peek_next_non_trivia(),
+            Some(SyntaxKind::PLUS | SyntaxKind::MINUS | SyntaxKind::R_PAREN)
+        )
+    {
+        p.bump();
+    } else {
+        eat_all_modifier(p);
     }
 }
 

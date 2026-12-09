@@ -2671,10 +2671,13 @@ fn map_comprehensions(query: &str) -> Vec<(String, String)> {
 /// Round-trip `rt function all modifier`: `ALL` before the arguments of a
 /// function is the default of `DISTINCT` (Cypher 25).
 ///
-/// Unit: `ToCypher::to_cypher` / `parse`
-/// Precondition: `count(ALL n)`, a namespaced call with `ALL`, and the names
-///               `all` and `all(...)` as arguments or quantifier.
-/// Expectation: The modifier is read and printed as written; `all` as a variable and the `all` quantifier keep their reading.
+/// Unit: `ToCypher::to_cypher` / `parse` / `analyze`
+/// Precondition: `count(ALL n)`, a namespaced call with `ALL`, `all` before a
+///               sign, a property and `)`, and the `all(…)` quantifier.
+/// Expectation: Each prints as written and round-trips. As in Neo4j, `ALL` is
+///              the modifier where that parses: `count(all + 1)` counts `+1`
+///              and `count(all)` has no argument; `all.x` and `all(…)` keep
+///              their reading.
 #[test]
 fn rt_function_all_modifier() {
     for (query, printed) in [
@@ -2683,8 +2686,12 @@ fn rt_function_all_modifier() {
             "MATCH (n) RETURN count(ALL n);",
         ),
         ("RETURN ns.f(ALL 1, 2)", "RETURN ns.f(ALL 1, 2);"),
-        ("RETURN count(all)", "RETURN count(all);"),
         ("RETURN count(all + 1)", "RETURN count(all + 1);"),
+        ("RETURN count(ALL -1)", "RETURN count(ALL -1);"),
+        (
+            "WITH {x: 1} AS all RETURN count(all.x)",
+            "WITH {x: 1} AS all RETURN count(all.x);",
+        ),
         (
             "RETURN all(x IN [1] WHERE x > 0)",
             "RETURN all(x IN [1] WHERE x > 0);",
@@ -2694,6 +2701,12 @@ fn rt_function_all_modifier() {
         check!(emitted == printed, "query: {query}");
         roundtrip(printed);
     }
+    check!(decypher::analyze("RETURN count(all + 1)").is_ok());
+    let err = decypher::analyze("RETURN count(all)").unwrap_err();
+    check!(
+        err.to_string().contains("takes 1 argument, but got 0"),
+        "got: {err}"
+    );
 }
 
 /// Round-trip `rt string newline`: a quoted string may contain a line break.

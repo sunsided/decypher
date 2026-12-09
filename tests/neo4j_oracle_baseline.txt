@@ -334,6 +334,7 @@ neo4j25 over-accept-parse 49f590097f619bc8  # SyntaxError: Variable `p` already 
 neo4j25 over-accept-parse 4aadcb404d928401  # SyntaxError: Type mismatch: expected Boolean but was String (line 1, column 26 (offset: 25)) | RETURN false AND 'foo'
 neo4j25 over-accept-parse 4adb4773869a51ec  # SyntaxError: Importing WITH should consist only of simple references to outside variables. ORDER BY is not allowed. (lin… | MATCH (n) CALL { WITH n ORDER BY n.x RETURN n.x AS x } RETURN x
 neo4j25 over-accept-parse 4af14dab8bf96c6a  # SyntaxError: Aggregation column contains implicit grouping expressions. For example, in 'RETURN n.a, n.a + n.b + count(*… | MATCH (me: Person)--(you: Person) RETURN me.age + you.age, me.age + you.age + count(*)
+neo4j25 over-accept-parse 4b33cee9dfb0a73a  # SyntaxError: Insufficient parameters for function 'count' (line 1, column 16 (offset: 15)) | RETURN count(all)
 neo4j25 over-accept-parse 4b5229ea0665aa35  # SyntaxError: Variable `l` not defined (line 1, column 22 (offset: 21)) | RETURN {x IN l | (x.a): 1} AS m;
 neo4j25 over-accept-parse 4b5571cd9f987041  # SyntaxError: Variable `nope` not defined (line 1, column 55 (offset: 54)) | MATCH (a) WHERE EXISTS { (a)-->(b WHERE b.x = nope) } RETURN a
 neo4j25 over-accept-parse 4b77cd49cc753049  # SyntaxError: Importing WITH should consist only of simple references to outside variables. WHERE is not allowed. (line 1… | MATCH (n) CALL { WITH * WHERE n.x > 1 RETURN n.x AS x } RETURN x
@@ -1416,6 +1417,7 @@ neo4j5 over-accept-parse 49f590097f619bc8  # SyntaxError: Variable `p` already d
 neo4j5 over-accept-parse 4aadcb404d928401  # SyntaxError: Type mismatch: expected Boolean but was String (line 1, column 26 (offset: 25)) | RETURN false AND 'foo'
 neo4j5 over-accept-parse 4adb4773869a51ec  # SyntaxError: Importing WITH should consist only of simple references to outside variables. ORDER BY is not allowed. (lin… | MATCH (n) CALL { WITH n ORDER BY n.x RETURN n.x AS x } RETURN x
 neo4j5 over-accept-parse 4af14dab8bf96c6a  # SyntaxError: Aggregation column contains implicit grouping expressions. For example, in 'RETURN n.a, n.a + n.b + count(*… | MATCH (me: Person)--(you: Person) RETURN me.age + you.age, me.age + you.age + count(*)
+neo4j5 over-accept-parse 4b33cee9dfb0a73a  # SyntaxError: Insufficient parameters for function 'count' (line 1, column 16 (offset: 15)) | RETURN count(all)
 neo4j5 over-accept-parse 4b5229ea0665aa35  # SyntaxError: Invalid input 'IN': expected ':' (line 1, column 19 (offset: 18)) | RETURN {x IN l | (x.a): 1} AS m;
 neo4j5 over-accept-parse 4b5571cd9f987041  # SyntaxError: Variable `nope` not defined (line 1, column 55 (offset: 54)) | MATCH (a) WHERE EXISTS { (a)-->(b WHERE b.x = nope) } RETURN a
 neo4j5 over-accept-parse 4b77cd49cc753049  # SyntaxError: Importing WITH should consist only of simple references to outside variables. WHERE is not allowed. (line 1… | MATCH (n) CALL { WITH * WHERE n.x > 1 RETURN n.x AS x } RETURN x

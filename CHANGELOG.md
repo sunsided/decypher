@@ -57,7 +57,8 @@ are marked **Breaking** below.
 - A quoted string may contain a line break, as in Neo4j: `RETURN 'a` and a new
   line and `b'` was rejected as an unterminated string (#255).
 - `count(ALL x)` and other calls with `ALL` before the arguments were rejected;
-  `ALL` is the default of `DISTINCT` (#256).
+  `ALL` is the default of `DISTINCT`. As in Neo4j, it is the modifier also
+  before a sign: `count(all + 1)` counts `+1` (#256).
 
 ## [0.5.0] - 2026-12-01
 
