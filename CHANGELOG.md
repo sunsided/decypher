@@ -8,8 +8,16 @@ are marked **Breaking** below.
 
 ## [Unreleased]
 
+### Added
+
+- `CREATE VECTOR INDEX … ON n.e WITH [n.p, …]` parses the additional filter
+  properties of a Cypher 25 vector index, as Neo4j 2026.x accepts them; on
+  any other index kind `WITH` is reported (#257).
+
 ### Changed
 
+- **Breaking:** `ast::CreateIndex` has a new `with_properties` field, the
+  filter properties after `WITH` of a vector index (#257).
 - **Breaking:** `ast::With` has a new `let_clause` field, `true` for a
   Cypher 25 `LET` (#240).
 - **Breaking:** the HIR keeps quantifier bounds, variable-length bounds and
@@ -22,6 +30,11 @@ are marked **Breaking** below.
 - `order`, `skip` and `limit` can be the first projection item
   (`WITH 1 AS order RETURN order`), as in Neo4j. Before, `RETURN order` read
   `ORDER` as the start of `ORDER BY` (#257).
+- A hexadecimal, octal or leading-zero quantifier bound (`{0x2}`, `{017}`)
+  or path count (`ANY 0x2`) is a syntax error, as in Neo4j 5.26 and 2026.x.
+  A variable-length bound rejects a leading zero (`[*017]`) and a separator
+  in a `0x`/`0o` bound, but keeps `0x` and `0o` bounds (`[*0x10]`), which
+  openCypher's `RangeLiteral` takes and Neo4j rejects (#251).
 - Quantifier bounds (`{4294967296}`) and path counts (`ANY 4294967296`) are
   accepted up to `9223372036854775807`, as in Neo4j 5.26 and 2026.x, instead
   of stopping at `4294967295` (#246).
@@ -63,6 +76,10 @@ are marked **Breaking** below.
   `ALL` is the default of `DISTINCT`. As in Neo4j, it is the modifier also
   before a sign: `count(all + 1)` counts `+1`. A variable named `all` is
   printed with backticks, so that `f(all)` does not read back as `f()` (#256).
+- `SHOW INDEXES`, `CONSTRAINTS`, `FUNCTIONS`, `PROCEDURES`, `DATABASES` and
+  `DATABASE` take a `WHERE` filter without `YIELD`
+  (`SHOW INDEXES WHERE name = 'x'`), as in Neo4j. A `RETURN` without `YIELD`
+  (`SHOW INDEXES RETURN name`) is rejected, as in Neo4j (#257).
 
 ## [0.5.0] - 2026-12-01
 

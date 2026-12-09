@@ -3884,6 +3884,127 @@ fn rt_extended_when_type_test_forms() {
     }
 }
 
+/// Round-trip `rt show where`: a `SHOW` command takes a `WHERE` filter
+/// without `YIELD` (Neo4j's `showCommandYield`).
+///
+/// Unit: `ToCypher::to_cypher` / `parse`
+/// Precondition: `WHERE` after each modelled `SHOW` kind, and after `YIELD`.
+/// Expectation: Each prints as written, keeps its filter in
+///              `Show::where_clause` and round-trips. `RETURN` or `YIELD`
+///              after a bare `WHERE`, and `RETURN` without `YIELD`, are
+///              errors, as in Neo4j.
+#[test]
+fn rt_show_where() {
+    use decypher::ast::QueryBody;
+    for query in [
+        "SHOW INDEXES WHERE name = 'x';",
+        "SHOW INDEXES WHERE owningConstraint IS NOT NULL;",
+        "SHOW CONSTRAINTS WHERE ownedIndex IS NOT NULL;",
+        "SHOW FUNCTIONS WHERE name = 'abs';",
+        "SHOW PROCEDURES WHERE name STARTS WITH 'db.';",
+        "SHOW DATABASES WHERE name = 'neo4j';",
+        "SHOW DATABASE neo4j WHERE name = 'neo4j';",
+        "SHOW DATABASE WHERE name = 'neo4j';",
+        "SHOW INDEXES YIELD name WHERE name = 'x' RETURN name;",
+    ] {
+        let parsed = decypher::parse(query).unwrap();
+        check!(
+            matches!(
+                parsed.statements.as_slice(),
+                [decypher::ast::Statement {
+                    body: QueryBody::Show(decypher::ast::schema::Show {
+                        where_clause: Some(_),
+                        ..
+                    }),
+                    ..
+                }]
+            ),
+            "query: {query}"
+        );
+        check!(parsed.to_cypher() == query, "query: {query}");
+        roundtrip(query);
+    }
+    for query in [
+        "SHOW INDEXES WHERE name = 'x' RETURN name",
+        "SHOW INDEXES WHERE name = 'x' YIELD name",
+        "SHOW INDEXES RETURN name",
+        "SHOW FUNCTIONS WHERE",
+    ] {
+        check!(decypher::parse(query).is_err(), "query: {query}");
+    }
+}
+
+/// Bounds take digit separators, and a variable-length range keeps the
+/// hexadecimal and octal bounds of openCypher's `RangeLiteral` (#251).
+///
+/// Unit: `ToCypher::to_cypher` / `parse` / `analyze`
+/// Precondition: `1_0` as a range bound, a quantifier bound and a path count;
+///               `0x` and `0o` range bounds.
+/// Expectation: Each prints its decimal value and round-trips. Neo4j rejects
+///              the hexadecimal and octal range bounds, openCypher accepts
+///              them, so decypher does too.
+#[test]
+fn rt_decimal_and_radix_bounds() {
+    for (query, printed) in [
+        (
+            "MATCH (a)-[*1_0]->(b) RETURN a",
+            "MATCH (a)-[*10..10]->(b) RETURN a;",
+        ),
+        (
+            "MATCH (a) ((x)-->(y)){1_0} (b) RETURN a",
+            "MATCH (a) ((x)-->(y)){10} (b) RETURN a;",
+        ),
+        (
+            "MATCH p = ANY 1_0 (a)-->(b) RETURN p",
+            "MATCH p = ANY 10 (a)-->(b) RETURN p;",
+        ),
+        (
+            "MATCH (a)-[*0x10..0o7]->(b) RETURN a",
+            "MATCH (a)-[*16..7]->(b) RETURN a;",
+        ),
+        (
+            "MATCH (a)-[*0x2]->(b) RETURN a",
+            "MATCH (a)-[*2..2]->(b) RETURN a;",
+        ),
+    ] {
+        let emitted = decypher::parse(query).unwrap().to_cypher();
+        check!(emitted == printed, "query: {query}");
+        roundtrip(printed);
+        #[cfg(feature = "hir")]
+        check!(decypher::analyze(query).is_ok(), "query: {query}");
+    }
+}
+
+/// Round-trip `rt vector index with properties`: a Cypher 25 vector index
+/// lists additional filter properties after `WITH`.
+///
+/// Unit: `ToCypher::to_cypher` / `parse`
+/// Precondition: `WITH [n.p]` on a node and a relationship vector index, with
+///               several properties, multiple labels, and before `OPTIONS`.
+/// Expectation: Each prints with the indexed property in parentheses and
+///              round-trips.
+#[test]
+fn rt_vector_index_with_properties() {
+    for (query, printed) in [
+        (
+            "CREATE VECTOR INDEX i FOR (n:A) ON n.e WITH [n.p]",
+            "CREATE VECTOR INDEX i FOR (n:A) ON (n.e) WITH [n.p];",
+        ),
+        (
+            "CREATE VECTOR INDEX i IF NOT EXISTS FOR (n:A|B) ON n.e WITH [n.p, n.q] OPTIONS {}",
+            "CREATE VECTOR INDEX i IF NOT EXISTS FOR (n:A|B) ON (n.e) WITH [n.p, n.q] OPTIONS {};",
+        ),
+        (
+            "CREATE VECTOR INDEX FOR ()-[r:R]-() ON r.e WITH [r.p]",
+            "CREATE VECTOR INDEX FOR ()-[r:R]-() ON (r.e) WITH [r.p];",
+        ),
+    ] {
+        let emitted = decypher::parse(query).unwrap().to_cypher();
+        check!(emitted == printed, "query: {query}");
+        roundtrip(printed);
+    }
+}
+
 /// `order`, `skip` and `limit` are names wherever a projection item can
 /// start, as in Neo4j; only `ORDER BY`, `SKIP n` and `LIMIT n` begin the
 /// clause tail there (#257).
