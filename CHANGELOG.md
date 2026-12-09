@@ -13,6 +13,11 @@ are marked **Breaking** below.
 - `CREATE VECTOR INDEX … ON n.e WITH [n.p, …]` parses the additional filter
   properties of a Cypher 25 vector index, as Neo4j 2026.x accepts them; on
   any other index kind `WITH` is reported (#257).
+- Query annotations, `@Description("…") MATCH …`, which the Neo4j manual
+  documents for Neo4j 2026.12: `@Name(…)` before any clause of a query, with
+  no argument, one bare or several named literal arguments. Malformed
+  values, repeated or missing argument names, and an annotation that no
+  query clause follows are reported (#257).
 - Cypher 25's chronological comparisons `a IS [NOT] BEFORE b`, `IS [NOT]
   AFTER`, `IS [NOT] SAME INSTANT` and `IS [NOT] SAME REPRESENTATION`, also in
   an extended `WHEN`. They bind like `STARTS WITH`, with an additive right
@@ -31,6 +36,9 @@ are marked **Breaking** below.
   comparisons (#257).
 - **Breaking:** `ast::CreateIndex` has a new `with_properties` field, the
   filter properties after `WITH` of a vector index (#257).
+- **Breaking:** `ast::query::QueryClause` has a new `Annotation` variant,
+  holding the new `ast::clause::Annotation`; `SyntaxKind` has the new `AT`,
+  `ANNOTATION` and `ANNOTATION_ARGUMENT` (#257).
 - **Breaking:** `ast::pattern::PatternElement::Parenthesized` has a new
   `variable` field for the subpath variable, and is kept when it has one;
   `hir::pattern::PathPattern` has a new `subpath_binding` field (#257).

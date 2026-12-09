@@ -217,6 +217,10 @@ impl<'a> Lexer<'a> {
                 self.bump();
                 Some(self.make_token(SyntaxKind::DOLLAR, start))
             }
+            '@' => {
+                self.bump();
+                Some(self.make_token(SyntaxKind::AT, start))
+            }
             '`' => {
                 self.bump();
                 while let Some(c) = self.peek() {

@@ -496,3 +496,31 @@ pub struct Finish {
     /// Byte-offset span of the clause.
     pub span: Span,
 }
+
+/// A query annotation, `@Name([argument, …])` (Neo4j 2026.12), before the
+/// clause it describes.
+///
+/// Annotations carry metadata for tools (`@Description("…")`,
+/// `@Author(name: "…", year: 2026)`) and do not change what the query does.
+#[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize))]
+pub struct Annotation {
+    /// The name after `@`.
+    pub name: SymbolicName,
+    /// The arguments in parentheses, in order; possibly none. With more than
+    /// one, each is named and the names are unique.
+    pub arguments: Vec<AnnotationArgument>,
+    /// Byte-offset span of the annotation.
+    pub span: Span,
+}
+
+/// One argument of an [`Annotation`]: a literal value, named or not.
+#[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize))]
+pub struct AnnotationArgument {
+    /// The name before `:`, or `None` for the only argument written bare.
+    pub name: Option<SymbolicName>,
+    /// The value: a string, number or boolean literal, a list of them, or a
+    /// map of them and such lists.
+    pub value: Expression,
+}

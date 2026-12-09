@@ -225,7 +225,27 @@ impl ToCypher for QueryClause {
         match self {
             QueryClause::Reading(c) => c.write_cypher(w),
             QueryClause::Updating(c) => c.write_cypher(w),
+            QueryClause::Annotation(a) => a.write_cypher(w),
         }
+    }
+}
+
+impl ToCypher for Annotation {
+    fn write_cypher(&self, w: &mut dyn fmt::Write) -> fmt::Result {
+        write!(w, "@")?;
+        write_name(&self.name.name, NamePosition::Command, w)?;
+        write!(w, "(")?;
+        for (i, argument) in self.arguments.iter().enumerate() {
+            if i > 0 {
+                write!(w, ", ")?;
+            }
+            if let Some(name) = &argument.name {
+                write_name(&name.name, NamePosition::Command, w)?;
+                write!(w, ": ")?;
+            }
+            argument.value.write_cypher(w)?;
+        }
+        write!(w, ")")
     }
 }
 

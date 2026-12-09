@@ -25,6 +25,7 @@ pub enum Clause {
     Use(UseClause),
     LoadCsv(LoadCsvClause),
     Finish(FinishClause),
+    Annotation(AnnotationClause),
 }
 
 impl AstNode for Clause {
@@ -46,6 +47,7 @@ impl AstNode for Clause {
             || UseClause::can_cast(kind)
             || LoadCsvClause::can_cast(kind)
             || FinishClause::can_cast(kind)
+            || AnnotationClause::can_cast(kind)
     }
 
     fn cast(syntax: SyntaxNode) -> Option<Self> {
@@ -100,6 +102,9 @@ impl AstNode for Clause {
         if FinishClause::can_cast(syntax.kind()) {
             return FinishClause::cast(syntax).map(Clause::Finish);
         }
+        if AnnotationClause::can_cast(syntax.kind()) {
+            return AnnotationClause::cast(syntax).map(Clause::Annotation);
+        }
         None
     }
 
@@ -122,6 +127,7 @@ impl AstNode for Clause {
             Clause::Use(it) => it.syntax(),
             Clause::LoadCsv(it) => it.syntax(),
             Clause::Finish(it) => it.syntax(),
+            Clause::Annotation(it) => it.syntax(),
         }
     }
 }
@@ -1188,5 +1194,42 @@ impl AstNode for FinishClause {
 
     fn syntax(&self) -> &SyntaxNode {
         &self.0
+    }
+}
+
+/// A query annotation, `@Name([argument, …])` (Neo4j 2026.12), standing
+/// before the clause it describes.
+#[derive(Clone, Debug)]
+pub struct AnnotationClause(SyntaxNode);
+
+impl AstNode for AnnotationClause {
+    fn can_cast(kind: SyntaxKind) -> bool {
+        kind == SyntaxKind::ANNOTATION
+    }
+
+    fn cast(syntax: SyntaxNode) -> Option<Self> {
+        if Self::can_cast(syntax.kind()) {
+            Some(AnnotationClause(syntax))
+        } else {
+            None
+        }
+    }
+
+    fn syntax(&self) -> &SyntaxNode {
+        &self.0
+    }
+}
+
+impl AnnotationClause {
+    /// The annotation's name, after `@`.
+    pub fn name(&self) -> Option<super::top_level::SymbolicName> {
+        child(&self.0)
+    }
+
+    /// The `ANNOTATION_ARGUMENT` nodes, in order.
+    pub fn arguments(&self) -> impl Iterator<Item = SyntaxNode> {
+        self.0
+            .children()
+            .filter(|n| n.kind() == SyntaxKind::ANNOTATION_ARGUMENT)
     }
 }

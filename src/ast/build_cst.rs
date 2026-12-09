@@ -133,6 +133,35 @@ fn end_is_last(clauses: &[Clause]) -> Result<()> {
     }
 }
 
+/// An annotation stands before a clause of the query it is part of: a
+/// reading or updating clause, `WITH`, `RETURN`, `FINISH` or another
+/// annotation. Before `USE`, or at the end, it would be dropped from the
+/// AST, so it is reported instead.
+fn annotations_precede_query_clauses(clauses: &[Clause]) -> Result<()> {
+    let misplaced = clauses.iter().enumerate().find_map(|(i, c)| {
+        if !matches!(c, Clause::Annotation(_)) {
+            return None;
+        }
+        match clauses.get(i + 1) {
+            None => Some(c),
+            Some(next @ (Clause::Use(_) | Clause::Show(_) | Clause::Where(_))) => Some(next),
+            Some(_) => None,
+        }
+    });
+    match misplaced {
+        None => Ok(()),
+        Some(clause) => Err(CypherError {
+            kind: ErrorKind::InvalidClauseComposition {
+                reason: "an annotation must stand before a clause of the query",
+            },
+            span: span_of(clause.syntax()),
+            source_label: None,
+            notes: Vec::new(),
+            source: None,
+        }),
+    }
+}
+
 /// The error for a query part that ends without `RETURN` or an updating
 /// clause (e.g. `MATCH (n)`), pointing at the clause the `RETURN` should follow.
 fn missing_return(last: Option<&Clause>) -> CypherError {
@@ -170,6 +199,7 @@ fn clause_keyword(c: &Clause) -> &'static str {
         Clause::Use(_) => "USE",
         Clause::LoadCsv(_) => "LOAD CSV",
         Clause::Finish(_) => "FINISH",
+        Clause::Annotation(_) => "annotation",
     }
 }
 
@@ -618,6 +648,7 @@ fn build_single_query_parts(clauses: Vec<Clause>) -> Result<ast_c::SingleQuery> 
 /// a clause that may end a query (see [`may_end_without_return`]).
 fn build_query_parts(clauses: Vec<Clause>, lenient: bool) -> Result<ast_c::SingleQuery> {
     end_is_last(&clauses)?;
+    annotations_precede_query_clauses(&clauses)?;
     let missing = missing_return(clauses.last());
     let last = clauses.len().saturating_sub(1);
     let mut parts = Vec::new();
@@ -689,6 +720,7 @@ fn build_query_clause(c: &Clause) -> Result<Option<ast_c::QueryClause>> {
         Clause::Remove(r) => Updating(U::Remove(build_remove(r)?)),
         Clause::Delete(d) => Updating(U::Delete(build_delete(d)?)),
         Clause::Foreach(f) => Updating(U::Foreach(build_foreach(f)?)),
+        Clause::Annotation(a) => ast_c::QueryClause::Annotation(build_annotation(&a)?),
         _ => return Ok(None),
     }))
 }
@@ -4116,4 +4148,121 @@ fn build_top_variable(v: expressions::Variable) -> ast_c::Variable {
             span: span_of(v.syntax()),
         });
     ast_c::Variable { name }
+}
+
+/// Builds a query annotation, `@Name([argument, …])`, checking the rules of
+/// the manual: each value is a literal (see [`check_annotation_value`]),
+/// and with more than one argument each is named, with unique names.
+fn build_annotation(a: &cst_c::AnnotationClause) -> Result<ast_c::Annotation> {
+    let sp = span_of(a.syntax());
+    let name = a
+        .name()
+        .map(|s| ast_c::SymbolicName {
+            name: symbolic_name_text(&s),
+            span: span_of(s.syntax()),
+        })
+        .ok_or_else(|| internal("missing annotation name", sp))?;
+    let arguments = a
+        .arguments()
+        .map(|node| build_annotation_argument(&node))
+        .collect::<Result<Vec<_>>>()?;
+
+    let several = arguments.len() > 1;
+    for (i, argument) in arguments.iter().enumerate() {
+        let reason = match &argument.name {
+            None if several => Some("each argument of an annotation with several is named"),
+            Some(name)
+                if arguments[..i]
+                    .iter()
+                    .any(|a| a.name.as_ref().is_some_and(|n| n.name == name.name)) =>
+            {
+                Some("the argument names of an annotation are unique")
+            }
+            _ => None,
+        };
+        if let Some(reason) = reason {
+            return Err(annotation_error(reason, argument.value.span()));
+        }
+        check_annotation_value(&argument.value, true)?;
+    }
+
+    Ok(ast_c::Annotation {
+        name,
+        arguments,
+        span: sp,
+    })
+}
+
+/// Builds one `[name:] value` argument of an annotation.
+fn build_annotation_argument(
+    node: &crate::syntax::SyntaxNode,
+) -> Result<ast_c::AnnotationArgument> {
+    let name = node
+        .children()
+        .find_map(SymbolicName::cast)
+        .map(|s| ast_c::SymbolicName {
+            name: symbolic_name_text(&s),
+            span: span_of(s.syntax()),
+        });
+    let value = node
+        .children()
+        .find_map(Expression::cast)
+        .map(build_expression)
+        .transpose()?
+        .ok_or_else(|| internal("missing annotation value", span_of(node)))?;
+
+    Ok(ast_c::AnnotationArgument { name, value })
+}
+
+/// Checks that an annotation value is a string, number or boolean literal,
+/// a list of those, or (when `map_allowed`) a map of those and such lists.
+/// The manual allows nothing else: no `null`, no expressions, no nested
+/// maps. shortcut: lists may mix element types, which the manual's
+/// `LIST<…>` types rule out; check that if Neo4j turns out to.
+fn check_annotation_value(value: &ast_c::Expression, map_allowed: bool) -> Result<()> {
+    use ast_c::{Expression as E, Literal as L};
+    match value {
+        E::Literal(L::List(list)) => list.elements.iter().try_for_each(check_annotation_scalar),
+        E::Literal(L::Map(map)) if map_allowed => map
+            .entries
+            .iter()
+            .try_for_each(|(_, v)| check_annotation_value(v, false)),
+        E::Literal(L::Map(map)) => Err(annotation_error(
+            "the maps of an annotation cannot be nested",
+            map.span,
+        )),
+        _ => check_annotation_scalar(value),
+    }
+}
+
+/// Checks that an annotation value is a string, number or boolean literal;
+/// a number may have a sign.
+fn check_annotation_scalar(value: &ast_c::Expression) -> Result<()> {
+    use ast_c::{Expression as E, Literal as L};
+    let operand = match value {
+        E::UnaryOp {
+            op: ast_c::UnaryOperator::Negate | ast_c::UnaryOperator::Plus,
+            operand,
+            ..
+        } if matches!(operand.as_ref(), E::Literal(L::Number { .. })) => operand,
+        _ => value,
+    };
+    match operand {
+        E::Literal(L::String(_) | L::Number { .. } | L::Boolean { .. }) => Ok(()),
+        _ => Err(annotation_error(
+            "an annotation value is a string, number or boolean literal, or a list or map of them",
+            value.span(),
+        )),
+    }
+}
+
+/// An `InvalidClauseComposition` error for a malformed annotation.
+fn annotation_error(reason: &'static str, span: Span) -> CypherError {
+    CypherError {
+        kind: ErrorKind::InvalidClauseComposition { reason },
+        span,
+        source_label: None,
+        notes: Vec::new(),
+        source: None,
+    }
 }

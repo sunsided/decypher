@@ -385,8 +385,9 @@ impl<'a> Parser<'a> {
             return true;
         }
         // `ORDER BY`, `SKIP`/`OFFSET` and `LIMIT` also make a clause of their
-        // own (Neo4j's `orderBySkipLimitClause`).
-        self.at_bare_word("OFFSET") || starts_clause(self.current_kind)
+        // own (Neo4j's `orderBySkipLimitClause`); a query annotation
+        // (`@Name(…)`) stands before a clause.
+        self.at_bare_word("OFFSET") || self.at(SyntaxKind::AT) || starts_clause(self.current_kind)
     }
 
     /// Returns the current token kind.

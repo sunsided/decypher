@@ -4427,3 +4427,57 @@ fn chronological_comparison_operator_and_negation() {
         check!((*op, *negated) == (want_op, want_negated), "query: {query}");
     }
 }
+
+/// Round-trip `rt query annotations`: `@Name(…)` before a clause attaches
+/// metadata to a query (Neo4j 2026.12).
+///
+/// Unit: `ToCypher::to_cypher` / `parse` / `analyze`
+/// Precondition: The manual's annotations without, with one bare and with
+///               several named arguments of every allowed type, stacked,
+///               before `WITH` and `RETURN`, in `CALL () { … }` and in the
+///               second branch of a `UNION`.
+/// Expectation: Each prints in place and round-trips; `analyze` accepts the
+///              query and ignores the annotations.
+#[test]
+fn rt_query_annotations() {
+    for (query, printed) in [
+        (
+            "@Deprecated()\nMATCH (u:User {status: \"active\"})\nRETURN id(u) AS userId",
+            "@Deprecated() MATCH (u:User {status: \"active\"}) RETURN id(u) AS userId;",
+        ),
+        (
+            "@Description(\"x\") MATCH (n) RETURN n",
+            "@Description(\"x\") MATCH (n) RETURN n;",
+        ),
+        (
+            "@Author(name: \"John Doe\", year: 2023) @Note(-1.5) MATCH (n) RETURN n",
+            "@Author(name: \"John Doe\", year: 2023) @Note(-1.5) MATCH (n) RETURN n;",
+        ),
+        (
+            "@Config(\n  targetEnv: \"production\",\n  retryLimit: 3,\n  supportedRegions: [\"us-east\", \"eu-west\"],\n  settings: {autoCommit: true, threshold: 0.95}\n)\nMATCH (a:Account)\nRETURN a.id AS accountId",
+            "@Config(targetEnv: \"production\", retryLimit: 3, supportedRegions: [\"us-east\", \"eu-west\"], settings: {autoCommit: true, threshold: 0.95}) MATCH (a:Account) RETURN a.id AS accountId;",
+        ),
+        (
+            "@Author(name: \"Maja\", year: 2026)\nMATCH (u:User)-[:POSTED]->(p:Post)\n@Note(\"Return a count of posts per user\")\nRETURN u.name AS user, count(p) AS posts",
+            "@Author(name: \"Maja\", year: 2026) MATCH (u:User)-[:POSTED]->(p:Post) @Note(\"Return a count of posts per user\") RETURN u.name AS user, count(p) AS posts;",
+        ),
+        (
+            "MATCH (n) @Step() WITH n @Step() RETURN n",
+            "MATCH (n) @Step() WITH n @Step() RETURN n;",
+        ),
+        (
+            "MATCH (n) CALL (n) { @Inner() RETURN n.x AS x } RETURN x",
+            "MATCH (n) CALL (n) { @Inner() RETURN n.x AS x } RETURN x;",
+        ),
+        (
+            "RETURN 1 AS x UNION @Second() RETURN 2 AS x",
+            "RETURN 1 AS x UNION @Second() RETURN 2 AS x;",
+        ),
+    ] {
+        let emitted = decypher::parse(query).unwrap().to_cypher();
+        check!(emitted == printed, "query: {query}");
+        roundtrip(printed);
+        #[cfg(feature = "hir")]
+        check!(decypher::analyze(query).is_ok(), "query: {query}");
+    }
+}

@@ -66,6 +66,8 @@ pub enum SyntaxKind {
     PIPE,
     DOLLAR,
     SEMICOLON,
+    // `@` of a query annotation (Neo4j 2026.12).
+    AT,
 
     /* Operators */
     EQ,
@@ -344,6 +346,9 @@ pub enum SyntaxKind {
     SHOW_KIND,
     SHOW_RETURN,
     USE_CLAUSE,
+    // `@Name(…)` before a clause, and one of its arguments (Neo4j 2026.12).
+    ANNOTATION,
+    ANNOTATION_ARGUMENT,
     // `NEXT` and the query after it (Cypher 25 query composition).
     NEXT,
     // A braced query, `{ … }`; the `USE` of `USE g { … }` is its sibling.
