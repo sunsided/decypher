@@ -1020,10 +1020,15 @@ impl ToCypher for PatternElement {
                 Ok(())
             }
             PatternElement::Parenthesized {
+                variable,
                 element,
                 where_clause,
             } => {
                 write!(w, "(")?;
+                if let Some(var) = variable {
+                    var.write_cypher(w)?;
+                    write!(w, " = ")?;
+                }
                 element.write_cypher(w)?;
                 if let Some(predicate) = where_clause {
                     write!(w, " WHERE ")?;
@@ -2244,6 +2249,11 @@ impl ToCypher for CreateIndex {
                 write!(w, ")")?;
             }
         }
+        if !self.with_properties.is_empty() {
+            write!(w, " WITH [")?;
+            write_comma_separated(w, &self.with_properties)?;
+            write!(w, "]")?;
+        }
         write_schema_options(w, self.options.as_ref())
     }
 }
@@ -2439,14 +2449,37 @@ impl ToCypher for ShowKind {
         match self {
             ShowKind::Indexes => write!(w, "INDEXES"),
             ShowKind::Constraints => write!(w, "CONSTRAINTS"),
-            ShowKind::Functions => write!(w, "FUNCTIONS"),
-            ShowKind::Procedures => write!(w, "PROCEDURES"),
+            ShowKind::Functions(executable) => {
+                write!(w, "FUNCTIONS")?;
+                write_show_executable(executable.as_ref(), w)
+            }
+            ShowKind::Procedures(executable) => {
+                write!(w, "PROCEDURES")?;
+                write_show_executable(executable.as_ref(), w)
+            }
             ShowKind::Databases => write!(w, "DATABASES"),
             ShowKind::Database(None) => write!(w, "DATABASE"),
             ShowKind::Database(Some(name)) => {
                 write!(w, "DATABASE ")?;
                 name.write_cypher(w)
             }
+        }
+    }
+}
+
+/// Writes the ` EXECUTABLE [BY …]` of `SHOW FUNCTIONS` or `SHOW PROCEDURES`,
+/// with a leading space, or nothing for `None`.
+fn write_show_executable(
+    executable: Option<&ShowExecutable>,
+    w: &mut dyn fmt::Write,
+) -> fmt::Result {
+    match executable {
+        None => Ok(()),
+        Some(ShowExecutable::Executable) => write!(w, " EXECUTABLE"),
+        Some(ShowExecutable::ByCurrentUser) => write!(w, " EXECUTABLE BY CURRENT USER"),
+        Some(ShowExecutable::ByUser(name)) => {
+            write!(w, " EXECUTABLE BY ")?;
+            write_name(&name.name, NamePosition::Command, w)
         }
     }
 }

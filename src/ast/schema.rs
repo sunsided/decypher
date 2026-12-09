@@ -51,7 +51,7 @@ pub enum CommandName {
 }
 
 /// `CREATE [kind] INDEX [name] [IF NOT EXISTS] FOR pattern ON properties
-/// [OPTIONS …]`
+/// [WITH [properties]] [OPTIONS …]`
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize))]
 pub struct CreateIndex {
@@ -67,6 +67,9 @@ pub struct CreateIndex {
     /// The indexed properties (`n.a`, …); for a `LOOKUP` index, the single
     /// `labels(n)` or `type(r)` call after `ON EACH`.
     pub properties: Vec<Expression>,
+    /// The additional filter properties of a `VECTOR` index after `WITH`
+    /// (`WITH [n.a, n.b]`, Cypher 25); empty when not written.
+    pub with_properties: Vec<Expression>,
     /// Optional `OPTIONS` map or parameter.
     pub options: Option<Expression>,
     /// Byte-offset span of the command.
@@ -219,14 +222,27 @@ pub enum ShowKind {
     Indexes,
     /// `SHOW CONSTRAINTS`
     Constraints,
-    /// `SHOW FUNCTIONS`
-    Functions,
-    /// `SHOW PROCEDURES`
-    Procedures,
+    /// `SHOW FUNCTIONS [EXECUTABLE …]`
+    Functions(Option<ShowExecutable>),
+    /// `SHOW PROCEDURES [EXECUTABLE …]`
+    Procedures(Option<ShowExecutable>),
     /// `SHOW DATABASES`
     Databases,
     /// `SHOW DATABASE [name]`
     Database(Option<CommandName>),
+}
+
+/// The `EXECUTABLE` filter of `SHOW FUNCTIONS` and `SHOW PROCEDURES`: only
+/// what the user can execute is shown.
+#[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize))]
+pub enum ShowExecutable {
+    /// `EXECUTABLE`: executable by the current user.
+    Executable,
+    /// `EXECUTABLE BY CURRENT USER`
+    ByCurrentUser,
+    /// `EXECUTABLE BY name`: executable by the named user.
+    ByUser(SymbolicName),
 }
 
 /// An inline `RETURN` body inside a `SHOW` command.

@@ -133,6 +133,10 @@ pub struct PathPattern {
     /// The path variable (`p` in `p = (a)-->(b)`), or `None` when the part
     /// has none.
     pub binding: Option<BindingId>,
+    /// The subpath variable of parentheses around the whole path (`p` in
+    /// `SHORTEST 1 (p = (a)--+(b))`), or `None`. It names the same path as
+    /// `binding`; a part may have both (`q = SHORTEST 1 (p = …)`).
+    pub subpath_binding: Option<BindingId>,
     /// Which of the matching paths to keep.
     pub selector: PathSelector,
     /// The path mode written with the selector, or `None` for the default

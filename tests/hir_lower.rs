@@ -4932,3 +4932,98 @@ proptest::proptest! {
         proptest::prop_assert_eq!(column, !free.contains("x"), "{}", query);
     }
 }
+
+/// A subpath variable names the whole path it is written around (#257).
+///
+/// Unit: `analyze()`
+/// Precondition: `q = SHORTEST 1 (p = (a)--+(b) WHERE length(p) > 1)`.
+/// Expectation: One path with both bindings, `q` as the path variable and
+///              `p` as the subpath variable, both distinct; the inner
+///              `WHERE` resolves `p`.
+#[test]
+fn analyze_binds_subpath_variable() {
+    let hir = analyze("MATCH q = SHORTEST 1 (p = (a)--+(b) WHERE length(p) > 1) RETURN p, q")
+        .expect("query is valid");
+    let m = find_match_operation(&hir.parts[0].operations);
+    let [path] = m.pattern.paths.as_slice() else {
+        panic!("expected one path, got {:?}", m.pattern.paths);
+    };
+    let (Some(q), Some(p)) = (path.binding, path.subpath_binding) else {
+        panic!("expected both bindings, got {path:?}");
+    };
+
+    check!(hir.arenas.bindings.get(q).name == "q");
+    check!(hir.arenas.bindings.get(p).name == "p");
+    check!(path.selector != decypher::hir::PathSelector::All);
+}
+
+/// A subpath variable anywhere but around the whole path of a selector that
+/// keeps some paths is reported, as in Neo4j (#257).
+///
+/// Unit: `analyze()` / `sema::analyze()`
+/// Precondition: No selector, `ALL`, a path mode only, a juxtaposed element,
+///               a quantified group, and `CREATE`.
+/// Expectation: Each fails with `InvalidPattern` at the variable.
+#[test]
+fn analyze_rejects_unsupported_subpath_variables() {
+    use decypher::ErrorKind;
+    for query in [
+        "MATCH (p = (a)-->(b)) RETURN p",
+        "MATCH ALL (p = (a)--(b)) RETURN p",
+        "MATCH TRAIL (p = (a)--+(b)) RETURN p",
+        "MATCH (:A)-[:S]->(:B) (p = ((a)-[r]->(b))+) RETURN 1",
+        "MATCH SHORTEST 1 (p = (a)-->(b))+ RETURN 1",
+        "CREATE (p = (a)-[:R]->(b))",
+    ] {
+        let err = analyze(query).unwrap_err();
+        check!(
+            matches!(err.kind, ErrorKind::InvalidPattern { .. }),
+            "query: {query}, got: {err}"
+        );
+        check!(
+            &query[err.span.start..err.span.end] == "p",
+            "query: {query}"
+        );
+        let sema = decypher::sema::analyze(&decypher::parse(query).unwrap()).unwrap_err();
+        check!(
+            sema.errors
+                .iter()
+                .any(|e| matches!(e.kind, ErrorKind::InvalidPattern { .. })),
+            "query: {query}, sema got: {:?}",
+            sema.errors
+        );
+    }
+}
+
+/// A subpath variable must be new, also without the structure check, and a
+/// later node of the same name is a type error, as in Neo4j (#257).
+///
+/// Unit: `sema::resolve_names()` / `sema::analyze()`
+/// Precondition: A subpath variable in a quantified group that is bound
+///               before or used as a node in the group, and a subpath
+///               variable used as a node in a later pattern part.
+/// Expectation: `resolve_names` reports the redeclarations, and `analyze`
+///              reports the path used as a node.
+#[test]
+fn subpath_variable_conflicts_are_reported() {
+    for query in [
+        "MATCH (p) MATCH SHORTEST 1 ((p = (a)-->(b))+) RETURN p",
+        "MATCH SHORTEST 1 ((p = (a)-->(p))+) RETURN p",
+    ] {
+        let errors = decypher::sema::resolve_names(&decypher::parse(query).unwrap()).unwrap_err();
+        check!(
+            errors
+                .iter()
+                .any(|e| e.to_string().contains("`p` redeclared")),
+            "query: {query}, got: {errors:?}"
+        );
+    }
+
+    let query = "MATCH SHORTEST 1 (p = (a)--+(b)), (p) RETURN p";
+    let sema = decypher::sema::analyze(&decypher::parse(query).unwrap()).unwrap_err();
+    check!(
+        sema.to_string()
+            .contains("is a path and cannot be used as a node"),
+        "got: {sema}"
+    );
+}

@@ -8,8 +8,24 @@ are marked **Breaking** below.
 
 ## [Unreleased]
 
+### Added
+
+- `CREATE VECTOR INDEX … ON n.e WITH [n.p, …]` parses the additional filter
+  properties of a Cypher 25 vector index, as Neo4j 2026.x accepts them; on
+  any other index kind `WITH` is reported (#257).
+- A parenthesized path may name its path with a subpath variable,
+  `MATCH SHORTEST 1 (p = (a)--+(b) WHERE length(p) > 1)`, as in Cypher 25
+  and GQL. As in Neo4j, `analyze` accepts it only around the whole path of a
+  selector other than `ALL`, and the `WHERE` inside the parentheses sees
+  it (#257).
+
 ### Changed
 
+- **Breaking:** `ast::CreateIndex` has a new `with_properties` field, the
+  filter properties after `WITH` of a vector index (#257).
+- **Breaking:** `ast::pattern::PatternElement::Parenthesized` has a new
+  `variable` field for the subpath variable, and is kept when it has one;
+  `hir::pattern::PathPattern` has a new `subpath_binding` field (#257).
 - **Breaking:** `ast::With` has a new `let_clause` field, `true` for a
   Cypher 25 `LET` (#240).
 - **Breaking:** the HIR keeps quantifier bounds, variable-length bounds and
@@ -18,9 +34,19 @@ are marked **Breaking** below.
   `PathCount::Fixed` holds a `NonZeroU64` (#246).
 - **Breaking:** `ast::schema::Show` has new `order`, `skip` and `limit`
   fields, the `ORDER BY`, `SKIP` and `LIMIT` after the `YIELD` items (#257).
+- **Breaking:** `ast::schema::ShowKind::Functions` and `Procedures` hold an
+  `Option<ShowExecutable>`, the `EXECUTABLE [BY …]` filter (#257).
 
 ### Fixed
 
+- `order`, `skip` and `limit` can be the first projection item
+  (`WITH 1 AS order RETURN order`), as in Neo4j. Before, `RETURN order` read
+  `ORDER` as the start of `ORDER BY` (#257).
+- A hexadecimal, octal or leading-zero quantifier bound (`{0x2}`, `{017}`)
+  or path count (`ANY 0x2`) is a syntax error, as in Neo4j 5.26 and 2026.x.
+  A variable-length bound rejects a leading zero (`[*017]`) and a separator
+  in a `0x`/`0o` bound, but keeps `0x` and `0o` bounds (`[*0x10]`), which
+  openCypher's `RangeLiteral` takes and Neo4j rejects (#251).
 - Quantifier bounds (`{4294967296}`) and path counts (`ANY 4294967296`) are
   accepted up to `9223372036854775807`, as in Neo4j 5.26 and 2026.x, instead
   of stopping at `4294967295` (#246).
@@ -65,6 +91,12 @@ are marked **Breaking** below.
 - `SHOW … YIELD` takes `ORDER BY`, `SKIP` / `OFFSET` and `LIMIT` after its
   items, before `WHERE` (`SHOW CONSTRAINTS YIELD name ORDER BY name`), as in
   Neo4j; it failed with `expected RETURN after WITH` (#257).
+- `SHOW FUNCTIONS` and `SHOW PROCEDURES` take `EXECUTABLE`,
+  `EXECUTABLE BY CURRENT USER` and `EXECUTABLE BY name`, as in Neo4j (#257).
+- `SHOW INDEXES`, `CONSTRAINTS`, `FUNCTIONS`, `PROCEDURES`, `DATABASES` and
+  `DATABASE` take a `WHERE` filter without `YIELD`
+  (`SHOW INDEXES WHERE name = 'x'`), as in Neo4j. A `RETURN` without `YIELD`
+  (`SHOW INDEXES RETURN name`) is rejected, as in Neo4j (#257).
 
 ## [0.5.0] - 2026-12-01
 

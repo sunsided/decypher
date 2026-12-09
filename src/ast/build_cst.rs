@@ -644,6 +644,9 @@ fn build_query_parts(clauses: Vec<Clause>, lenient: bool) -> Result<ast_c::Singl
                 body = Some(ast_c::SinglePartBody::Return(build_return(r)?));
             }
             Clause::Finish(f) => body = Some(ast_c::SinglePartBody::Finish(build_finish(f)?)),
+            // A `SHOW` command with other clauses (Cypher 25's composable
+            // `SHOW`) has no AST; it used to be dropped without an error.
+            Clause::Show(s) => return Err(composed_show(&s)),
             _ => {}
         }
     }
@@ -1533,14 +1536,19 @@ fn build_quantified_element(pe: PatternElement) -> Result<ast_c::PatternElement>
     })
 }
 
-/// Builds a parenthesised pattern element `(inner [WHERE predicate])`.
+/// Builds a parenthesised pattern element `([p =] inner [WHERE predicate])`.
 #[inline(never)]
 fn build_parenthesized_element(
     pe: &PatternElement,
     inner: PatternElement,
 ) -> Result<ast_c::PatternElement> {
     let element = build_pattern_element(inner)?;
-    // `(element WHERE predicate)`; plain parentheses are dropped.
+    // `([p =] element [WHERE predicate])`; plain parentheses are dropped.
+    let variable = pe
+        .syntax()
+        .children()
+        .find_map(expressions::Variable::cast)
+        .map(build_variable);
     let where_clause = pe
         .syntax()
         .children()
@@ -1548,12 +1556,14 @@ fn build_parenthesized_element(
         .and_then(|w| expressions::comma_separated_exprs(&w).pop())
         .map(build_expression)
         .transpose()?;
-    Ok(match where_clause {
-        Some(predicate) => ast_c::PatternElement::Parenthesized {
+    Ok(if variable.is_none() && where_clause.is_none() {
+        element
+    } else {
+        ast_c::PatternElement::Parenthesized {
+            variable,
             element: Box::new(element),
-            where_clause: Some(Box::new(predicate)),
-        },
-        None => element,
+            where_clause: where_clause.map(Box::new),
+        }
     })
 }
 
@@ -3595,12 +3605,40 @@ fn build_create_index(c: cst_c::schema_cst::CreateIndex) -> Result<ast_c::Create
             source: None,
         });
     }
+
+    let with_properties = c
+        .syntax()
+        .children()
+        .find(|n| n.kind() == SyntaxKind::INDEX_WITH_PROPERTIES);
+    if let Some(with) = &with_properties
+        && kind != Some(ast_c::IndexKind::Vector)
+    {
+        return Err(CypherError {
+            kind: ErrorKind::InvalidClauseComposition {
+                reason: "WITH [properties] is only allowed for VECTOR indexes",
+            },
+            span: span_of(with),
+            source_label: None,
+            notes: Vec::new(),
+            source: None,
+        });
+    }
+
     Ok(ast_c::CreateIndex {
         kind,
         name: command_name(c.name())?,
         if_not_exists: c.if_not_exists(),
         pattern,
         properties: schema_properties(c.syntax())?,
+        with_properties: with_properties
+            .map(|with| {
+                expressions::comma_separated_exprs(&with)
+                    .into_iter()
+                    .map(build_expression)
+                    .collect()
+            })
+            .transpose()?
+            .unwrap_or_default(),
         options: schema_options(c.syntax())?,
         span: sp,
     })
@@ -3780,6 +3818,20 @@ fn build_drop_constraint(d: cst_c::schema_cst::DropConstraint) -> Result<ast_c::
     })
 }
 
+/// The error for a `SHOW` command that other clauses follow or precede
+/// (`SHOW INDEXES RETURN name`, `SHOW FUNCTIONS YIELD name WITH …`).
+fn composed_show(c: &ShowClause) -> CypherError {
+    CypherError {
+        kind: ErrorKind::Unsupported {
+            production: std::borrow::Cow::Borrowed("SHOW combined with other clauses"),
+        },
+        span: span_of(c.syntax()),
+        source_label: None,
+        notes: Vec::new(),
+        source: None,
+    }
+}
+
 fn build_show(c: ShowClause) -> Result<ast_c::Show> {
     let sp = span_of(c.syntax());
     let kind = c
@@ -3835,6 +3887,7 @@ fn build_show(c: ShowClause) -> Result<ast_c::Show> {
         .transpose()?;
     let where_clause = show_return
         .and_then(|sr| sr.where_expr())
+        .or_else(|| c.where_expr())
         .map(build_expression)
         .transpose()?;
     let ret_clause = c.return_clause().map(build_return_body).transpose()?;
@@ -3864,9 +3917,9 @@ fn build_show_kind(k: ShowKind) -> Result<ast_c::ShowKind> {
     } else if first.starts_with("CONSTRAINT") {
         Ok(ast_c::ShowKind::Constraints)
     } else if first.starts_with("FUNCTION") {
-        Ok(ast_c::ShowKind::Functions)
+        Ok(ast_c::ShowKind::Functions(show_executable(&k)))
     } else if first.starts_with("PROCEDURE") {
-        Ok(ast_c::ShowKind::Procedures)
+        Ok(ast_c::ShowKind::Procedures(show_executable(&k)))
     } else if first == "DATABASES" {
         Ok(ast_c::ShowKind::Databases)
     } else if first == "DATABASE" {
@@ -3887,6 +3940,28 @@ fn build_show_kind(k: ShowKind) -> Result<ast_c::ShowKind> {
             notes: Vec::new(),
             source: None,
         })
+    }
+}
+
+/// The `EXECUTABLE [BY …]` of a `SHOW FUNCTIONS` or `SHOW PROCEDURES` kind,
+/// if one is written. The user name is the only `SYMBOLIC_NAME` child.
+fn show_executable(k: &ShowKind) -> Option<ast_c::ShowExecutable> {
+    let mut tokens = k
+        .syntax()
+        .children_with_tokens()
+        .filter_map(rowan::NodeOrToken::into_token);
+    tokens.find(|t| t.text().eq_ignore_ascii_case("EXECUTABLE"))?;
+    if let Some(name) = k.syntax().children().find_map(cst_c::SymbolicName::cast) {
+        return Some(ast_c::ShowExecutable::ByUser(ast_c::SymbolicName {
+            name: symbolic_name_text(&name),
+            span: span_of(name.syntax()),
+        }));
+    }
+
+    if tokens.any(|t| t.kind() == SyntaxKind::KW_BY) {
+        Some(ast_c::ShowExecutable::ByCurrentUser)
+    } else {
+        Some(ast_c::ShowExecutable::Executable)
     }
 }
 

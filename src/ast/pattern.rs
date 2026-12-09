@@ -161,9 +161,15 @@ pub enum PatternElement {
         /// Zero or more relationship/node extensions.
         chains: Vec<PatternElementChain>,
     },
-    /// A parenthesized subpattern `(element WHERE predicate)`, kept in the
-    /// AST only when it has a `WHERE`; plain parentheses are dropped.
+    /// A parenthesized subpattern `([p =] element [WHERE predicate])`, kept
+    /// in the AST only when it has a path variable or a `WHERE`; plain
+    /// parentheses are dropped.
     Parenthesized {
+        /// The subpath variable (`p` in `SHORTEST 1 (p = (a)--+(b))`;
+        /// Cypher 25 and GQL). Neo4j accepts it only when the parentheses
+        /// hold the whole path of a part with a selector other than `ALL`,
+        /// where it names that path.
+        variable: Option<Variable>,
         /// The subpattern.
         element: Box<PatternElement>,
         /// The `WHERE` predicate. When a quantifier follows the parentheses
