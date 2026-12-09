@@ -7,6 +7,7 @@ neo4j25 over-accept 04848331df3c5b55  # SyntaxError: Type mismatch: expected Int
 neo4j25 over-accept 057c4b4e871e2788  # SyntaxError: The start or end (or both) is required for a collection slice (line 1, column 25 (offset: 24)) | RETURN [1, 2, 3][..] AS x;
 neo4j25 over-accept 0734cf060d9a816a  # SyntaxError: Type mismatch: expected Integer but was Float (line 1, column 22 (offset: 21)) | RETURN range(-0.0, 1, 1)
 neo4j25 over-accept 07daf0f1ad0f9b0e  # SyntaxError: Type mismatch: expected Integer but was Boolean (line 1, column 22 (offset: 21)) | RETURN range(true, 1, 1), range(0, 1, 1.1), range(0, 'xyz', 1)
+neo4j25 over-accept 0ac022edd147c20e  # SyntaxError: Invalid input 'datetime': expected an expression, ',', 'AS', 'GROUP BY', 'ORDER BY', 'CALL', 'CREATE', 'LOA… | RETURN date('2020-01-01') IS BEFORE datetime('2020-01-01T00:00Z') AS beforeMixedGroups, 1 IS NOT BEFORE 2 AS notBeforeNu…
 neo4j25 over-accept 0b07a49361b4fb4a  # SyntaxError: Invalid input '2': expected an expression, ',', 'AS', 'GROUP BY', 'ORDER BY', 'CALL', 'CREATE', 'LOAD CSV',… | RETURN 1 IS BEFORE 2;
 neo4j25 over-accept 0b4f36d303aab96d  # SyntaxError: Type mismatch: expected Integer but was Float (line 1, column 22 (offset: 21)) | RETURN range(1.1, 1, 1)
 neo4j25 over-accept 0e0ab32b9da4c4a3  # SyntaxError: Type mismatch: expected Integer but was Float (line 1, column 25 (offset: 24)) | RETURN range(0, -0.0, 1)
@@ -23,19 +24,23 @@ neo4j25 over-accept 309454a88c60733b  # SyntaxError: Type mismatch: expected Int
 neo4j25 over-accept 3144fc855752ceb5  # SyntaxError: Invalid input '2': expected an expression, ',', 'AS', 'GROUP BY', 'ORDER BY', 'CALL', 'CREATE', 'LOAD CSV',… | RETURN 1 IS BEFORE 2
 neo4j25 over-accept 3416635851a47bcb  # SyntaxError: Cannot use index hint `USING INDEX SEEK n:A(x)` in this context: Must use the property `x`, that the hint i… | MATCH (n:A) USING INDEX SEEK n:A(x) RETURN n;
 neo4j25 over-accept 367b1262e0dc35fb  # SyntaxError: Type mismatch: expected Node or Relationship but was Boolean, Float, Integer, Number, Point, String, Durati… | MATCH (n) REMOVE n.m[$key]
+neo4j25 over-accept 3791616e75dcfd53  # SyntaxError: Invalid input 'datetime': expected '&', ',', ':', 'THEN' or '|' (line 1, column 63 (offset: 62)) | MATCH (e:Event) RETURN CASE e.startsAt WHEN IS BEFORE datetime('2026-10-05T11:00:00Z') THEN 'before' WHEN IS NOT SAME IN…
 neo4j25 over-accept 3847d2a03a857df2  # SyntaxError: Invalid input 'REPRESENTATION': expected an expression, 'ORDER BY', 'CALL', 'CREATE', 'LOAD CSV', 'DELETE',… | WITH 1 AS x WHERE x IS SAME REPRESENTATION (-1) RETURN x;
 neo4j25 over-accept 39851630240df4ab  # SyntaxError: Type mismatch: expected Integer but was Boolean (line 1, column 22 (offset: 21)) | RETURN range(true, 1, 1)
 neo4j25 over-accept 3cf56fe8f58619a6  # SyntaxError: Type mismatch: expected String but was Integer (line 1, column 21 (offset: 20)) | RETURN CASE 1 WHEN = 1 THEN 1 WHEN <> 2 THEN 2 WHEN =~ 'x' THEN 3 END AS x;
 neo4j25 over-accept 3e6cee503c57096d  # SyntaxError: Invalid input 'd': expected an expression, 'ORDER BY', 'CALL', 'CREATE', 'LOAD CSV', 'DELETE', 'DETACH', 'F… | WITH date() AS d WHERE d is not after d + duration('P1D') RETURN d
+neo4j25 over-accept 3ebae2fef26586e2  # SyntaxError: Invalid input 'INSTANT': expected an expression, ',', 'AS', 'GROUP BY', 'ORDER BY', 'CALL', 'CREATE', 'LOAD… | RETURN datetime('2020-01-01T12:00Z') IS SAME INSTANT datetime('2020-01-01T13:00+01:00') AS sameInstant, datetime('2020-0…
 neo4j25 over-accept 42ebbab45b718952  # SyntaxError: Type mismatch: expected Integer but was Map (line 1, column 25 (offset: 24)) | RETURN range(0, {end: 1}, 1)
 neo4j25 over-accept 4351e2b2c2bfab56  # SyntaxError: Type mismatch: expected Integer but was Float (line 1, column 25 (offset: 24)) | RETURN range(0, 0.0, 1)
 neo4j25 over-accept 43917d85fe7795f1  # SyntaxError: Type mismatch: list index must be given as Integer, but was Map (line 2, column 13 (offset: 64)) | WITH [1, 2, 3, 4, 5] AS list, {x: 3} AS idx RETURN list[idx]
 neo4j25 over-accept 45512ffd10965e13  # SyntaxError: Type mismatch: expected Integer but was List<Integer> (line 1, column 28 (offset: 27)) | RETURN range(0, 1, [1])
 neo4j25 over-accept 46a185ec1f6acfc8  # SyntaxError: Type mismatch: expected Integer but was Boolean (line 1, column 28 (offset: 27)) | RETURN range(0, 1, true)
+neo4j25 over-accept 4905f6b2468297b8  # SyntaxError: Invalid input 'datetime': expected '&', ',', ':', 'THEN' or '|' (line 1, column 63 (offset: 62)) | MATCH (e:Event) RETURN CASE e.startsAt WHEN IS BEFORE datetime('2026-10-05T11:00:00Z') THEN 'before' WHEN IS NOT SAME IN…
 neo4j25 over-accept 49ad149bf53d6b7c  # SyntaxError: Type mismatch: expected Integer but was Boolean (line 1, column 25 (offset: 24)) | RETURN range(0, true, 1)
 neo4j25 over-accept 4a5e682353721d10  # SyntaxError: Type mismatch: expected Integer but was Float (line 1, column 28 (offset: 27)) | RETURN range(0, 1, 1.1)
 neo4j25 over-accept 4bae0606095db311  # SyntaxError: Type mismatch: expected Vector but was List<Integer> (line 1, column 61 (offset: 60)) | RETURN vector([1, 2, 3], 3, INT8) AS v, vector_norm([1], MANHATTAN) AS n
 neo4j25 over-accept 50b7ad4c6c6b953b  # SyntaxError: 'distance' has been replaced by 'point.distance' (line 1, column 16 (offset: 15)) | RETURN distance(point({x: 1, y: 1}), point({x: 2, y: 2})) AS d
+neo4j25 over-accept 51ad3f25a97558ad  # SyntaxError: Invalid input 'INSTANT': expected an expression, ',', 'AS', 'GROUP BY', 'ORDER BY', 'CALL', 'CREATE', 'LOAD… | RETURN datetime('2020-01-01T12:00Z') IS SAME INSTANT datetime('2020-01-01T13:00+01:00') AS sameInstant, datetime('2020-0…
 neo4j25 over-accept 578010f31a3fbd17  # SyntaxError: Invalid input 'datetime': expected an expression, 'ORDER BY', 'CALL', 'CREATE', 'LOAD CSV', 'DELETE', 'DETA… | MATCH (e:Event) WHERE e.startsAt IS AFTER datetime('2026-10-05T11:00:00Z') RETURN e.name AS name
 neo4j25 over-accept 5a3ca47472adb73f  # SyntaxError: Query cannot conclude with USE GRAPH (must be a RETURN clause, a FINISH clause, an update clause, a unit su… | USE db;
 neo4j25 over-accept 5a91dddfab09044e  # SyntaxError: Type mismatch: expected Integer but was Float (line 1, column 22 (offset: 21)) | RETURN range(-1.1, 1, 1)
@@ -58,6 +63,7 @@ neo4j25 over-accept 8feb0c97f749045a  # SyntaxError: Type mismatch: expected Str
 neo4j25 over-accept 90838fb15b3e6be1  # SyntaxError: The start or end (or both) is required for a collection slice (line 1, column 34 (offset: 33)) | WITH [1, 2] AS l RETURN l[..] AS x;
 neo4j25 over-accept 90d673afe5183fa3  # SyntaxError: Variable `p` already declared (line 1, column 50 (offset: 49)) | MATCH p = (a) FOREACH (x IN [1] | CREATE p = (:A))
 neo4j25 over-accept 9f0402b14214fb6d  # SyntaxError: Type mismatch: expected Integer but was Map (line 1, column 22 (offset: 21)) | RETURN range({start: 0}, 1, 1)
+neo4j25 over-accept a577ae705ce06281  # SyntaxError: Invalid input 'datetime': expected an expression, ',', 'AS', 'GROUP BY', 'ORDER BY', 'CALL', 'CREATE', 'LOA… | RETURN date('2020-01-01') IS BEFORE datetime('2020-01-01T00:00Z') AS beforeMixedGroups, 1 IS NOT BEFORE 2 AS notBeforeNu…
 neo4j25 over-accept a9e0616a2ba83d96  # SyntaxError: Type mismatch: expected Vector but was List<Integer> (line 1, column 32 (offset: 31)) | RETURN vector_distance([1], [2], EUCLIDEAN) AS d
 neo4j25 over-accept ae1691156716c1ad  # SyntaxError: Type mismatch: expected Map but was Node (line 3, column 20 (offset: 90)) | MATCH (a {name: 'A'}), (b {name: 'B'}) MERGE (a)-[r:TYPE]->(b) ON MATCH SET r = a
 neo4j25 over-accept b06ce016ece9265d  # SyntaxError: Type mismatch: expected Integer but was String (line 1, column 28 (offset: 27)) | RETURN range(0, 1, 'xyz')
@@ -1001,6 +1007,7 @@ neo4j5 over-accept 065a3ffd268e7e12  # SyntaxError: In a WITH/RETURN with DISTIN
 neo4j5 over-accept 0734cf060d9a816a  # SyntaxError: Type mismatch: expected Integer but was Float (line 1, column 22 (offset: 21)) | RETURN range(-0.0, 1, 1)
 neo4j5 over-accept 07daf0f1ad0f9b0e  # SyntaxError: Type mismatch: expected Integer but was Boolean (line 1, column 22 (offset: 21)) | RETURN range(true, 1, 1), range(0, 1, 1.1), range(0, 'xyz', 1)
 neo4j5 over-accept 0886b015f238b68d  # SyntaxError: Variable `my key` not defined (line 1, column 45 (offset: 44)) | MATCH (n) RETURN property_exists(n, `my key`) AS e, property_exists(n, row) AS r
+neo4j5 over-accept 0ac022edd147c20e  # SyntaxError: Invalid input 'datetime': expected an expression, 'FOREACH', ',', 'AS', 'ORDER BY', 'CALL', 'CREATE', 'LOAD… | RETURN date('2020-01-01') IS BEFORE datetime('2020-01-01T00:00Z') AS beforeMixedGroups, 1 IS NOT BEFORE 2 AS notBeforeNu…
 neo4j5 over-accept 0b07a49361b4fb4a  # SyntaxError: Invalid input '2': expected an expression, 'FOREACH', ',', 'AS', 'ORDER BY', 'CALL', 'CREATE', 'LOAD CSV', … | RETURN 1 IS BEFORE 2;
 neo4j5 over-accept 0b4f36d303aab96d  # SyntaxError: Type mismatch: expected Integer but was Float (line 1, column 22 (offset: 21)) | RETURN range(1.1, 1, 1)
 neo4j5 over-accept 0c685e0c8e6cb779  # SyntaxError: Invalid input 'NEXT': expected 'FOREACH', ',', 'ORDER BY', 'CALL', 'CREATE', 'LOAD CSV', 'DELETE', 'DETACH'… | MATCH (n) RETURN n.x AS x NEXT RETURN x + 1 AS y
@@ -1041,6 +1048,7 @@ neo4j5 over-accept 327fb6d3065d58b9  # SyntaxError: Invalid input 'x': expected 
 neo4j5 over-accept 333dcb97270b9c9d  # SyntaxError: Invalid input 'FILTER': expected 'FOREACH', 'ALTER', 'ORDER BY', 'CALL', 'USING PERIODIC COMMIT', 'CREATE',… | FILTER true RETURN 1 AS y
 neo4j5 over-accept 3416635851a47bcb  # SyntaxError: Cannot use index hint `USING INDEX SEEK n:A(x)` in this context: Must use the property `x`, that the hint i… | MATCH (n:A) USING INDEX SEEK n:A(x) RETURN n;
 neo4j5 over-accept 367b1262e0dc35fb  # SyntaxError: Invalid input '[': expected an expression, 'FOREACH', ',', '.', 'ORDER BY', 'CALL', 'CREATE', 'LOAD CSV', '… | MATCH (n) REMOVE n.m[$key]
+neo4j5 over-accept 3791616e75dcfd53  # SyntaxError: Invalid input 'BEFORE': expected an expression, ',', 'NFC', 'NFD', 'NFKC', 'NFKD', 'NORMALIZED', 'NOT', 'NU… | MATCH (e:Event) RETURN CASE e.startsAt WHEN IS BEFORE datetime('2026-10-05T11:00:00Z') THEN 'before' WHEN IS NOT SAME IN…
 neo4j5 over-accept 3847d2a03a857df2  # SyntaxError: Invalid input 'REPRESENTATION': expected an expression, 'FOREACH', 'ORDER BY', 'CALL', 'CREATE', 'LOAD CSV'… | WITH 1 AS x WHERE x IS SAME REPRESENTATION (-1) RETURN x;
 neo4j5 over-accept 39851630240df4ab  # SyntaxError: Type mismatch: expected Integer but was Boolean (line 1, column 22 (offset: 21)) | RETURN range(true, 1, 1)
 neo4j5 over-accept 3a197f868acff0ba  # SyntaxError: Invalid input '{': expected 'FOREACH', 'ALTER', 'ORDER BY', 'CALL', 'USING PERIODIC COMMIT', 'CREATE', 'LOA… | { MATCH (n) RETURN n };
@@ -1049,6 +1057,7 @@ neo4j5 over-accept 3b8536dc9f9f9c0b  # SyntaxError: Invalid input 'LET': expecte
 neo4j5 over-accept 3cf56fe8f58619a6  # SyntaxError: Type mismatch: expected String but was Integer (line 1, column 21 (offset: 20)) | RETURN CASE 1 WHEN = 1 THEN 1 WHEN <> 2 THEN 2 WHEN =~ 'x' THEN 3 END AS x;
 neo4j5 over-accept 3d6bba172038f163  # SyntaxError: Invalid input 'A': expected '::', 'NFC', 'NFD', 'NFKC', 'NFKD', 'NORMALIZED', 'NULL' or 'TYPED' (line 1, co… | MATCH (n) WHERE n IS NOT A&!(B) RETURN n;
 neo4j5 over-accept 3e6cee503c57096d  # SyntaxError: Invalid input 'after': expected '::', 'NFC', 'NFD', 'NFKC', 'NFKD', 'NORMALIZED', 'NULL' or 'TYPED' (line 1… | WITH date() AS d WHERE d is not after d + duration('P1D') RETURN d
+neo4j5 over-accept 3ebae2fef26586e2  # SyntaxError: Invalid input 'INSTANT': expected an expression, 'FOREACH', ',', 'AS', 'ORDER BY', 'CALL', 'CREATE', 'LOAD … | RETURN datetime('2020-01-01T12:00Z') IS SAME INSTANT datetime('2020-01-01T13:00+01:00') AS sameInstant, datetime('2020-0…
 neo4j5 over-accept 3f37dd9f229e63ae  # SyntaxError: Invalid input 'LET': expected a graph pattern, 'FOREACH', ',', 'ORDER BY', 'CALL', 'CREATE', 'LOAD CSV', 'D… | MATCH (n) LET x = n.a, y = 2 RETURN x, y;
 neo4j5 over-accept 42ebbab45b718952  # SyntaxError: Type mismatch: expected Integer but was Map (line 1, column 25 (offset: 24)) | RETURN range(0, {end: 1}, 1)
 neo4j5 over-accept 4351e2b2c2bfab56  # SyntaxError: Type mismatch: expected Integer but was Float (line 1, column 25 (offset: 24)) | RETURN range(0, 0.0, 1)
@@ -1059,6 +1068,7 @@ neo4j5 over-accept 4646271537aeff5e  # SyntaxError: Invalid input '''': expected
 neo4j5 over-accept 469a35cac29246fa  # SyntaxError: WITH is required between SET and MATCH (line 1, column 42 (offset: 41)) | MATCH (n) CALL (n) { SET n.x = 1 MATCH (m) RETURN m } RETURN m;
 neo4j5 over-accept 46a185ec1f6acfc8  # SyntaxError: Type mismatch: expected Integer but was Boolean (line 1, column 28 (offset: 27)) | RETURN range(0, 1, true)
 neo4j5 over-accept 46dcd2df416ccb9e  # SyntaxError: WITH is required between SET and CALL (line 1, column 31 (offset: 30)) | MATCH (b) SET b.x = 1 CALL { MATCH (z) RETURN z } RETURN z;
+neo4j5 over-accept 4905f6b2468297b8  # SyntaxError: Invalid input 'BEFORE': expected an expression, ',', 'NFC', 'NFD', 'NFKC', 'NFKD', 'NORMALIZED', 'NOT', 'NU… | MATCH (e:Event) RETURN CASE e.startsAt WHEN IS BEFORE datetime('2026-10-05T11:00:00Z') THEN 'before' WHEN IS NOT SAME IN…
 neo4j5 over-accept 49ad149bf53d6b7c  # SyntaxError: Type mismatch: expected Integer but was Boolean (line 1, column 25 (offset: 24)) | RETURN range(0, true, 1)
 neo4j5 over-accept 4a5e682353721d10  # SyntaxError: Type mismatch: expected Integer but was Float (line 1, column 28 (offset: 27)) | RETURN range(0, 1, 1.1)
 neo4j5 over-accept 4a698c1906290f67  # SyntaxError: Invalid input 'A': expected an expression, 'FOREACH', 'ORDER BY', 'CALL', 'CREATE', 'LOAD CSV', 'DELETE', '… | MATCH (n) WHERE n IS LABELED A RETURN n;
@@ -1068,6 +1078,7 @@ neo4j5 over-accept 4bae0606095db311  # SyntaxError: Variable `INT8` not defined 
 neo4j5 over-accept 4d48ebe78fb0b931  # SyntaxError: Invalid input 'GROUP': expected 'FOREACH', ',', 'ORDER BY', 'CALL', 'CREATE', 'LOAD CSV', 'DELETE', 'DETACH… | MATCH (n) RETURN count(*) AS c GROUP BY ()
 neo4j5 over-accept 4dedb8e8fc2712da  # SyntaxError: Invalid input 'GROUP': expected 'FOREACH', ',', 'ORDER BY', 'CALL', 'CREATE', 'LOAD CSV', 'DELETE', 'DETACH… | MATCH (n) WITH n.a AS a, count(*) AS c GROUP BY ALL RETURN a
 neo4j5 over-accept 50b7ad4c6c6b953b  # SyntaxError: 'distance' has been replaced by 'point.distance' (line 1, column 16 (offset: 15)) | RETURN distance(point({x: 1, y: 1}), point({x: 2, y: 2})) AS d
+neo4j5 over-accept 51ad3f25a97558ad  # SyntaxError: Invalid input 'INSTANT': expected an expression, 'FOREACH', ',', 'AS', 'ORDER BY', 'CALL', 'CREATE', 'LOAD … | RETURN datetime('2020-01-01T12:00Z') IS SAME INSTANT datetime('2020-01-01T13:00+01:00') AS sameInstant, datetime('2020-0…
 neo4j5 over-accept 51f95037b1877133  # SyntaxError: Invalid input 'TRAIL': expected '(', 'allShortestPaths' or 'shortestPath' (line 1, column 32 (offset: 31)) | MATCH p = ANY SHORTEST TRAIL PATHS (a)-[:R]->(b) RETURN p;
 neo4j5 over-accept 56b487d1294f1e2f  # SyntaxError: Invalid input 'IN': expected ':' (line 1, column 36 (offset: 35)) | WITH [1, 2] AS l RETURN {x IN l | toString(x): x * 2} AS m
 neo4j5 over-accept 57680f63e129b701  # SyntaxError: Invalid input ''{count(*)}'': expected an expression, 'FOREACH', ',', 'AS', 'ORDER BY', 'CALL', 'CREATE', '… | MATCH (n) RETURN s'{count(*)}' AS c, n.x AS x
@@ -1116,6 +1127,7 @@ neo4j5 over-accept 989343ded782c62e  # SyntaxError: Dynamic Label and Types are 
 neo4j5 over-accept 9a94abceec0c6f1a  # SyntaxError: Invalid input '{': expected 'FOREACH', 'ALTER', 'ORDER BY', 'CALL', 'USING PERIODIC COMMIT', 'CREATE', 'LOA… | { MATCH (n) RETURN n } UNION { MATCH (m) RETURN m AS n }
 neo4j5 over-accept 9f0402b14214fb6d  # SyntaxError: Type mismatch: expected Integer but was Map (line 1, column 22 (offset: 21)) | RETURN range({start: 0}, 1, 1)
 neo4j5 over-accept a2897515e3940ca4  # SyntaxError: Invalid input 'A': expected an expression, ',', 'NFC', 'NFD', 'NFKC', 'NFKD', 'NORMALIZED', 'NOT', 'NULL', … | MATCH (n) RETURN CASE n WHEN IS A&B THEN 1 END AS x;
+neo4j5 over-accept a577ae705ce06281  # SyntaxError: Invalid input 'datetime': expected an expression, 'FOREACH', ',', 'AS', 'ORDER BY', 'CALL', 'CREATE', 'LOAD… | RETURN date('2020-01-01') IS BEFORE datetime('2020-01-01T00:00Z') AS beforeMixedGroups, 1 IS NOT BEFORE 2 AS notBeforeNu…
 neo4j5 over-accept a6c87cf536126505  # SyntaxError: WITH is required between SET and CALL (line 1, column 38 (offset: 37)) | MATCH (n) WITH n SET n.x = 1 CALL db.foo();
 neo4j5 over-accept a6f27a3f710b1f24  # SyntaxError: Invalid input 'LET': expected 'FOREACH', 'ALTER', 'ORDER BY', 'CALL', 'USING PERIODIC COMMIT', 'CREATE', 'L… | LET x = 1 RETURN x
 neo4j5 over-accept a9e0616a2ba83d96  # SyntaxError: Variable `EUCLIDEAN` not defined (line 1, column 42 (offset: 41)) | RETURN vector_distance([1], [2], EUCLIDEAN) AS d

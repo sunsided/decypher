@@ -3929,28 +3929,20 @@ fn rt_chronological_comparison() {
     for (query, printed) in [
         ("RETURN 1 IS BEFORE 2", "RETURN 1 IS BEFORE 2;"),
         (
-            "RETURN date('2020-01-01') IS BEFORE datetime('2020-01-01T00:00Z') AS beforeMixedGroups, \
-             1 IS NOT BEFORE 2 AS notBeforeNumbers, \
-             1 IS NOT SAME INSTANT 2 AS notSameInstantNumbers",
-            "RETURN date('2020-01-01') IS BEFORE datetime('2020-01-01T00:00Z') AS beforeMixedGroups, \
-             1 IS NOT BEFORE 2 AS notBeforeNumbers, \
-             1 IS NOT SAME INSTANT 2 AS notSameInstantNumbers;",
+            "RETURN date('2020-01-01') IS BEFORE datetime('2020-01-01T00:00Z') AS beforeMixedGroups, 1 IS NOT BEFORE 2 AS notBeforeNumbers, 1 IS NOT SAME INSTANT 2 AS notSameInstantNumbers",
+            "RETURN date('2020-01-01') IS BEFORE datetime('2020-01-01T00:00Z') AS beforeMixedGroups, 1 IS NOT BEFORE 2 AS notBeforeNumbers, 1 IS NOT SAME INSTANT 2 AS notSameInstantNumbers;",
         ),
         (
-            "RETURN datetime('2020-01-01T12:00Z') IS SAME INSTANT datetime('2020-01-01T13:00+01:00') AS sameInstant, \
-             datetime('2020-01-01T12:00Z') IS SAME REPRESENTATION datetime('2020-01-01T13:00+01:00') AS sameRepresentation",
-            "RETURN datetime('2020-01-01T12:00Z') IS SAME INSTANT datetime('2020-01-01T13:00+01:00') AS sameInstant, \
-             datetime('2020-01-01T12:00Z') IS SAME REPRESENTATION datetime('2020-01-01T13:00+01:00') AS sameRepresentation;",
+            "RETURN datetime('2020-01-01T12:00Z') IS SAME INSTANT datetime('2020-01-01T13:00+01:00') AS sameInstant, datetime('2020-01-01T12:00Z') IS SAME REPRESENTATION datetime('2020-01-01T13:00+01:00') AS sameRepresentation",
+            "RETURN datetime('2020-01-01T12:00Z') IS SAME INSTANT datetime('2020-01-01T13:00+01:00') AS sameInstant, datetime('2020-01-01T12:00Z') IS SAME REPRESENTATION datetime('2020-01-01T13:00+01:00') AS sameRepresentation;",
         ),
         (
             "MATCH (e:Event) WHERE e.startsAt IS AFTER datetime('2026-10-05T11:00:00Z') RETURN e.name AS name",
             "MATCH (e:Event) WHERE e.startsAt IS AFTER datetime('2026-10-05T11:00:00Z') RETURN e.name AS name;",
         ),
         (
-            "MATCH (e:Event) RETURN CASE e.startsAt WHEN IS BEFORE datetime('2026-10-05T11:00:00Z') THEN 'before' \
-             WHEN IS NOT SAME INSTANT datetime('2026-10-05T11:00:00Z') THEN 'after' END AS position",
-            "MATCH (e:Event) RETURN CASE e.startsAt WHEN IS BEFORE datetime('2026-10-05T11:00:00Z') THEN 'before' \
-             WHEN IS NOT SAME INSTANT datetime('2026-10-05T11:00:00Z') THEN 'after' END AS position;",
+            "MATCH (e:Event) RETURN CASE e.startsAt WHEN IS BEFORE datetime('2026-10-05T11:00:00Z') THEN 'before' WHEN IS NOT SAME INSTANT datetime('2026-10-05T11:00:00Z') THEN 'after' END AS position",
+            "MATCH (e:Event) RETURN CASE e.startsAt WHEN IS BEFORE datetime('2026-10-05T11:00:00Z') THEN 'before' WHEN IS NOT SAME INSTANT datetime('2026-10-05T11:00:00Z') THEN 'after' END AS position;",
         ),
         (
             "WITH date() AS d WHERE d is not after d + duration('P1D') RETURN d",
