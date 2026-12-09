@@ -1958,7 +1958,8 @@ enum NamePosition {
 /// - [`NamePosition::Variable`]: the same, except the keywords that start a
 ///   clause (`starts_clause`: `ORDER`, `SKIP`, …), continue an expression
 ///   (`continues_expression`: `IS`, `CONTAINS`, …), or shape one (`CASE` …
-///   `END`, `NOT`, `DISTINCT`, `UNION`); `Inf`, `Infinity` and `NaN`,
+///   `END`, `NOT`, `DISTINCT`, `UNION`, and `ALL`, which `f(all)` reads as
+///   the modifier); `Inf`, `Infinity` and `NaN`,
 ///   which are floats; and the normal forms `NFC`, `NFD`, `NFKC` and `NFKD`,
 ///   which `normalize(s, NFC)` reads as such.
 /// - [`NamePosition::Name`]: no keyword, nor `Inf`, `Infinity`, `NaN`,
@@ -2002,6 +2003,7 @@ fn needs_backticks(name: &str, position: NamePosition) -> bool {
                             | SyntaxKind::KW_END
                             | SyntaxKind::KW_NOT
                             | SyntaxKind::KW_DISTINCT
+                            | SyntaxKind::KW_ALL
                             | SyntaxKind::KW_UNION
                     )))
                 || matches!(

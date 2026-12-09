@@ -2337,7 +2337,7 @@ fn rt_gql_clauses() {
         ),
         (
             "WITH 1 AS all RETURN all + 1 AS y;",
-            "WITH 1 AS all RETURN all + 1 AS y;",
+            "WITH 1 AS `all` RETURN `all` + 1 AS y;",
         ),
         (
             "WITH 1 AS filter RETURN filter;",
@@ -2345,15 +2345,15 @@ fn rt_gql_clauses() {
         ),
         (
             "WITH 1 AS all RETURN all ORDER BY all;",
-            "WITH 1 AS all RETURN all ORDER BY all;",
+            "WITH 1 AS `all` RETURN `all` ORDER BY `all`;",
         ),
         (
             "WITH 1 AS all RETURN all OFFSET 1;",
-            "WITH 1 AS all RETURN all SKIP 1;",
+            "WITH 1 AS `all` RETURN `all` SKIP 1;",
         ),
         (
             "WITH 1 AS all WITH all WHERE all > 0 RETURN all UNION RETURN 2 AS all;",
-            "WITH 1 AS all WITH all WHERE all > 0 RETURN all UNION RETURN 2 AS all;",
+            "WITH 1 AS `all` WITH `all` WHERE `all` > 0 RETURN `all` UNION RETURN 2 AS `all`;",
         ),
         (
             "MATCH (n) RETURN ALL NOT n.x AS a;",
@@ -2690,7 +2690,7 @@ fn rt_function_all_modifier() {
         ("RETURN count(ALL -1)", "RETURN count(ALL -1);"),
         (
             "WITH {x: 1} AS all RETURN count(all.x)",
-            "WITH {x: 1} AS all RETURN count(all.x);",
+            "WITH {x: 1} AS `all` RETURN count(all.x);",
         ),
         (
             "RETURN all(x IN [1] WHERE x > 0)",
@@ -2701,12 +2701,15 @@ fn rt_function_all_modifier() {
         check!(emitted == printed, "query: {query}");
         roundtrip(printed);
     }
-    check!(decypher::analyze("RETURN count(all + 1)").is_ok());
-    let err = decypher::analyze("RETURN count(all)").unwrap_err();
-    check!(
-        err.to_string().contains("takes 1 argument, but got 0"),
-        "got: {err}"
-    );
+    #[cfg(feature = "hir")]
+    {
+        check!(decypher::analyze("RETURN count(all + 1)").is_ok());
+        let err = decypher::analyze("RETURN count(all)").unwrap_err();
+        check!(
+            err.to_string().contains("takes 1 argument, but got 0"),
+            "got: {err}"
+        );
+    }
 }
 
 /// Round-trip `rt string newline`: a quoted string may contain a line break.
@@ -3590,7 +3593,7 @@ fn rt_clause_keyword_reproducers() {
         ),
         (
             "WITH 1 AS all RETURN all NEXT RETURN 1 AS y",
-            "WITH 1 AS all RETURN all NEXT RETURN 1 AS y;",
+            "WITH 1 AS `all` RETURN `all` NEXT RETURN 1 AS y;",
         ),
         (
             "MATCH (from) REMOVE from:Person RETURN from",
