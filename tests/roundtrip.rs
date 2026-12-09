@@ -4092,3 +4092,62 @@ fn rt_order_skip_limit_as_names() {
     check!(decypher::parse("WITH 1 AS skip RETURN skip 1").is_err());
     check!(decypher::parse("WITH 1 AS limit RETURN limit $n").is_err());
 }
+
+/// Round-trip `rt show executable by`: `SHOW FUNCTIONS` and `SHOW
+/// PROCEDURES` take Neo4j's `EXECUTABLE [BY (CURRENT USER | name)]`.
+///
+/// Unit: `ToCypher::to_cypher` / `parse`
+/// Precondition: `EXECUTABLE` alone, `BY CURRENT USER`, `BY` a user name, a
+///               user named `current`, and a `YIELD` after it.
+/// Expectation: Each prints as written, keeps its filter in the `ShowKind`
+///              and round-trips. `BY` without a user name is an error.
+#[test]
+fn rt_show_executable_by() {
+    use decypher::ast::QueryBody;
+    use decypher::ast::schema::{Show, ShowExecutable, ShowKind};
+    // The filter as text: `EXECUTABLE`, `CURRENT USER` or the user name.
+    let filter = |e: &ShowExecutable| match e {
+        ShowExecutable::Executable => "EXECUTABLE".to_owned(),
+        ShowExecutable::ByCurrentUser => "CURRENT USER".to_owned(),
+        ShowExecutable::ByUser(user) => user.name.clone(),
+    };
+    for (query, expected) in [
+        ("SHOW FUNCTIONS EXECUTABLE BY CURRENT USER;", "CURRENT USER"),
+        ("SHOW FUNCTIONS EXECUTABLE;", "EXECUTABLE"),
+        ("SHOW PROCEDURES EXECUTABLE BY jake;", "jake"),
+        ("SHOW FUNCTIONS EXECUTABLE BY current;", "current"),
+        (
+            "SHOW FUNCTIONS EXECUTABLE BY CURRENT USER YIELD name, category;",
+            "CURRENT USER",
+        ),
+        (
+            "SHOW PROCEDURES EXECUTABLE YIELD name WHERE name = 'x';",
+            "EXECUTABLE",
+        ),
+    ] {
+        let parsed = decypher::parse(query).unwrap();
+        let [
+            decypher::ast::Statement {
+                body: QueryBody::Show(Show { kind, .. }),
+                ..
+            },
+        ] = parsed.statements.as_slice()
+        else {
+            panic!("not a SHOW command: {query}");
+        };
+        let (ShowKind::Functions(Some(executable)) | ShowKind::Procedures(Some(executable))) = kind
+        else {
+            panic!("no EXECUTABLE filter: {query}");
+        };
+        check!(filter(executable) == expected, "query: {query}");
+        check!(parsed.to_cypher() == query, "query: {query}");
+        roundtrip(query);
+    }
+    for query in [
+        "SHOW FUNCTIONS EXECUTABLE BY",
+        "SHOW FUNCTIONS EXECUTABLE BY $u",
+        "SHOW FUNCTIONS EXECUTABLE BY a.b",
+    ] {
+        check!(decypher::parse(query).is_err(), "query: {query}");
+    }
+}

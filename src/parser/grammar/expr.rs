@@ -5181,15 +5181,19 @@ fn parse_show_clause(p: &mut Parser) {
     p.builder.finish_node();
 }
 
+/// What a `SHOW` command shows, in a `SHOW_KIND` node: the kind keyword and
+/// what belongs to it (a database name, `EXECUTABLE BY …`).
 fn parse_show_kind(p: &mut Parser) {
     p.start_node(SyntaxKind::SHOW_KIND);
-    if p.at(SyntaxKind::KW_INDEX)
+    if p.at_keyword(SyntaxKind::KW_PROCEDURES) || p.at_keyword(SyntaxKind::KW_FUNCTIONS) {
+        p.bump();
+        p.skip_trivia();
+        parse_show_executable_by(p);
+    } else if p.at(SyntaxKind::KW_INDEX)
         || p.at(SyntaxKind::KW_INDEXES)
         || p.at(SyntaxKind::KW_CONSTRAINT)
         || p.at(SyntaxKind::KW_CONSTRAINTS)
         || p.at_keyword(SyntaxKind::KW_DATABASES)
-        || p.at_keyword(SyntaxKind::KW_PROCEDURES)
-        || p.at_keyword(SyntaxKind::KW_FUNCTIONS)
         || p.at_keyword(SyntaxKind::KW_TYPES)
     {
         p.bump();
@@ -5241,6 +5245,42 @@ fn parse_show_kind(p: &mut Parser) {
         p.error_here(&[Expected::Category(Cow::Borrowed("what to show"))]);
     }
     p.builder.finish_node();
+}
+
+/// The optional `EXECUTABLE [BY (CURRENT USER | name)]` of `SHOW FUNCTIONS`
+/// and `SHOW PROCEDURES` (Neo4j's `executableBy`). `BY CURRENT` without
+/// `USER` names a user called `CURRENT`, as in Neo4j. The user name is a
+/// `SYMBOLIC_NAME` node.
+fn parse_show_executable_by(p: &mut Parser) {
+    if !p.at_bare_word("EXECUTABLE") {
+        return;
+    }
+
+    p.bump();
+    p.skip_trivia();
+    if !p.eat(SyntaxKind::KW_BY) {
+        return;
+    }
+
+    p.skip_trivia();
+    let current_user = p.at_bare_word("CURRENT")
+        && peek_texts(p, 1)
+            .first()
+            .is_some_and(|word| word.eq_ignore_ascii_case("USER"));
+    if current_user {
+        p.bump();
+        p.skip_trivia();
+        p.bump(); // USER
+    } else if at_name(p) {
+        p.start_node(SyntaxKind::SYMBOLIC_NAME);
+        p.bump();
+        p.builder.finish_node();
+    } else {
+        p.error_here(&[
+            Expected::Category(Cow::Borrowed("a user name")),
+            Expected::Keyword(Cow::Borrowed("CURRENT USER")),
+        ]);
+    }
 }
 
 fn parse_show_yield(p: &mut Parser) {
