@@ -4222,3 +4222,88 @@ fn rt_subpath_variable() {
         check!(decypher::analyze(query).is_err(), "query: {query}");
     }
 }
+
+/// Round-trip `rt show yield order by`: the `YIELD` of a `SHOW` command takes
+/// `ORDER BY`, `SKIP` / `OFFSET` and `LIMIT`, then `WHERE` (Neo4j's
+/// `yieldClause`).
+///
+/// Unit: `ToCypher::to_cypher` / `parse`
+/// Precondition: Each of the three alone, all of them with `WHERE`, each
+///               after `YIELD *` (Neo4j 5.26 and 2026.x accept those), and
+///               before a `RETURN` with its own `ORDER BY`.
+/// Expectation: Each prints as written (`OFFSET` as `SKIP`), fills exactly
+///              the `Show` fields it names and round-trips. `WHERE` before `ORDER BY`
+///              and `LIMIT` before `SKIP` are errors, as in Neo4j.
+#[test]
+fn rt_show_yield_order_by() {
+    use decypher::ast::QueryBody;
+    use decypher::ast::schema::Show;
+    // Each case names which of `order`, `skip` and `limit` it fills.
+    for (query, printed, (has_order, has_skip, has_limit)) in [
+        (
+            "SHOW CONSTRAINTS YIELD name ORDER BY name",
+            "SHOW CONSTRAINTS YIELD name ORDER BY name;",
+            (true, false, false),
+        ),
+        (
+            "SHOW INDEXES YIELD name, type ORDER BY name DESC, type SKIP 1 LIMIT 2 WHERE name <> 'x'",
+            "SHOW INDEXES YIELD name, type ORDER BY name DESC, type SKIP 1 LIMIT 2 WHERE name <> 'x';",
+            (true, true, true),
+        ),
+        (
+            "SHOW INDEXES YIELD name OFFSET 1",
+            "SHOW INDEXES YIELD name SKIP 1;",
+            (false, true, false),
+        ),
+        (
+            "SHOW FUNCTIONS YIELD name LIMIT 3",
+            "SHOW FUNCTIONS YIELD name LIMIT 3;",
+            (false, false, true),
+        ),
+        (
+            "SHOW INDEXES YIELD * ORDER BY name",
+            "SHOW INDEXES YIELD * ORDER BY name;",
+            (true, false, false),
+        ),
+        (
+            "SHOW INDEXES YIELD * SKIP 1",
+            "SHOW INDEXES YIELD * SKIP 1;",
+            (false, true, false),
+        ),
+        (
+            "SHOW INDEXES YIELD * LIMIT 1",
+            "SHOW INDEXES YIELD * LIMIT 1;",
+            (false, false, true),
+        ),
+        (
+            "SHOW DATABASES YIELD name ORDER BY name SKIP 1 RETURN name ORDER BY name DESC",
+            "SHOW DATABASES YIELD name ORDER BY name SKIP 1 RETURN name ORDER BY name DESC;",
+            (true, true, false),
+        ),
+    ] {
+        let parsed = decypher::parse(query).unwrap();
+        let [
+            decypher::ast::Statement {
+                body:
+                    QueryBody::Show(Show {
+                        order, skip, limit, ..
+                    }),
+                ..
+            },
+        ] = parsed.statements.as_slice()
+        else {
+            panic!("not a SHOW command: {query}");
+        };
+        check!(order.is_some() == has_order, "query: {query}");
+        check!(skip.is_some() == has_skip, "query: {query}");
+        check!(limit.is_some() == has_limit, "query: {query}");
+        check!(parsed.to_cypher() == printed, "query: {query}");
+        roundtrip(printed);
+    }
+    for query in [
+        "SHOW INDEXES YIELD name WHERE name = 'x' ORDER BY name",
+        "SHOW INDEXES YIELD name LIMIT 1 SKIP 1",
+    ] {
+        check!(decypher::parse(query).is_err(), "query: {query}");
+    }
+}

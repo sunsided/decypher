@@ -3869,8 +3869,23 @@ fn build_show(c: ShowClause) -> Result<ast_c::Show> {
             }
         })
         .transpose()?;
-    let where_clause = c
-        .show_return()
+    let show_return = c.show_return();
+    let order = show_return
+        .as_ref()
+        .and_then(ShowReturn::order_by)
+        .map(build_order)
+        .transpose()?;
+    let skip = show_return
+        .as_ref()
+        .and_then(|sr| sr.skip()?.expr())
+        .map(|e| build_expression(e).map(Box::new))
+        .transpose()?;
+    let limit = show_return
+        .as_ref()
+        .and_then(|sr| sr.limit()?.expr())
+        .map(|e| build_expression(e).map(Box::new))
+        .transpose()?;
+    let where_clause = show_return
         .and_then(|sr| sr.where_expr())
         .or_else(|| c.where_expr())
         .map(build_expression)
@@ -3879,6 +3894,9 @@ fn build_show(c: ShowClause) -> Result<ast_c::Show> {
     Ok(ast_c::Show {
         kind,
         yield_items,
+        order,
+        skip,
+        limit,
         where_clause,
         return_clause: ret_clause,
         span: sp,

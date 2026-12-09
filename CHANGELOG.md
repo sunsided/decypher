@@ -32,6 +32,8 @@ are marked **Breaking** below.
   path counts as `u64`: `hir::pattern::QuantifiedPattern::{min, max}` and
   `RelationshipLength::Variable { min, max }` are `u64`, and
   `PathCount::Fixed` holds a `NonZeroU64` (#246).
+- **Breaking:** `ast::schema::Show` has new `order`, `skip` and `limit`
+  fields, the `ORDER BY`, `SKIP` and `LIMIT` after the `YIELD` items (#257).
 - **Breaking:** `ast::schema::ShowKind::Functions` and `Procedures` hold an
   `Option<ShowExecutable>`, the `EXECUTABLE [BY …]` filter (#257).
 
@@ -86,6 +88,9 @@ are marked **Breaking** below.
   `ALL` is the default of `DISTINCT`. As in Neo4j, it is the modifier also
   before a sign: `count(all + 1)` counts `+1`. A variable named `all` is
   printed with backticks, so that `f(all)` does not read back as `f()` (#256).
+- `SHOW … YIELD` takes `ORDER BY`, `SKIP` / `OFFSET` and `LIMIT` after its
+  items, before `WHERE` (`SHOW CONSTRAINTS YIELD name ORDER BY name`), as in
+  Neo4j; it failed with `expected RETURN after WITH` (#257).
 - `SHOW FUNCTIONS` and `SHOW PROCEDURES` take `EXECUTABLE`,
   `EXECUTABLE BY CURRENT USER` and `EXECUTABLE BY name`, as in Neo4j (#257).
 - `SHOW INDEXES`, `CONSTRAINTS`, `FUNCTIONS`, `PROCEDURES`, `DATABASES` and
