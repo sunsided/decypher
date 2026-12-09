@@ -2337,7 +2337,7 @@ fn rt_gql_clauses() {
         ),
         (
             "WITH 1 AS all RETURN all + 1 AS y;",
-            "WITH 1 AS all RETURN all + 1 AS y;",
+            "WITH 1 AS `all` RETURN `all` + 1 AS y;",
         ),
         (
             "WITH 1 AS filter RETURN filter;",
@@ -2345,15 +2345,15 @@ fn rt_gql_clauses() {
         ),
         (
             "WITH 1 AS all RETURN all ORDER BY all;",
-            "WITH 1 AS all RETURN all ORDER BY all;",
+            "WITH 1 AS `all` RETURN `all` ORDER BY `all`;",
         ),
         (
             "WITH 1 AS all RETURN all OFFSET 1;",
-            "WITH 1 AS all RETURN all SKIP 1;",
+            "WITH 1 AS `all` RETURN `all` SKIP 1;",
         ),
         (
             "WITH 1 AS all WITH all WHERE all > 0 RETURN all UNION RETURN 2 AS all;",
-            "WITH 1 AS all WITH all WHERE all > 0 RETURN all UNION RETURN 2 AS all;",
+            "WITH 1 AS `all` WITH `all` WHERE `all` > 0 RETURN `all` UNION RETURN 2 AS `all`;",
         ),
         (
             "MATCH (n) RETURN ALL NOT n.x AS a;",
@@ -2666,6 +2666,50 @@ fn map_comprehensions(query: &str) -> Vec<(String, String)> {
     let mut collector = MapComprehensions::default();
     collector.visit_query(&parsed);
     collector.0
+}
+
+/// Round-trip `rt function all modifier`: `ALL` before the arguments of a
+/// function is the default of `DISTINCT` (Cypher 25).
+///
+/// Unit: `ToCypher::to_cypher` / `parse` / `analyze`
+/// Precondition: `count(ALL n)`, a namespaced call with `ALL`, `all` before a
+///               sign, a property and `)`, and the `all(…)` quantifier.
+/// Expectation: Each prints as written and round-trips. As in Neo4j, `ALL` is
+///              the modifier where that parses: `count(all + 1)` counts `+1`
+///              and `count(all)` has no argument; `all.x` and `all(…)` keep
+///              their reading.
+#[test]
+fn rt_function_all_modifier() {
+    for (query, printed) in [
+        (
+            "MATCH (n) RETURN count(ALL n)",
+            "MATCH (n) RETURN count(ALL n);",
+        ),
+        ("RETURN ns.f(ALL 1, 2)", "RETURN ns.f(ALL 1, 2);"),
+        ("RETURN count(all + 1)", "RETURN count(all + 1);"),
+        ("RETURN count(ALL -1)", "RETURN count(ALL -1);"),
+        (
+            "WITH {x: 1} AS all RETURN count(all.x)",
+            "WITH {x: 1} AS `all` RETURN count(all.x);",
+        ),
+        (
+            "RETURN all(x IN [1] WHERE x > 0)",
+            "RETURN all(x IN [1] WHERE x > 0);",
+        ),
+    ] {
+        let emitted = decypher::parse(query).unwrap().to_cypher();
+        check!(emitted == printed, "query: {query}");
+        roundtrip(printed);
+    }
+    #[cfg(feature = "hir")]
+    {
+        check!(decypher::analyze("RETURN count(all + 1)").is_ok());
+        let err = decypher::analyze("RETURN count(all)").unwrap_err();
+        check!(
+            err.to_string().contains("takes 1 argument, but got 0"),
+            "got: {err}"
+        );
+    }
 }
 
 /// Round-trip `rt string newline`: a quoted string may contain a line break.
@@ -3549,7 +3593,7 @@ fn rt_clause_keyword_reproducers() {
         ),
         (
             "WITH 1 AS all RETURN all NEXT RETURN 1 AS y",
-            "WITH 1 AS all RETURN all NEXT RETURN 1 AS y;",
+            "WITH 1 AS `all` RETURN `all` NEXT RETURN 1 AS y;",
         ),
         (
             "MATCH (from) REMOVE from:Person RETURN from",
