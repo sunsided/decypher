@@ -2991,7 +2991,14 @@ fn parse_order_skip_limit_clause(p: &mut Parser) {
 /// its expression (`RETURN all ORDER BY …`, `RETURN all NEXT …`,
 /// `RETURN all AND x`), so an `ALL` before it is a name, not the modifier.
 fn ends_projection_item(next: &Parser) -> bool {
-    next.is_clause_start()
+    // `ORDER`, `SKIP` and `LIMIT` without `BY` or a count are names
+    // (`RETURN ALL order`).
+    let order_skip_limit = matches!(
+        next.current_kind(),
+        SyntaxKind::KW_ORDER | SyntaxKind::KW_SKIP | SyntaxKind::KW_LIMIT
+    );
+    (next.is_clause_start() && !order_skip_limit)
+        || at_order_skip_limit(next)
         || at_query_end(next)
         // `GROUP BY` (Cypher 25) ends the items without starting a clause.
         || next.at_bare_word("GROUP")

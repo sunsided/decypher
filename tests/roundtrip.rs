@@ -4042,6 +4042,10 @@ fn rt_order_skip_limit_as_names() {
             "WITH 1 AS `limit` WITH `limit` RETURN `limit` LIMIT 1;",
         ),
         (
+            "WITH 1 AS order RETURN ALL order",
+            "WITH 1 AS `order` RETURN `order`;",
+        ),
+        (
             "UNWIND [1] AS order RETURN DISTINCT order",
             "UNWIND [1] AS `order` RETURN DISTINCT `order`;",
         ),

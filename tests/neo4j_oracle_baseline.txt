@@ -1006,6 +1006,7 @@ neo4j5 over-accept 17eff6a94b98badf  # SyntaxError: Invalid input '|': expected 
 neo4j5 over-accept 193963f9dfb664e2  # SyntaxError: Invalid input 'WITH': expected 'OPTIONS' or <EOF> (line 1, column 50 (offset: 49)) | CREATE VECTOR INDEX i FOR (n:A) ON (n.e) WITH [n.p];
 neo4j5 over-accept 1b48bb6fb8b04d72  # SyntaxError: Parameter maps cannot be used in `MATCH` patterns (use a literal map instead, e.g. `{id: $p.id}`) (line 1, … | MATCH (WHERE $p) RETURN 1 AS x;
 neo4j5 over-accept 1c665b0bcb41ece8  # SyntaxError: Invalid input 'GROUP': expected 'FOREACH', ',', 'ORDER BY', 'CALL', 'CREATE', 'LOAD CSV', 'DELETE', 'DETACH… | MATCH (n) RETURN n.a AS a, COUNT(*) AS c GROUP BY a;
+neo4j5 over-accept 1c6deb70dd4d4243  # SyntaxError: Invalid input '': expected 'BY' (line 1, column 41 (offset: 40)) | WITH 1 AS order RETURN ALL order
 neo4j5 over-accept 1ccc13af3bd3350c  # SyntaxError: Invalid input '{': expected a database name, '(', 'FOREACH', '.', 'ALTER', 'ORDER BY', 'CALL', 'CREATE', 'L… | USE g { MATCH (n) RETURN n };
 neo4j5 over-accept 1f0603b347b38109  # SyntaxError: WITH is required between CREATE and MATCH (line 1, column 22 (offset: 21)) | CREATE (a:A) MATCH (b) RETURN b;
 neo4j5 over-accept 20715b3162f748d1  # SyntaxError: Type mismatch: expected Integer but was Float (line 1, column 22 (offset: 21)) | RETURN range(0.0, 1, 1)
