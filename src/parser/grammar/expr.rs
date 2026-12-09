@@ -5132,6 +5132,9 @@ fn parse_show_kind(p: &mut Parser) {
     p.builder.finish_node();
 }
 
+/// The items after a `SHOW` command's `YIELD`, then `ORDER BY`, `SKIP` /
+/// `OFFSET`, `LIMIT` and `WHERE`, in that order (Neo4j's `yieldClause`), in
+/// a `SHOW_RETURN` node.
 fn parse_show_yield(p: &mut Parser) {
     p.start_node(SyntaxKind::SHOW_RETURN);
     if p.at(SyntaxKind::STAR) {
@@ -5146,6 +5149,9 @@ fn parse_show_yield(p: &mut Parser) {
         }
     }
     p.skip_trivia();
+    // shortcut: SKIP and LIMIT take any expression, as Neo4j 2026.x does
+    // before a RETURN; Neo4j 5 takes only an integer literal here.
+    parse_order_skip_limit(p);
     // Optional WHERE
     if p.at(SyntaxKind::KW_WHERE) {
         p.bump();

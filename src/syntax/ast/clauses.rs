@@ -2,7 +2,7 @@ use crate::syntax::{SyntaxKind, SyntaxNode, SyntaxToken};
 
 use super::expressions::Expression;
 use super::patterns::Pattern;
-use super::projection::ProjectionBody;
+use super::projection::{LimitClause, OrderBy, ProjectionBody, SkipClause};
 use super::support::{AstChildren, child, child_token, children};
 use super::traits::AstNode;
 
@@ -1036,6 +1036,21 @@ impl ShowReturn {
 
     pub fn yield_items(&self) -> AstChildren<YieldItem> {
         children(&self.0)
+    }
+
+    /// The `ORDER BY` after the `YIELD` items.
+    pub fn order_by(&self) -> Option<OrderBy> {
+        child(&self.0)
+    }
+
+    /// The `SKIP` or `OFFSET` after the `YIELD` items.
+    pub fn skip(&self) -> Option<SkipClause> {
+        child(&self.0)
+    }
+
+    /// The `LIMIT` after the `YIELD` items.
+    pub fn limit(&self) -> Option<LimitClause> {
+        child(&self.0)
     }
 
     pub fn where_expr(&self) -> Option<Expression> {

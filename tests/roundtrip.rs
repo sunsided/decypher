@@ -3883,3 +3883,71 @@ fn rt_extended_when_type_test_forms() {
         roundtrip(expected);
     }
 }
+
+/// Round-trip `rt show yield order by`: the `YIELD` of a `SHOW` command takes
+/// `ORDER BY`, `SKIP` / `OFFSET` and `LIMIT`, then `WHERE` (Neo4j's
+/// `yieldClause`).
+///
+/// Unit: `ToCypher::to_cypher` / `parse`
+/// Precondition: Each of the three alone, all of them with `WHERE`, after
+///               `YIELD *`, and before a `RETURN` with its own `ORDER BY`.
+/// Expectation: Each prints as written (`OFFSET` as `SKIP`), keeps the
+///              parts in `Show` and round-trips. `WHERE` before `ORDER BY`
+///              and `LIMIT` before `SKIP` are errors, as in Neo4j.
+#[test]
+fn rt_show_yield_order_by() {
+    use decypher::ast::QueryBody;
+    use decypher::ast::schema::Show;
+    for (query, printed) in [
+        (
+            "SHOW CONSTRAINTS YIELD name ORDER BY name",
+            "SHOW CONSTRAINTS YIELD name ORDER BY name;",
+        ),
+        (
+            "SHOW INDEXES YIELD name, type ORDER BY name DESC, type SKIP 1 LIMIT 2 WHERE name <> 'x'",
+            "SHOW INDEXES YIELD name, type ORDER BY name DESC, type SKIP 1 LIMIT 2 WHERE name <> 'x';",
+        ),
+        (
+            "SHOW INDEXES YIELD name OFFSET 1",
+            "SHOW INDEXES YIELD name SKIP 1;",
+        ),
+        (
+            "SHOW FUNCTIONS YIELD name LIMIT 3",
+            "SHOW FUNCTIONS YIELD name LIMIT 3;",
+        ),
+        (
+            "SHOW INDEXES YIELD * ORDER BY name",
+            "SHOW INDEXES YIELD * ORDER BY name;",
+        ),
+        (
+            "SHOW DATABASES YIELD name ORDER BY name SKIP 1 RETURN name ORDER BY name DESC",
+            "SHOW DATABASES YIELD name ORDER BY name SKIP 1 RETURN name ORDER BY name DESC;",
+        ),
+    ] {
+        let parsed = decypher::parse(query).unwrap();
+        let [
+            decypher::ast::Statement {
+                body:
+                    QueryBody::Show(Show {
+                        order, skip, limit, ..
+                    }),
+                ..
+            },
+        ] = parsed.statements.as_slice()
+        else {
+            panic!("not a SHOW command: {query}");
+        };
+        check!(
+            order.is_some() || skip.is_some() || limit.is_some(),
+            "query: {query}"
+        );
+        check!(parsed.to_cypher() == printed, "query: {query}");
+        roundtrip(printed);
+    }
+    for query in [
+        "SHOW INDEXES YIELD name WHERE name = 'x' ORDER BY name",
+        "SHOW INDEXES YIELD name LIMIT 1 SKIP 1",
+    ] {
+        check!(decypher::parse(query).is_err(), "query: {query}");
+    }
+}

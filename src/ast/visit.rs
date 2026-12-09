@@ -2671,6 +2671,15 @@ pub fn walk_show<'ast, V: Visit<'ast>>(v: &mut V, node: &'ast Show) {
     if let Some(ys) = &node.yield_items {
         v.visit_show_yield_spec(ys);
     }
+    if let Some(order) = &node.order {
+        v.visit_order(order);
+    }
+    if let Some(skip) = &node.skip {
+        v.visit_expression(skip);
+    }
+    if let Some(limit) = &node.limit {
+        v.visit_expression(limit);
+    }
     if let Some(wc) = &node.where_clause {
         v.visit_expression(wc);
     }
@@ -2875,6 +2884,15 @@ pub fn walk_show_mut<V: VisitMut>(v: &mut V, node: &mut Show) {
     }
     if let Some(ys) = &mut node.yield_items {
         v.visit_show_yield_spec_mut(ys);
+    }
+    if let Some(order) = &mut node.order {
+        v.visit_order(order);
+    }
+    if let Some(skip) = &mut node.skip {
+        v.visit_expression(skip);
+    }
+    if let Some(limit) = &mut node.limit {
+        v.visit_expression(limit);
     }
     if let Some(wc) = &mut node.where_clause {
         v.visit_expression(wc);

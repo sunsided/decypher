@@ -2410,6 +2410,18 @@ impl ToCypher for Show {
                 }
             }
         }
+        if let Some(order) = &self.order {
+            write!(w, " ")?;
+            order.write_cypher(w)?;
+        }
+        if let Some(skip) = &self.skip {
+            write!(w, " SKIP ")?;
+            skip.write_cypher(w)?;
+        }
+        if let Some(limit) = &self.limit {
+            write!(w, " LIMIT ")?;
+            limit.write_cypher(w)?;
+        }
         if let Some(wc) = &self.where_clause {
             write!(w, " WHERE ")?;
             wc.write_cypher(w)?;
