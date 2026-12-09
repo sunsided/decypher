@@ -668,6 +668,7 @@ impl<'a> TypeChecker<'a> {
             | Expression::IsNull { .. }
             | Expression::IsNormalized { .. }
             | Expression::IsTyped { .. }
+            | Expression::Chronological { .. }
             | Expression::All(_)
             | Expression::Any(_)
             | Expression::None(_)

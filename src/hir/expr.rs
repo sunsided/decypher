@@ -195,6 +195,17 @@ pub enum ExprKind {
         /// The normal form, or `None` for the default (NFC).
         form: Option<crate::ast::expr::NormalForm>,
     },
+    /// `lhs IS [NOT] BEFORE rhs` and the other chronological comparisons.
+    Chronological {
+        /// The left-hand temporal operand.
+        lhs: ExprId,
+        /// The comparison.
+        op: crate::ast::expr::ChronologicalOperator,
+        /// `true` for `IS NOT …`.
+        negated: bool,
+        /// The right-hand temporal operand.
+        rhs: ExprId,
+    },
     /// `IS [NOT] :: <type>` type predicate.
     IsTyped {
         /// The expression whose type is tested.

@@ -5027,3 +5027,33 @@ fn subpath_variable_conflicts_are_reported() {
         "got: {sema}"
     );
 }
+
+/// A chronological comparison lowers to `ExprKind::Chronological` with its
+/// operator, negation and both operands (#257).
+///
+/// Unit: `analyze()` / `hir::lower`
+/// Precondition: `RETURN 1 IS NOT SAME INSTANT 2 AS x`.
+/// Expectation: The projected expression is `Chronological` with
+///              `SameInstant`, `negated` set, and the literals 1 and 2.
+#[test]
+fn analyze_chronological_comparison() {
+    use decypher::ast::expr::ChronologicalOperator;
+
+    let hir = analyze("RETURN 1 IS NOT SAME INSTANT 2 AS x").unwrap();
+    let project = find_project_operation(&hir.parts[0].operations);
+    let expr = hir.arenas.expressions.get(project.items[0].expression);
+    match &expr.kind {
+        ExprKind::Chronological {
+            lhs,
+            op,
+            negated,
+            rhs,
+        } => {
+            check!(*op == ChronologicalOperator::SameInstant);
+            check!(*negated);
+            assert_integer_literal(&hir, *lhs, 1);
+            assert_integer_literal(&hir, *rhs, 2);
+        }
+        other => panic!("expected a chronological comparison, got {other:?}"),
+    }
+}

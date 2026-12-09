@@ -215,6 +215,20 @@ pub enum Expression {
         /// Byte-offset span of the expression.
         span: Span,
     },
+    /// `lhs IS [NOT] BEFORE rhs`, `AFTER`, `SAME INSTANT` or `SAME
+    /// REPRESENTATION` (Cypher 25 chronological comparison).
+    Chronological {
+        /// The left-hand temporal operand.
+        lhs: Box<Expression>,
+        /// The comparison.
+        op: ChronologicalOperator,
+        /// `true` for `IS NOT …`.
+        negated: bool,
+        /// The right-hand temporal operand.
+        rhs: Box<Expression>,
+        /// Byte-offset span of the expression.
+        span: Span,
+    },
     /// `IS [NOT] :: <type>` / `IS [NOT] TYPED <type>` (GQL type predicate).
     IsTyped {
         /// The expression whose type is tested.
@@ -388,6 +402,32 @@ impl NormalForm {
             NormalForm::Nfd => "NFD",
             NormalForm::Nfkc => "NFKC",
             NormalForm::Nfkd => "NFKD",
+        }
+    }
+}
+
+/// The comparison of a chronological comparison, `IS [NOT] <op>`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize))]
+pub enum ChronologicalOperator {
+    /// `BEFORE`: the left instant is earlier.
+    Before,
+    /// `AFTER`: the left instant is later.
+    After,
+    /// `SAME INSTANT`: both denote the same instant.
+    SameInstant,
+    /// `SAME REPRESENTATION`: both have the same components and zone.
+    SameRepresentation,
+}
+
+impl ChronologicalOperator {
+    /// The keyword spelling (`BEFORE`, `SAME INSTANT`, …).
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ChronologicalOperator::Before => "BEFORE",
+            ChronologicalOperator::After => "AFTER",
+            ChronologicalOperator::SameInstant => "SAME INSTANT",
+            ChronologicalOperator::SameRepresentation => "SAME REPRESENTATION",
         }
     }
 }
@@ -710,7 +750,8 @@ impl Expression {
             Expression::In { span, .. } => *span,
             Expression::IsNull { span, .. }
             | Expression::IsNormalized { span, .. }
-            | Expression::IsTyped { span, .. } => *span,
+            | Expression::IsTyped { span, .. }
+            | Expression::Chronological { span, .. } => *span,
             Expression::FunctionCall(fc) => fc.span,
             Expression::Trim { span, .. } => *span,
             Expression::Normalize { span, .. } => *span,

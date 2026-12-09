@@ -35,6 +35,7 @@ use crate::ast::query::*;
 use crate::ast::schema::*;
 use crate::parser::grammar::expr::{
     Prec, continues_expression, keyword_can_be_name, keyword_starts_call,
+    text_starts_chronological_operand,
 };
 use crate::parser::lexer::keyword_kind;
 use crate::parser::starts_clause;
@@ -1304,6 +1305,21 @@ impl ToCypher for Expression {
                     write!(w, "{} ", form.as_str())?;
                 }
                 write!(w, "NORMALIZED")
+            }
+            Expression::Chronological {
+                lhs,
+                op,
+                negated,
+                rhs,
+                ..
+            } => {
+                write_left(lhs, Prec::PREDICATE, w)?;
+                write!(w, " IS ")?;
+                if *negated {
+                    write!(w, "NOT ")?;
+                }
+                write!(w, "{} ", op.as_str())?;
+                write_chronological_operand(rhs, w)
             }
             Expression::IsTyped {
                 operand,
@@ -2671,6 +2687,18 @@ fn write_right(expr: &Expression, slot: Prec, w: &mut dyn fmt::Write) -> fmt::Re
     write_wrapped(expr, !fits_slot(expr, slot), w)
 }
 
+/// Writes the right operand of a chronological comparison. Unless it starts
+/// like an operand, `n IS BEFORE -1` would read as the label predicate
+/// `n IS BEFORE` minus one, so it goes in parentheses.
+fn write_chronological_operand(rhs: &Expression, w: &mut dyn fmt::Write) -> fmt::Result {
+    let text = rhs.to_cypher();
+    if fits_slot(rhs, Prec::ADD_SUB) && text_starts_chronological_operand(&text) {
+        write!(w, "{text}")
+    } else {
+        write!(w, "({text})")
+    }
+}
+
 /// The level of an infix operator. Every infix operator is
 /// left-associative, `^` included.
 fn binary_level(op: BinaryOperator) -> Prec {
@@ -2744,7 +2772,8 @@ fn level(expr: &Expression) -> Option<Prec> {
         Expression::In { .. }
         | Expression::IsNull { .. }
         | Expression::IsTyped { .. }
-        | Expression::IsNormalized { .. } => Some(Prec::PREDICATE),
+        | Expression::IsNormalized { .. }
+        | Expression::Chronological { .. } => Some(Prec::PREDICATE),
         Expression::NodeLabels { base, labels, .. } if labels_print_is(base, labels) => {
             Some(Prec::PREDICATE)
         }

@@ -2121,7 +2121,10 @@ fn finish_binary_expr(
             let form = tokens().find_map(|t| normal_form(t.text()));
             Ok(ast_c::Expression::IsNormalized {
                 operand: Box::new(lhs),
-                negated: tokens().any(|t| t.kind() == SyntaxKind::KW_NOT),
+                // Only a `NOT` between `IS` and the operator word negates.
+                negated: tokens()
+                    .take_while(|t| chronological_operator(t.text()).is_none())
+                    .any(|t| t.kind() == SyntaxKind::KW_NOT),
                 form,
                 span: sp,
             })
@@ -2311,6 +2314,7 @@ fn finish_binary_expr(
                     operators: vec![(ast_c::ComparisonOperator::EndsWith, Box::new(rhs))],
                     span: sp,
                 }),
+                Some(BinOp::Chronological) => build_chronological(&b, lhs, rhs, sp),
                 Some(BinOp::Contains) => Ok(ast_c::Expression::Comparison {
                     lhs: Box::new(lhs),
                     operators: vec![(ast_c::ComparisonOperator::Contains, Box::new(rhs))],
@@ -2807,6 +2811,43 @@ fn build_call(
         arguments: args,
         span: sp,
     }))
+}
+
+/// Builds `lhs IS [NOT] <op> rhs` from the `IS`, `NOT` and operator words
+/// of its `CHRONOLOGICAL_PREDICATE_EXPR`.
+fn build_chronological(
+    b: &BinaryExpr,
+    lhs: ast_c::Expression,
+    rhs: ast_c::Expression,
+    sp: Span,
+) -> Result<ast_c::Expression> {
+    let tokens = || {
+        b.syntax()
+            .children_with_tokens()
+            .filter_map(|el| el.into_token())
+    };
+    let op = tokens()
+        .find_map(|t| chronological_operator(t.text()))
+        .ok_or_else(|| internal("missing chronological operator", sp))?;
+    Ok(ast_c::Expression::Chronological {
+        lhs: Box::new(lhs),
+        op,
+        negated: tokens().any(|t| t.kind() == SyntaxKind::KW_NOT),
+        rhs: Box::new(rhs),
+        span: sp,
+    })
+}
+
+/// The chronological operator that the word `text` names, if any. `SAME`
+/// is skipped; the word after it decides.
+fn chronological_operator(text: &str) -> Option<ast_c::ChronologicalOperator> {
+    match text.to_ascii_uppercase().as_str() {
+        "BEFORE" => Some(ast_c::ChronologicalOperator::Before),
+        "AFTER" => Some(ast_c::ChronologicalOperator::After),
+        "INSTANT" => Some(ast_c::ChronologicalOperator::SameInstant),
+        "REPRESENTATION" => Some(ast_c::ChronologicalOperator::SameRepresentation),
+        _ => None,
+    }
 }
 
 /// The normal form a keyword names (`NFC`, `NFD`, `NFKC`, `NFKD`, in any case).

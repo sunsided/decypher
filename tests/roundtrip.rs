@@ -3087,6 +3087,30 @@ fn rt_precedence_without_parenthesized_nodes() {
             "RETURN (-9223372036854775808)[0] AS x",
             "RETURN (-9223372036854775808)[0] AS x;",
         ),
+        (
+            "RETURN n IS BEFORE (NOT m) AS x",
+            "RETURN n IS BEFORE (NOT m) AS x;",
+        ),
+        (
+            "RETURN a IS BEFORE (b AND c) AS x",
+            "RETURN a IS BEFORE (b AND c) AS x;",
+        ),
+        (
+            "RETURN a IS NOT AFTER (b IS NULL) AS x",
+            "RETURN a IS NOT AFTER (b IS NULL) AS x;",
+        ),
+        (
+            "RETURN a IS SAME INSTANT (b + c) AS x",
+            "RETURN a IS SAME INSTANT b + c AS x;",
+        ),
+        (
+            "RETURN a IS SAME REPRESENTATION (-1) AS x",
+            "RETURN a IS SAME REPRESENTATION (-1) AS x;",
+        ),
+        (
+            "RETURN (a IS BEFORE b) IS AFTER c AS x",
+            "RETURN a IS BEFORE b IS AFTER c AS x;",
+        ),
     ] {
         let ast = unparenthesized(query);
         let emitted = ast.to_cypher();
@@ -4305,5 +4329,101 @@ fn rt_show_yield_order_by() {
         "SHOW INDEXES YIELD name LIMIT 1 SKIP 1",
     ] {
         check!(decypher::parse(query).is_err(), "query: {query}");
+    }
+}
+
+/// Cypher 25's chronological comparisons `IS [NOT] BEFORE`, `AFTER`,
+/// `SAME INSTANT` and `SAME REPRESENTATION` parse at the level of
+/// `STARTS WITH`, with an additive right operand (#257). Without an operand,
+/// `n IS BEFORE` stays a label predicate, as in Neo4j 5.26 and 2026.10.
+///
+/// Unit: `ToCypher::to_cypher` / `parse` / `analyze`
+/// Precondition: The manual's listings, an extended `WHEN`, negation, an
+///               additive and a parenthesised operand, and the label forms.
+/// Expectation: Each prints as expected and round-trips; an operand that
+///              would read as a label (`-1`) is printed in parentheses.
+#[test]
+fn rt_chronological_comparison() {
+    for (query, printed) in [
+        ("RETURN 1 IS BEFORE 2", "RETURN 1 IS BEFORE 2;"),
+        (
+            "RETURN date('2020-01-01') IS BEFORE datetime('2020-01-01T00:00Z') AS beforeMixedGroups, 1 IS NOT BEFORE 2 AS notBeforeNumbers, 1 IS NOT SAME INSTANT 2 AS notSameInstantNumbers",
+            "RETURN date('2020-01-01') IS BEFORE datetime('2020-01-01T00:00Z') AS beforeMixedGroups, 1 IS NOT BEFORE 2 AS notBeforeNumbers, 1 IS NOT SAME INSTANT 2 AS notSameInstantNumbers;",
+        ),
+        (
+            "RETURN datetime('2020-01-01T12:00Z') IS SAME INSTANT datetime('2020-01-01T13:00+01:00') AS sameInstant, datetime('2020-01-01T12:00Z') IS SAME REPRESENTATION datetime('2020-01-01T13:00+01:00') AS sameRepresentation",
+            "RETURN datetime('2020-01-01T12:00Z') IS SAME INSTANT datetime('2020-01-01T13:00+01:00') AS sameInstant, datetime('2020-01-01T12:00Z') IS SAME REPRESENTATION datetime('2020-01-01T13:00+01:00') AS sameRepresentation;",
+        ),
+        (
+            "MATCH (e:Event) WHERE e.startsAt IS AFTER datetime('2026-10-05T11:00:00Z') RETURN e.name AS name",
+            "MATCH (e:Event) WHERE e.startsAt IS AFTER datetime('2026-10-05T11:00:00Z') RETURN e.name AS name;",
+        ),
+        (
+            "MATCH (e:Event) RETURN CASE e.startsAt WHEN IS BEFORE datetime('2026-10-05T11:00:00Z') THEN 'before' WHEN IS NOT SAME INSTANT datetime('2026-10-05T11:00:00Z') THEN 'after' END AS position",
+            "MATCH (e:Event) RETURN CASE e.startsAt WHEN IS BEFORE datetime('2026-10-05T11:00:00Z') THEN 'before' WHEN IS NOT SAME INSTANT datetime('2026-10-05T11:00:00Z') THEN 'after' END AS position;",
+        ),
+        (
+            "WITH date() AS d WHERE d is not after d + duration('P1D') RETURN d",
+            "WITH date() AS d WHERE d IS NOT AFTER d + duration('P1D') RETURN d;",
+        ),
+        (
+            "WITH date() AS d WHERE (d IS BEFORE d) = false AND NOT d IS AFTER d RETURN d",
+            "WITH date() AS d WHERE (d IS BEFORE d) = false AND NOT d IS AFTER d RETURN d;",
+        ),
+        (
+            "WITH 1 AS x WHERE x IS SAME REPRESENTATION -1 RETURN x",
+            "WITH 1 AS x WHERE x IS SAME REPRESENTATION (-1) RETURN x;",
+        ),
+        (
+            "MATCH (n) WHERE n IS BEFORE RETURN n",
+            "MATCH (n) WHERE n:BEFORE RETURN n;",
+        ),
+        (
+            "MATCH (n) WHERE n IS NOT AFTER RETURN n",
+            "MATCH (n) WHERE NOT n:AFTER RETURN n;",
+        ),
+        (
+            "MATCH (n) WHERE n IS SAME RETURN n",
+            "MATCH (n) WHERE n:SAME RETURN n;",
+        ),
+    ] {
+        let emitted = decypher::parse(query).unwrap().to_cypher();
+        check!(emitted == printed, "query: {query}");
+        roundtrip(printed);
+        #[cfg(feature = "hir")]
+        check!(decypher::analyze(query).is_ok(), "query: {query}");
+    }
+    #[cfg(feature = "hir")]
+    check!(decypher::analyze("RETURN 1 IS BEFORE x").is_err());
+}
+
+/// `SAME INSTANT` and `SAME REPRESENTATION` parse as comparisons outside an
+/// extended `WHEN`, and only a `NOT` right after `IS` negates one.
+///
+/// Unit: `parse` / `build_chronological`
+/// Precondition: `SAME` forms in `RETURN`, and a negated right operand with
+///               and without `IS NOT`.
+/// Expectation: Each is a `Chronological` with the operator and `negated`
+///              as written.
+#[test]
+fn chronological_comparison_operator_and_negation() {
+    use decypher::ast::expr::{ChronologicalOperator as Op, Expression};
+
+    for (query, want_op, want_negated) in [
+        ("RETURN x IS SAME INSTANT y", Op::SameInstant, false),
+        (
+            "RETURN 1 IS NOT SAME REPRESENTATION 2",
+            Op::SameRepresentation,
+            true,
+        ),
+        ("RETURN x IS BEFORE (NOT y)", Op::Before, false),
+        ("RETURN x IS NOT BEFORE (NOT y)", Op::Before, true),
+        ("RETURN x IS SAME INSTANT (NOT y)", Op::SameInstant, false),
+    ] {
+        let mut ast = parse(query).unwrap();
+        let Expression::Chronological { op, negated, .. } = first_return_item(&mut ast) else {
+            panic!("not chronological: {query}");
+        };
+        check!((*op, *negated) == (want_op, want_negated), "query: {query}");
     }
 }

@@ -67,6 +67,7 @@ impl AstNode for BinaryExpr {
                 | SyntaxKind::NULL_OP_EXPR
                 | SyntaxKind::NORMALIZED_PREDICATE_EXPR
                 | SyntaxKind::TYPE_PREDICATE_EXPR
+                | SyntaxKind::CHRONOLOGICAL_PREDICATE_EXPR
                 | SyntaxKind::PROPERTY_OR_LABELS_EXPR
         )
     }
@@ -163,6 +164,7 @@ impl BinaryExpr {
             }
             SyntaxKind::NORMALIZED_PREDICATE_EXPR => Some(BinOp::IsNormalized),
             SyntaxKind::TYPE_PREDICATE_EXPR => Some(BinOp::IsTyped),
+            SyntaxKind::CHRONOLOGICAL_PREDICATE_EXPR => Some(BinOp::Chronological),
             SyntaxKind::PROPERTY_OR_LABELS_EXPR => {
                 if child_token(&self.0, SyntaxKind::DOT).is_some() {
                     Some(BinOp::PropertyLookup)
@@ -235,6 +237,8 @@ pub enum BinOp {
     IsNormalized,
     /// `IS [NOT] :: <type>` / `IS [NOT] TYPED <type>`
     IsTyped,
+    /// `IS [NOT] BEFORE`, `AFTER`, `SAME INSTANT` or `SAME REPRESENTATION`
+    Chronological,
     Index,
     PropertyLookup,
     HasLabel,
