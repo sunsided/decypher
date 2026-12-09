@@ -2991,13 +2991,31 @@ fn parse_order_skip_limit_clause(p: &mut Parser) {
 /// its expression (`RETURN all ORDER BY …`, `RETURN all NEXT …`,
 /// `RETURN all AND x`), so an `ALL` before it is a name, not the modifier.
 fn ends_projection_item(next: &Parser) -> bool {
-    // `ORDER`, `SKIP` and `LIMIT` without `BY` or a count are names
-    // (`RETURN ALL order`).
-    let order_skip_limit = matches!(
-        next.current_kind(),
-        SyntaxKind::KW_ORDER | SyntaxKind::KW_SKIP | SyntaxKind::KW_LIMIT
-    );
-    (next.is_clause_start() && !order_skip_limit)
+    if next.at(SyntaxKind::KW_SKIP) || next.at(SyntaxKind::KW_LIMIT) {
+        return !is_whole_item(next);
+    }
+    ends_item_before(next)
+}
+
+/// Whether the `SKIP` or `LIMIT` at `next` is a whole projection item
+/// (`RETURN ALL skip`, `count(ALL limit)`). Then the token after it ends the
+/// item. Otherwise it starts the clause with its count, which can be any
+/// expression (`RETURN all LIMIT toInteger(1)`), as in Neo4j.
+fn is_whole_item(next: &Parser) -> bool {
+    let after = next.lookahead();
+    after.current_len() == 0
+        || matches!(
+            after.current_kind(),
+            SyntaxKind::SEMICOLON | SyntaxKind::COMMA | SyntaxKind::R_PAREN | SyntaxKind::R_BRACE
+        )
+        || ends_item_before(&after)
+}
+
+/// Whether the token at `next` ends a projection item before it, where
+/// `SKIP` and `LIMIT` always start their clause.
+fn ends_item_before(next: &Parser) -> bool {
+    // `ORDER` without `BY` is a name (`RETURN ALL order`).
+    (next.is_clause_start() && !next.at(SyntaxKind::KW_ORDER))
         || at_order_skip_limit(next)
         || at_query_end(next)
         // `GROUP BY` (Cypher 25) ends the items without starting a clause.
@@ -4055,6 +4073,8 @@ fn parse_order_skip_limit(p: &mut Parser) {
 /// Whether `ORDER BY`, `SKIP n` or `LIMIT n` starts at the cursor, where
 /// projection items are missing (`RETURN ORDER BY 1`). Without `BY` or a
 /// count, `order`, `skip` and `limit` are names (`RETURN order`), as in Neo4j.
+/// A name followed by a count (`RETURN skip 1`) is invalid in Neo4j too, so it
+/// is reported as a missing projection, where Neo4j reports the count.
 fn at_order_skip_limit(p: &Parser) -> bool {
     let next = p.peek_next_non_trivia();
     if p.at(SyntaxKind::KW_ORDER) {

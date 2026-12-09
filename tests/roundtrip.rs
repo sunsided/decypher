@@ -4010,9 +4010,10 @@ fn rt_vector_index_with_properties() {
 /// clause tail there (#257).
 ///
 /// Unit: `ToCypher::to_cypher` / `parse` / `analyze`
-/// Precondition: `order`, `skip` and `limit` as aliases and as the first
-///               projection item, with and without a following `ORDER BY`,
-///               `SKIP` or `LIMIT`.
+/// Precondition: `order`, `skip` and `limit` as aliases and as projection
+///               items, also after `ALL`, with and without a following
+///               `ORDER BY`, `SKIP` or `LIMIT`; `all` before `SKIP` or
+///               `LIMIT` with any count expression.
 /// Expectation: Each prints with the names in backticks and round-trips.
 #[test]
 fn rt_order_skip_limit_as_names() {
@@ -4046,6 +4047,36 @@ fn rt_order_skip_limit_as_names() {
             "WITH 1 AS `order` RETURN `order`;",
         ),
         (
+            "WITH 1 AS skip RETURN 1 AS x, skip",
+            "WITH 1 AS `skip` RETURN 1 AS x, `skip`;",
+        ),
+        (
+            "WITH 1 AS skip RETURN skip, 1",
+            "WITH 1 AS `skip` RETURN `skip`, 1;",
+        ),
+        ("RETURN 1 AS limit, $n", "RETURN 1 AS `limit`, $n;"),
+        ("RETURN 1 AS skip, 2", "RETURN 1 AS `skip`, 2;"),
+        (
+            "WITH 1 AS skip RETURN ALL skip",
+            "WITH 1 AS `skip` RETURN `skip`;",
+        ),
+        (
+            "WITH 1 AS limit RETURN ALL limit AS l",
+            "WITH 1 AS `limit` RETURN `limit` AS l;",
+        ),
+        (
+            "WITH 1 AS skip RETURN ALL skip SKIP 1",
+            "WITH 1 AS `skip` RETURN `skip` SKIP 1;",
+        ),
+        (
+            "WITH 1 AS all RETURN all SKIP 1",
+            "WITH 1 AS `all` RETURN `all` SKIP 1;",
+        ),
+        (
+            "WITH 1 AS all RETURN all LIMIT toInteger(1)",
+            "WITH 1 AS `all` RETURN `all` LIMIT toInteger(1);",
+        ),
+        (
             "UNWIND [1] AS order RETURN DISTINCT order",
             "UNWIND [1] AS `order` RETURN DISTINCT `order`;",
         ),
@@ -4058,4 +4089,6 @@ fn rt_order_skip_limit_as_names() {
     }
     check!(decypher::parse("RETURN ORDER BY 1").is_err());
     check!(decypher::parse("RETURN SKIP 1").is_err());
+    check!(decypher::parse("WITH 1 AS skip RETURN skip 1").is_err());
+    check!(decypher::parse("WITH 1 AS limit RETURN limit $n").is_err());
 }
