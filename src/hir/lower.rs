@@ -397,7 +397,8 @@ impl<'cfg> LoweringContext<'cfg> {
                 self.scope_stack.pop_scope();
                 self.scope_stack.pop_scope();
             }
-            QueryBody::SchemaCommand(_) | QueryBody::Show(_) | QueryBody::Use(_) => {
+            QueryBody::Show(show) => parts.push(self.lower_standalone_show(show)),
+            QueryBody::SchemaCommand(_) | QueryBody::Use(_) => {
                 // Unsupported for now
             }
         }
@@ -545,18 +546,31 @@ impl<'cfg> LoweringContext<'cfg> {
 
     fn lower_single_query(&mut self, sq: &SingleQuery) -> Vec<QueryPart> {
         match &sq.kind {
-            SingleQueryKind::SinglePart(sp) => self.lower_single_part_query(sp),
+            SingleQueryKind::SinglePart(sp) => {
+                self.lower_single_part_query(sp, sq.has_unmodelled_columns())
+            }
             SingleQueryKind::MultiPart(mp) => self.lower_multi_part_query(mp),
             SingleQueryKind::Block(block) => self.lower_next_statement(block),
         }
     }
 
-    fn lower_single_part_query(&mut self, sp: &SinglePartQuery) -> Vec<QueryPart> {
+    fn lower_single_part_query(
+        &mut self,
+        sp: &SinglePartQuery,
+        unmodelled_columns: bool,
+    ) -> Vec<QueryPart> {
         let mark = self.scope_stack.mark();
         let in_scope = self.scope_stack.push_scope(&mut self.arenas);
 
         self.lower_query_clauses(&sp.clauses);
-        let out_scope = self.lower_single_part_body(&sp.body);
+        // shortcut: the columns of a lone `SHOW` with `YIELD *` or without
+        // `YIELD` are not modelled, so its `RETURN` is not lowered (see
+        // `lower_show`).
+        let out_scope = if unmodelled_columns {
+            self.scope_stack.push_scope(&mut self.arenas)
+        } else {
+            self.lower_single_part_body(&sp.body)
+        };
 
         let part = QueryPart {
             input_scope: in_scope,
@@ -645,7 +659,9 @@ impl<'cfg> LoweringContext<'cfg> {
             ReadingClause::InQueryCall(i) => self.lower_in_query_call(i),
             ReadingClause::CallSubquery(c) => self.lower_call_subquery(c),
             ReadingClause::LoadCsv(l) => self.lower_load_csv(l),
-            ReadingClause::Show(sh) => self.lower_show(sh),
+            ReadingClause::Show(sh) => {
+                self.lower_show(sh);
+            }
         }
     }
 
@@ -772,27 +788,50 @@ impl<'cfg> LoweringContext<'cfg> {
         self.push_procedure_call(proc_op, i.yield_items.as_ref());
     }
 
-    /// Lowers a `SHOW … YIELD …` clause: binds its yielded columns, then
-    /// sorts, pages and filters its rows in the grammar's order (Neo4j
-    /// applies a `LIMIT` before the `WHERE` after it).
-    fn lower_show(&mut self, show: &Show) {
-        let yields = match &show.yield_items {
-            Some(ShowYieldSpec::Items(items)) => items
-                .iter()
-                .map(|item| {
-                    let (name, span) = match &item.alias {
-                        Some(alias) => (&alias.name.name, alias.name.span),
-                        None => (&item.procedure_field.name, item.procedure_field.span),
-                    };
-                    ProcedureYield {
-                        field: item.procedure_field.name.clone(),
-                        alias: self.bind_new(name, BindingKind::YieldAlias, span),
-                    }
-                })
-                .collect(),
-            // The AST builder rejects `YIELD *` and a missing `YIELD` here.
-            Some(ShowYieldSpec::Star { .. }) | None => Vec::new(),
+    /// Lowers a standalone `[USE …] SHOW …` statement into one query part,
+    /// ending in the `RETURN` after its `YIELD`, if any.
+    fn lower_standalone_show(&mut self, show: &Show) -> QueryPart {
+        let mark = self.scope_stack.mark();
+        let input_scope = self.scope_stack.push_scope(&mut self.arenas);
+        let output_scope = self.lower_show(show).unwrap_or(input_scope);
+        let part = QueryPart {
+            input_scope,
+            operations: std::mem::take(&mut self.current_part_ops),
+            output_scope,
         };
+        self.scope_stack.reset(mark);
+
+        part
+    }
+
+    /// Lowers a `SHOW … YIELD …` command or clause: binds its yielded
+    /// columns, then sorts, pages and filters its rows in the grammar's order
+    /// (Neo4j applies a `LIMIT` before the `WHERE` after it), then lowers the
+    /// `RETURN` of a standalone command. Returns that `RETURN`'s scope.
+    fn lower_show(&mut self, show: &Show) -> Option<ScopeId> {
+        // shortcut: the columns of `YIELD *` and of a `SHOW` without `YIELD`
+        // depend on the command and are not modelled, so nothing that reads
+        // them is lowered; model them per `ShowKind` to lower it.
+        let Some(ShowYieldSpec::Items(items)) = &show.yield_items else {
+            self.current_part_ops.push(Operation::Show(ShowOp {
+                kind: show.kind.clone(),
+                yields: Vec::new(),
+            }));
+            return None;
+        };
+        let yields = items
+            .iter()
+            .map(|item| {
+                let (name, span) = match &item.alias {
+                    Some(alias) => (&alias.name.name, alias.name.span),
+                    None => (&item.procedure_field.name, item.procedure_field.span),
+                };
+                ProcedureYield {
+                    field: item.procedure_field.name.clone(),
+                    alias: self.bind_new(name, BindingKind::YieldAlias, span),
+                }
+            })
+            .collect();
         self.current_part_ops.push(Operation::Show(ShowOp {
             kind: show.kind.clone(),
             yields,
@@ -821,6 +860,18 @@ impl<'cfg> LoweringContext<'cfg> {
             self.current_part_ops
                 .push(Operation::Filter(FilterOp { predicate }));
         }
+
+        let ret = show.return_clause.as_ref()?;
+        Some(self.lower_return(&Return {
+            group_by: None,
+            distinct: ret.distinct,
+            star: ret.star,
+            items: ret.items.clone(),
+            order: ret.order.clone(),
+            skip: ret.skip.clone(),
+            limit: ret.limit.clone(),
+            span: show.span,
+        }))
     }
 
     /// A context for lowering a subquery into its own [`HirQuery`], with

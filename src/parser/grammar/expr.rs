@@ -2779,6 +2779,7 @@ pub fn parse_clause(p: &mut Parser) {
         SyntaxKind::KW_CALL => parse_call_clause(p),
         SyntaxKind::KW_DROP => parse_drop_clause(p),
         SyntaxKind::KW_SHOW => parse_show_clause(p),
+        SyntaxKind::IDENT if at_terminate_clause(p) => parse_terminate_clause(p),
         SyntaxKind::KW_USE => parse_use_clause(p),
         SyntaxKind::KW_LOAD => parse_load_csv_clause(p),
         SyntaxKind::KW_FINISH => parse_finish_clause(p),
@@ -5391,6 +5392,13 @@ fn parse_show_clause(p: &mut Parser) {
     // SHOW kind: INDEXES, CONSTRAINTS, DATABASES, PROCEDURES, FUNCTIONS, etc.
     parse_show_kind(p);
     p.skip_trivia();
+    parse_show_yield_or_where(p);
+    p.builder.finish_node();
+}
+
+/// The `YIELD …` or `WHERE expr` of a `SHOW` or `TERMINATE` command, if
+/// any (Neo4j's `showCommandYieldWhere`).
+fn parse_show_yield_or_where(p: &mut Parser) {
     if p.at(SyntaxKind::KW_YIELD) {
         p.bump();
         p.skip_trivia();
@@ -5400,7 +5408,132 @@ fn parse_show_clause(p: &mut Parser) {
         p.skip_trivia();
         expr_bp(p, Prec::MIN);
     }
+}
+
+/// Whether `TERMINATE TRANSACTION(S)` starts a clause here (Cypher 25's
+/// composable `terminateCommand`). `TERMINATE` is no keyword, so the word
+/// after it decides.
+pub(crate) fn at_terminate_clause(p: &Parser) -> bool {
+    p.at_bare_word("TERMINATE")
+        && peek_texts(p, 1).first().is_some_and(|word| {
+            word.eq_ignore_ascii_case("TRANSACTION") || word.eq_ignore_ascii_case("TRANSACTIONS")
+        })
+}
+
+/// `TERMINATE TRANSACTION(S) ids [YIELD … | WHERE expr]` as a clause, in a
+/// `SHOW_CLAUSE` node whose `SHOW_KIND` holds `TRANSACTIONS` and the ids.
+fn parse_terminate_clause(p: &mut Parser) {
+    p.start_node(SyntaxKind::SHOW_CLAUSE);
+    p.bump(); // TERMINATE
+    p.skip_trivia();
+    p.start_node(SyntaxKind::SHOW_KIND);
+    p.bump(); // TRANSACTION(S)
+    p.skip_trivia();
+    parse_show_arguments(p);
     p.builder.finish_node();
+    p.skip_trivia();
+    parse_show_yield_or_where(p);
+    p.builder.finish_node();
+}
+
+/// The words of a `SHOW` kind that decypher keeps as text (Cypher 25's
+/// `composableShowCommandClauses`): `RANGE INDEXES`, `NODE KEY
+/// CONSTRAINTS`, `BUILT IN FUNCTIONS`, `CURRENT GRAPH TYPE AS GRAPH`,
+/// `TRANSACTIONS`, `SETTINGS`, `HOME DATABASE`, ….
+const SHOW_KIND_WORDS: &[&str] = &[
+    "ALL",
+    "FULLTEXT",
+    "LOOKUP",
+    "POINT",
+    "RANGE",
+    "TEXT",
+    "VECTOR",
+    "INDEX",
+    "INDEXES",
+    "NODE",
+    "RELATIONSHIP",
+    "REL",
+    "EXISTENCE",
+    "EXIST",
+    "PROPERTY",
+    "KEY",
+    "TYPE",
+    "UNIQUE",
+    "UNIQUENESS",
+    "CONSTRAINT",
+    "CONSTRAINTS",
+    "CURRENT",
+    "USER",
+    "GRAPH",
+    "AS",
+    "BUILT",
+    "IN",
+    "DEFINED",
+    "FUNCTION",
+    "FUNCTIONS",
+    "PROCEDURE",
+    "PROCEDURES",
+    "TRANSACTION",
+    "TRANSACTIONS",
+    "SETTING",
+    "SETTINGS",
+    "DEFAULT",
+    "HOME",
+    "DATABASE",
+];
+
+/// The words of a `SHOW` kind from [`SHOW_KIND_WORDS`], then the ids of
+/// `TRANSACTIONS` or the names of `SETTINGS`, or the `EXECUTABLE BY …` of
+/// `FUNCTIONS` and `PROCEDURES`. Returns whether there was a word.
+fn parse_show_kind_words(p: &mut Parser) -> bool {
+    let mut last = None;
+    while let Some(word) = SHOW_KIND_WORDS.iter().find(|w| p.at_word(w)) {
+        last = Some(*word);
+        p.bump();
+        p.skip_trivia();
+    }
+    match last {
+        Some("TRANSACTION" | "TRANSACTIONS" | "SETTING" | "SETTINGS") => {
+            if !at_show_kind_end(p) {
+                parse_show_arguments(p);
+            }
+        }
+        Some("FUNCTION" | "FUNCTIONS" | "PROCEDURE" | "PROCEDURES") => {
+            parse_show_executable_by(p);
+        }
+        _ => {}
+    }
+
+    last.is_some()
+}
+
+/// Whether the `SHOW` kind ends here, before its `YIELD` or `WHERE`, the
+/// next clause or the end of the query.
+fn at_show_kind_end(p: &Parser) -> bool {
+    p.current_len() == 0
+        || p.is_clause_start()
+        || p.at_bare_word("NEXT")
+        || matches!(
+            p.current_kind(),
+            SyntaxKind::KW_YIELD
+                | SyntaxKind::KW_WHERE
+                | SyntaxKind::KW_UNION
+                | SyntaxKind::SEMICOLON
+                | SyntaxKind::R_BRACE
+        )
+}
+
+/// The ids of `SHOW`/`TERMINATE TRANSACTIONS` or the names of `SHOW
+/// SETTINGS`: expressions separated by commas (Neo4j's
+/// `stringsOrExpression`).
+fn parse_show_arguments(p: &mut Parser) {
+    expr_bp(p, Prec::MIN);
+    p.skip_trivia();
+    while p.eat(SyntaxKind::COMMA) {
+        p.skip_trivia();
+        expr_bp(p, Prec::MIN);
+        p.skip_trivia();
+    }
 }
 
 /// What a `SHOW` command shows, in a `SHOW_KIND` node: the kind keyword and
@@ -5428,7 +5561,9 @@ fn parse_show_kind(p: &mut Parser) {
         if !at_clause {
             parse_command_name(p);
         }
-    } else if p.at_keyword(SyntaxKind::KW_PROPERTY) {
+    } else if p.at_keyword(SyntaxKind::KW_PROPERTY)
+        && p.peek_next_non_trivia() == Some(SyntaxKind::KW_GRAPH)
+    {
         p.bump();
         p.skip_trivia();
         if p.at_keyword(SyntaxKind::KW_GRAPH) {
@@ -5460,6 +5595,8 @@ fn parse_show_kind(p: &mut Parser) {
             p.builder.finish_node();
             p.builder.finish_node();
         }
+    } else if parse_show_kind_words(p) {
+        // A kind kept as text; the AST builder checks its words.
     } else if p.current_len() > 0 && !p.at(SyntaxKind::SEMICOLON) {
         // Generic - just bump the token
         p.bump();

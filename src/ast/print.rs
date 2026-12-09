@@ -2445,7 +2445,13 @@ impl ToCypher for DropConstraint {
 
 impl ToCypher for Show {
     fn write_cypher(&self, w: &mut dyn fmt::Write) -> fmt::Result {
-        write!(w, "SHOW ")?;
+        if let Some(use_clause) = &self.use_clause {
+            use_clause.write_cypher(w)?;
+            write!(w, " ")?;
+        }
+        if !matches!(self.kind, ShowKind::Terminate(_)) {
+            write!(w, "SHOW ")?;
+        }
         self.kind.write_cypher(w)?;
         if let Some(yield_spec) = &self.yield_items {
             write!(w, " YIELD ")?;
@@ -2499,6 +2505,8 @@ impl ToCypher for ShowKind {
                 write_show_executable(executable.as_ref(), w)
             }
             ShowKind::Databases => write!(w, "DATABASES"),
+            ShowKind::Other(text) => write!(w, "{text}"),
+            ShowKind::Terminate(text) => write!(w, "TERMINATE {text}"),
             ShowKind::Database(None) => write!(w, "DATABASE"),
             ShowKind::Database(Some(name)) => {
                 write!(w, "DATABASE ")?;

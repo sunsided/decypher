@@ -387,7 +387,10 @@ impl<'a> Parser<'a> {
         // `ORDER BY`, `SKIP`/`OFFSET` and `LIMIT` also make a clause of their
         // own (Neo4j's `orderBySkipLimitClause`); a query annotation
         // (`@Name(…)`) stands before a clause.
-        self.at_bare_word("OFFSET") || self.at(SyntaxKind::AT) || starts_clause(self.current_kind)
+        self.at_bare_word("OFFSET")
+            || self.at(SyntaxKind::AT)
+            || starts_clause(self.current_kind)
+            || grammar::expr::at_terminate_clause(self)
     }
 
     /// Returns the current token kind.
@@ -408,6 +411,15 @@ impl<'a> Parser<'a> {
     /// Returns true if the current token is the given keyword.
     pub(crate) fn at_keyword(&self, kw: SyntaxKind) -> bool {
         self.current_kind == kw
+    }
+
+    /// Returns true when the current token, a keyword or an identifier, is
+    /// spelled `word`, in any case. An escaped identifier never matches.
+    pub(crate) fn at_word(&self, word: &str) -> bool {
+        let start = self.byte_pos;
+        self.current_kind != SyntaxKind::ESCAPED_IDENT
+            && self.current_len > 0
+            && self.input[start..start + self.current_len].eq_ignore_ascii_case(word)
     }
 
     /// Returns true when the current token is an identifier matching `word`.

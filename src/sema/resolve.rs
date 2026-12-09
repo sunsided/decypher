@@ -232,6 +232,12 @@ impl<'ast> Visit<'ast> for NameResolver<'_> {
                     self.visit_return(r);
                 }
             }
+            // shortcut: the columns of a lone `SHOW` with `YIELD *` or
+            // without `YIELD` are not modelled, so its `RETURN` is not
+            // resolved (see `visit_show`).
+            SingleQueryKind::SinglePart(sp) if node.has_unmodelled_columns() => {
+                walk_query_clauses(self, &sp.clauses);
+            }
             SingleQueryKind::SinglePart(_) | SingleQueryKind::Block(_) => {
                 // Single-part queries don't have WITH boundaries — delegate to default walker
                 walk_single_query(self, node);

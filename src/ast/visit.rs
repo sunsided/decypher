@@ -2694,6 +2694,9 @@ pub fn walk_show_kind<'ast, V: Visit<'ast>>(v: &mut V, node: &'ast ShowKind) {
 }
 
 pub fn walk_show<'ast, V: Visit<'ast>>(v: &mut V, node: &'ast Show) {
+    if let Some(use_clause) = &node.use_clause {
+        v.visit_use(use_clause);
+    }
     v.visit_show_kind(&node.kind);
     if let Some(ys) = &node.yield_items {
         v.visit_show_yield_spec(ys);
@@ -2909,6 +2912,9 @@ pub fn walk_drop_constraint_mut<V: VisitMut>(v: &mut V, node: &mut DropConstrain
 }
 
 pub fn walk_show_mut<V: VisitMut>(v: &mut V, node: &mut Show) {
+    if let Some(use_clause) = &mut node.use_clause {
+        v.visit_use_mut(use_clause);
+    }
     match &mut node.kind {
         ShowKind::Database(Some(name)) => walk_command_name_mut(v, name),
         ShowKind::Functions(Some(ShowExecutable::ByUser(user)))
