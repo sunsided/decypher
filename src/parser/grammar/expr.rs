@@ -2301,12 +2301,10 @@ pub(crate) fn map_comprehension_table(input: &str) -> MapComprehensionTable {
     table
 }
 
-/// Whether `kind` is an identifier token, plain or quoted.
 /// A map projection `var { ... }` whose base variable is the current token
 /// and whose `{` follows it.
 fn parse_map_projection(p: &mut Parser) {
-    let checkpoint = p.checkpoint();
-    p.start_node_at(checkpoint, SyntaxKind::MAP_PROJECTION);
+    p.start_node(SyntaxKind::MAP_PROJECTION);
     // Parse base variable inside MAP_PROJECTION
     p.start_node(SyntaxKind::VARIABLE);
     p.start_node(SyntaxKind::SYMBOLIC_NAME);
@@ -2329,6 +2327,7 @@ fn parse_map_projection(p: &mut Parser) {
     p.builder.finish_node();
 }
 
+/// Whether `kind` is an identifier token, plain or quoted.
 fn is_name_token(kind: SyntaxKind) -> bool {
     matches!(kind, SyntaxKind::IDENT | SyntaxKind::ESCAPED_IDENT)
 }
