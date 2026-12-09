@@ -2614,6 +2614,9 @@ pub fn walk_create_index<'ast, V: Visit<'ast>>(v: &mut V, node: &'ast CreateInde
     for property in &node.properties {
         v.visit_expression(property);
     }
+    for property in &node.with_properties {
+        v.visit_expression(property);
+    }
     if let Some(opts) = &node.options {
         v.visit_expression(opts);
     }
@@ -2823,6 +2826,9 @@ pub fn walk_create_index_mut<V: VisitMut>(v: &mut V, node: &mut CreateIndex) {
     }
     walk_schema_pattern_mut(v, &mut node.pattern);
     for property in &mut node.properties {
+        v.visit_expression(property);
+    }
+    for property in &mut node.with_properties {
         v.visit_expression(property);
     }
     if let Some(opts) = &mut node.options {
