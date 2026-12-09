@@ -48,12 +48,14 @@ neo4j25 over-accept 8feb0c97f749045a  # SyntaxError: Type mismatch: expected Str
 neo4j25 over-accept 90838fb15b3e6be1  # SyntaxError: The start or end (or both) is required for a collection slice (line 1, column 34 (offset: 33)) | WITH [1, 2] AS l RETURN l[..] AS x;
 neo4j25 over-accept 90d673afe5183fa3  # SyntaxError: Variable `p` already declared (line 1, column 50 (offset: 49)) | MATCH p = (a) FOREACH (x IN [1] | CREATE p = (:A))
 neo4j25 over-accept 9f0402b14214fb6d  # SyntaxError: Type mismatch: expected Integer but was Map (line 1, column 22 (offset: 21)) | RETURN range({start: 0}, 1, 1)
+neo4j25 over-accept a29f4861ce26139f  # SyntaxError: Invalid input '0x10': expected a parameter, '..', 'WHERE', ']', '{' or an integer value (line 1, column 21 … | MATCH (a)-[*0x10..0o7]->(b) RETURN a
 neo4j25 over-accept a9e0616a2ba83d96  # SyntaxError: Type mismatch: expected Vector but was List<Integer> (line 1, column 32 (offset: 31)) | RETURN vector_distance([1], [2], EUCLIDEAN) AS d
 neo4j25 over-accept ae1691156716c1ad  # SyntaxError: Type mismatch: expected Map but was Node (line 3, column 20 (offset: 90)) | MATCH (a {name: 'A'}), (b {name: 'B'}) MERGE (a)-[r:TYPE]->(b) ON MATCH SET r = a
 neo4j25 over-accept b06ce016ece9265d  # SyntaxError: Type mismatch: expected Integer but was String (line 1, column 28 (offset: 27)) | RETURN range(0, 1, 'xyz')
 neo4j25 over-accept b0cf6a0eb72aace9  # SyntaxError: Type mismatch: list index must be given as Integer, but was String (line 2, column 13 (offset: 61)) | WITH [1, 2, 3, 4, 5] AS list, '1' AS idx RETURN list[idx]
 neo4j25 over-accept b149132248471931  # SyntaxError: 22N04: Invalid input 'indexProvider' for 'OPTIONS'. Expected 'indexConfig'. (line 1, column 68 (offset: 67)… | CREATE RANGE INDEX r IF NOT EXISTS FOR (n:A) ON (n.x, n.y) OPTIONS {indexProvider: 'range-1.0'};
 neo4j25 over-accept b1af2c176a1c9df7  # SyntaxError: Type mismatch: list index must be given as Integer, but was Float (line 2, column 13 (offset: 61)) | WITH [1, 2, 3, 4, 5] AS list, 4.7 AS idx RETURN list[idx]
+neo4j25 over-accept b5facdb18d77a1b6  # SyntaxError: Invalid input '0x2': expected a parameter, '..', 'WHERE', ']', '{' or an integer value (line 1, column 21 (… | MATCH (a)-[*0x2]->(b) RETURN a
 neo4j25 over-accept b5fc373be3f2ec0d  # SyntaxError: Type mismatch: expected Node or Relationship but was Boolean, Float, Integer, Number, Point, String, Durati… | MATCH (n) SET n.props[$key] = $value RETURN n;
 neo4j25 over-accept b96c2af7732e671f  # SyntaxError: Type mismatch: expected Map, Node, Relationship, Point, Duration, Date, Time, LocalTime, LocalDateTime or D… | WITH {x: 1} AS inf RETURN inf.x AS x;
 neo4j25 over-accept bd3b9d00beebd168  # SyntaxError: Variable `UNION` not defined (line 1, column 57 (offset: 56)) | WITH 1 AS all WITH all WHERE all > 0 RETURN all UNION RETURN 2 AS all;
@@ -1090,6 +1092,7 @@ neo4j5 over-accept 989343ded782c62e  # SyntaxError: Dynamic Label and Types are 
 neo4j5 over-accept 9a94abceec0c6f1a  # SyntaxError: Invalid input '{': expected 'FOREACH', 'ALTER', 'ORDER BY', 'CALL', 'USING PERIODIC COMMIT', 'CREATE', 'LOA… | { MATCH (n) RETURN n } UNION { MATCH (m) RETURN m AS n }
 neo4j5 over-accept 9f0402b14214fb6d  # SyntaxError: Type mismatch: expected Integer but was Map (line 1, column 22 (offset: 21)) | RETURN range({start: 0}, 1, 1)
 neo4j5 over-accept a2897515e3940ca4  # SyntaxError: Invalid input 'A': expected an expression, ',', 'NFC', 'NFD', 'NFKC', 'NFKD', 'NORMALIZED', 'NOT', 'NULL', … | MATCH (n) RETURN CASE n WHEN IS A&B THEN 1 END AS x;
+neo4j5 over-accept a29f4861ce26139f  # SyntaxError: Invalid input '0x10': expected a parameter, '..', 'WHERE', ']', '{' or an integer value (line 1, column 21 … | MATCH (a)-[*0x10..0o7]->(b) RETURN a
 neo4j5 over-accept a6c87cf536126505  # SyntaxError: WITH is required between SET and CALL (line 1, column 38 (offset: 37)) | MATCH (n) WITH n SET n.x = 1 CALL db.foo();
 neo4j5 over-accept a6f27a3f710b1f24  # SyntaxError: Invalid input 'LET': expected 'FOREACH', 'ALTER', 'ORDER BY', 'CALL', 'USING PERIODIC COMMIT', 'CREATE', 'L… | LET x = 1 RETURN x
 neo4j5 over-accept a9e0616a2ba83d96  # SyntaxError: Variable `EUCLIDEAN` not defined (line 1, column 42 (offset: 41)) | RETURN vector_distance([1], [2], EUCLIDEAN) AS d
@@ -1101,6 +1104,7 @@ neo4j5 over-accept b1af2c176a1c9df7  # SyntaxError: Type mismatch: list index mu
 neo4j5 over-accept b36b81c0869a0970  # SyntaxError: Invalid input 'LET': expected 'FOREACH', ',', 'ORDER BY', 'CALL', 'CREATE', 'LOAD CSV', 'DELETE', 'DETACH',… | MATCH (n) WITH n.x AS x LET n = 1 RETURN n, x
 neo4j5 over-accept b43ed7189ab513b4  # SyntaxError: Invalid input 'ACYCLIC': expected '(', 'allShortestPaths' or 'shortestPath' (line 1, column 19 (offset: 18)… | MATCH p = ACYCLIC PATH (a)-->(b) RETURN p;
 neo4j5 over-accept b453adc4e469a074  # SyntaxError: Invalid input 'LABELED': expected '::', 'NFC', 'NFD', 'NFKC', 'NFKD', 'NORMALIZED', 'NULL' or 'TYPED' (line… | MATCH (n) WHERE n IS NOT LABELED A|B RETURN n;
+neo4j5 over-accept b5facdb18d77a1b6  # SyntaxError: Invalid input '0x2': expected a parameter, '..', 'WHERE', ']', '{' or an integer value (line 1, column 21 (… | MATCH (a)-[*0x2]->(b) RETURN a
 neo4j5 over-accept b5fc373be3f2ec0d  # SyntaxError: Invalid input '[': expected an expression, '.' or '=' (line 1, column 30 (offset: 29)) | MATCH (n) SET n.props[$key] = $value RETURN n;
 neo4j5 over-accept b67d5ed87f436f09  # SyntaxError: Invalid input 'A': expected '::', 'NFC', 'NFD', 'NFKC', 'NFKD', 'NORMALIZED', 'NULL' or 'TYPED' (line 1, co… | MATCH (n) WHERE n IS NOT A RETURN n;
 neo4j5 over-accept b70f119b1920d513  # SyntaxError: Invalid input '{': expected 'FOREACH', 'ALTER', 'ORDER BY', 'CALL', 'USING PERIODIC COMMIT', 'CREATE', 'LOA… | { MATCH (n) RETURN n } UNION { MATCH (m) RETURN m AS n };

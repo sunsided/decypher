@@ -3883,3 +3883,44 @@ fn rt_extended_when_type_test_forms() {
         roundtrip(expected);
     }
 }
+
+/// Bounds take digit separators, and a variable-length range keeps the
+/// hexadecimal and octal bounds of openCypher's `RangeLiteral` (#251).
+///
+/// Unit: `ToCypher::to_cypher` / `parse` / `analyze`
+/// Precondition: `1_0` as a range bound, a quantifier bound and a path count;
+///               `0x` and `0o` range bounds.
+/// Expectation: Each prints its decimal value and round-trips. Neo4j rejects
+///              the hexadecimal and octal range bounds, openCypher accepts
+///              them, so decypher does too.
+#[test]
+fn rt_decimal_and_radix_bounds() {
+    for (query, printed) in [
+        (
+            "MATCH (a)-[*1_0]->(b) RETURN a",
+            "MATCH (a)-[*10..10]->(b) RETURN a;",
+        ),
+        (
+            "MATCH (a) ((x)-->(y)){1_0} (b) RETURN a",
+            "MATCH (a) ((x)-->(y)){10} (b) RETURN a;",
+        ),
+        (
+            "MATCH p = ANY 1_0 (a)-->(b) RETURN p",
+            "MATCH p = ANY 10 (a)-->(b) RETURN p;",
+        ),
+        (
+            "MATCH (a)-[*0x10..0o7]->(b) RETURN a",
+            "MATCH (a)-[*16..7]->(b) RETURN a;",
+        ),
+        (
+            "MATCH (a)-[*0x2]->(b) RETURN a",
+            "MATCH (a)-[*2..2]->(b) RETURN a;",
+        ),
+    ] {
+        let emitted = decypher::parse(query).unwrap().to_cypher();
+        check!(emitted == printed, "query: {query}");
+        roundtrip(printed);
+        #[cfg(feature = "hir")]
+        check!(decypher::analyze(query).is_ok(), "query: {query}");
+    }
+}

@@ -953,18 +953,14 @@ fn parse_relationship_quantifier(p: &mut Parser) {
     p.skip_trivia();
     let mut saw_bound = false;
     if p.at(SyntaxKind::INTEGER) {
-        p.start_node(SyntaxKind::NUMBER_LITERAL);
-        p.bump();
-        p.builder.finish_node();
+        parse_integer_bound(p, IntegerBound::Decimal);
         p.skip_trivia();
         saw_bound = true;
     }
     if p.eat(SyntaxKind::COMMA) {
         p.skip_trivia();
         if p.at(SyntaxKind::INTEGER) {
-            p.start_node(SyntaxKind::NUMBER_LITERAL);
-            p.bump();
-            p.builder.finish_node();
+            parse_integer_bound(p, IntegerBound::Decimal);
             p.skip_trivia();
             saw_bound = true;
         }
@@ -3614,11 +3610,62 @@ fn parse_selector_count(p: &mut Parser) {
     if p.at(SyntaxKind::DOLLAR) {
         parse_atom(p);
     } else {
-        p.start_node(SyntaxKind::NUMBER_LITERAL);
-        p.bump();
-        p.builder.finish_node();
+        parse_integer_bound(p, IntegerBound::Decimal);
     }
     p.skip_trivia();
+}
+
+/// The integer forms a bound or count of a pattern takes.
+#[derive(Clone, Copy)]
+enum IntegerBound {
+    /// A decimal integer without a leading zero (`0`, `12`, `1_0`), as in a
+    /// quantifier (`{2}`) or a path count (`SHORTEST 2`). Neo4j rejects
+    /// hexadecimal and octal there.
+    Decimal,
+    /// A decimal, `0x` hexadecimal or `0o` octal integer, as in a
+    /// variable-length range (`*1..0x10`).
+    ///
+    /// Neo4j rejects hexadecimal and octal here as well, but openCypher's
+    /// `RangeLiteral` takes any `IntegerLiteral`, so they stay (#251).
+    Range,
+}
+
+impl IntegerBound {
+    /// Whether `text`, the text of an `INTEGER` token, has this form.
+    fn accepts(self, text: &str) -> bool {
+        let bytes = text.as_bytes();
+        let decimal = text == "0" || bytes.first().is_some_and(|b| matches!(b, b'1'..=b'9'));
+        let radix_prefixed =
+            matches!(bytes, [b'0', b'x' | b'X' | b'o' | b'O', ..]) && !text.contains('_');
+        match self {
+            Self::Decimal => decimal,
+            Self::Range => decimal || radix_prefixed,
+        }
+    }
+
+    /// The help note for a bound that does not have this form.
+    fn help(self) -> &'static str {
+        match self {
+            Self::Decimal => "use a decimal integer without a leading zero, like `2`",
+            Self::Range => {
+                "use a decimal integer without a leading zero, like `2`, or a `0x` or `0o` integer"
+            }
+        }
+    }
+}
+
+/// Parses the `INTEGER` token at the cursor into a `NUMBER_LITERAL` node,
+/// and reports it when it does not have the `form` of the bound it is.
+fn parse_integer_bound(p: &mut Parser, form: IntegerBound) {
+    if !form.accepts(current_text(p)) {
+        p.error_here_with_help(
+            &[Expected::Category(Cow::Borrowed("integer bound"))],
+            form.help(),
+        );
+    }
+    p.start_node(SyntaxKind::NUMBER_LITERAL);
+    p.bump();
+    p.builder.finish_node();
 }
 
 /// Parses a path: one pattern element, or several juxtaposed ones
@@ -3785,18 +3832,14 @@ fn parse_relationship_detail(p: &mut Parser) {
         p.bump();
         p.skip_trivia();
         if p.at(SyntaxKind::INTEGER) {
-            p.start_node(SyntaxKind::NUMBER_LITERAL);
-            p.bump();
-            p.builder.finish_node();
+            parse_integer_bound(p, IntegerBound::Range);
             p.skip_trivia();
         }
         if p.at(SyntaxKind::DOT_DOT) {
             p.bump();
             p.skip_trivia();
             if p.at(SyntaxKind::INTEGER) {
-                p.start_node(SyntaxKind::NUMBER_LITERAL);
-                p.bump();
-                p.builder.finish_node();
+                parse_integer_bound(p, IntegerBound::Range);
             }
         }
         p.builder.finish_node();
