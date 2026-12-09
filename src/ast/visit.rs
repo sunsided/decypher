@@ -1586,7 +1586,7 @@ pub fn walk_expression<'ast, V: Visit<'ast>>(v: &mut V, node: &'ast Expression) 
                 v.visit_expression(e);
             }
         }
-        Expression::In { lhs, rhs, .. } => {
+        Expression::In { lhs, rhs, .. } | Expression::Chronological { lhs, rhs, .. } => {
             v.visit_expression(lhs);
             v.visit_expression(rhs);
         }
@@ -2325,7 +2325,7 @@ pub fn walk_expression_mut<V: VisitMut>(v: &mut V, node: &mut Expression) {
                 v.visit_expression(e);
             }
         }
-        Expression::In { lhs, rhs, .. } => {
+        Expression::In { lhs, rhs, .. } | Expression::Chronological { lhs, rhs, .. } => {
             v.visit_expression(lhs);
             v.visit_expression(rhs);
         }

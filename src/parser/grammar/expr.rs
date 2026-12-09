@@ -375,7 +375,16 @@ fn parse_is_null(p: &mut Parser) {
     let is_form = ["NFC", "NFD", "NFKC", "NFKD"]
         .iter()
         .any(|form| p.at_bare_word(form));
-    if p.at_bare_word("NORMALIZED") || is_form {
+    if at_chronological_operator(p) {
+        p.start_node_at(checkpoint, SyntaxKind::CHRONOLOGICAL_PREDICATE_EXPR);
+        if p.at_bare_word("SAME") {
+            p.bump();
+            p.skip_trivia();
+        }
+        p.bump(); // BEFORE, AFTER, INSTANT or REPRESENTATION
+        p.skip_trivia();
+        expr_bp(p, Prec::ADD_SUB);
+    } else if p.at_bare_word("NORMALIZED") || is_form {
         p.start_node_at(checkpoint, SyntaxKind::NORMALIZED_PREDICATE_EXPR);
         if is_form {
             p.bump();
@@ -401,6 +410,58 @@ fn parse_is_null(p: &mut Parser) {
         p.expect(SyntaxKind::NULL_KW);
     }
     p.builder.finish_node();
+}
+
+/// Whether a chronological comparison (Cypher 25) follows `IS [NOT]`:
+/// `SAME INSTANT`, `SAME REPRESENTATION`, or `BEFORE` or `AFTER` before the
+/// start of an operand.
+///
+/// Without an operand, `n IS BEFORE` stays a label predicate, as in Neo4j
+/// 5.26 and 2026.10. So do `n IS BEFORE + 1` and `n IS BEFORE [0]`, which
+/// already parsed that way.
+fn at_chronological_operator(p: &Parser) -> bool {
+    if p.at_bare_word("SAME") {
+        return peek_texts(p, 1).first().is_some_and(|w| {
+            w.eq_ignore_ascii_case("INSTANT") || w.eq_ignore_ascii_case("REPRESENTATION")
+        });
+    }
+    (p.at_bare_word("BEFORE") || p.at_bare_word("AFTER"))
+        && starts_chronological_operand(&p.lookahead())
+}
+
+/// Whether the operand of `IS BEFORE` or `IS AFTER` starts at the cursor:
+/// a literal, a name, a parameter, a parenthesised expression, a map, `CASE`,
+/// `EXISTS`, or a call such as `count(…)`. A clause or the end of a query
+/// after the word leaves it a label.
+fn starts_chronological_operand(p: &Parser) -> bool {
+    match p.current_kind() {
+        SyntaxKind::INTEGER
+        | SyntaxKind::FLOAT
+        | SyntaxKind::STRING
+        | SyntaxKind::INTERPOLATED_START
+        | SyntaxKind::ESCAPED_IDENT
+        | SyntaxKind::L_PAREN
+        | SyntaxKind::L_BRACE
+        | SyntaxKind::DOLLAR
+        | SyntaxKind::TRUE_KW
+        | SyntaxKind::FALSE_KW
+        | SyntaxKind::NULL_KW
+        | SyntaxKind::KW_CASE
+        | SyntaxKind::KW_EXISTS => true,
+        SyntaxKind::IDENT => {
+            !(p.is_clause_start()
+                || at_query_end(p)
+                || (p.at_bare_word("GROUP") && p.peek_next_non_trivia() == Some(SyntaxKind::KW_BY)))
+        }
+        kind => keyword_starts_call(kind) && p.peek_next_non_trivia() == Some(SyntaxKind::L_PAREN),
+    }
+}
+
+/// Whether `text` starts with what [`starts_chronological_operand`] takes,
+/// so that the printer can put any other operand of `IS BEFORE` in
+/// parentheses (`n IS BEFORE (-1)`).
+pub(crate) fn text_starts_chronological_operand(text: &str) -> bool {
+    starts_chronological_operand(&Parser::new(text))
 }
 
 /// Words that may appear in a GQL value type (`INTEGER`, `LIST<STRING>`,
@@ -695,6 +756,16 @@ fn is_label_check_follow(p: &Parser) -> bool {
     }
 }
 
+/// A lookahead parser at the word after the `IS [NOT]` at the cursor.
+fn after_is<'a>(p: &Parser<'a>) -> Parser<'a> {
+    let next = p.lookahead();
+    if next.at(SyntaxKind::KW_NOT) {
+        next.lookahead()
+    } else {
+        next
+    }
+}
+
 /// Whether `IS` at the current position starts a GQL label predicate
 /// (`n IS Person`) rather than `IS [NOT] NULL`, `IS [NOT] [form] NORMALIZED`
 /// or the type predicate `IS :: <type>` / `IS TYPED <type>`.
@@ -717,6 +788,9 @@ fn is_label_predicate_after_is(p: &Parser) -> bool {
         (tok, end) = after_not;
     }
     let text = p.input.get(end - tok.text_len..end).unwrap_or_default();
+    if tok.kind == SyntaxKind::IDENT && at_chronological_operator(&after_is(p)) {
+        return false;
+    }
     match tok.kind {
         SyntaxKind::NULL_KW | SyntaxKind::KW_NOT | SyntaxKind::COLON => false,
         // `IS [form] NORMALIZED` and `IS TYPED <type>` keep their meaning; a

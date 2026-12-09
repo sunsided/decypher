@@ -13,9 +13,17 @@ are marked **Breaking** below.
 - `CREATE VECTOR INDEX … ON n.e WITH [n.p, …]` parses the additional filter
   properties of a Cypher 25 vector index, as Neo4j 2026.x accepts them; on
   any other index kind `WITH` is reported (#257).
+- Cypher 25's chronological comparisons `a IS [NOT] BEFORE b`, `IS [NOT]
+  AFTER`, `IS [NOT] SAME INSTANT` and `IS [NOT] SAME REPRESENTATION`, also in
+  an extended `WHEN`. They bind like `STARTS WITH`, with an additive right
+  operand. Without an operand, `n IS BEFORE` stays a label predicate (#257).
 
 ### Changed
 
+- **Breaking:** new `Expression::Chronological` with the
+  `ast::expr::ChronologicalOperator` enum, `hir::ExprKind::Chronological`
+  and `SyntaxKind::CHRONOLOGICAL_PREDICATE_EXPR` for the chronological
+  comparisons (#257).
 - **Breaking:** `ast::CreateIndex` has a new `with_properties` field, the
   filter properties after `WITH` of a vector index (#257).
 - **Breaking:** `ast::With` has a new `let_clause` field, `true` for a

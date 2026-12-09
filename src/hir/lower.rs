@@ -1660,6 +1660,18 @@ impl<'cfg> LoweringContext<'cfg> {
                 negated: *negated,
                 form: *form,
             },
+            Expression::Chronological {
+                lhs,
+                op,
+                negated,
+                rhs,
+                ..
+            } => ExprKind::Chronological {
+                lhs: self.lower_expr(lhs),
+                op: *op,
+                negated: *negated,
+                rhs: self.lower_expr(rhs),
+            },
             Expression::IsTyped {
                 operand,
                 negated,
