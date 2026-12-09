@@ -34,6 +34,17 @@ are marked **Breaking** below.
   As in Neo4j, it needs `YIELD` with named columns there, and a query cannot
   end with it. `sema::analyze` and `analyze` bind the yielded columns for
   the clauses after it. Before, such a query was `Unsupported` (#272).
+- More `SHOW` forms that Neo4j accepts. A lone `SHOW` is the standalone
+  command as the body of an unscoped `CALL { … }` or of `COUNT`, `EXISTS`
+  and `COLLECT { … }`, so it needs no `YIELD` there (`CALL { SHOW FUNCTIONS
+  } RETURN 1`, `CALL { SHOW FUNCTIONS YIELD name } RETURN name`); in `CALL
+  () { … }` it stays a clause. A standalone `SHOW` may start with `USE`
+  (`USE neo4j SHOW FUNCTIONS`). Inside a query, Cypher 25's other
+  composable kinds (`SHOW RANGE INDEXES`, `SHOW NODE KEY CONSTRAINTS`, `SHOW
+  BUILT IN FUNCTIONS`, `SHOW CURRENT USER`, `SHOW TRANSACTIONS`, `SHOW
+  SETTINGS`, `SHOW HOME DATABASE`, …) and `TERMINATE TRANSACTIONS` are
+  clauses, kept as written. At the start of a statement they stay
+  administration commands (#279).
 
 ### Changed
 
@@ -43,6 +54,12 @@ are marked **Breaking** below.
   variant holding the new `hir::ops::ShowOp`. The CST's `SHOW_CLAUSE` no
   longer holds the `RETURN` after `YIELD`, which is a clause of its own, and
   `ShowClause::return_clause` is gone (#272).
+- **Breaking:** `ast::schema::Show` has a new `use_clause` field, the `USE`
+  of a standalone `USE g SHOW …`, and `ast::schema::ShowKind` has the new
+  `Other` and `Terminate` variants, kinds kept as text. A
+  `ReadingClause::Show` may now lack `YIELD` or have `YIELD *` when it is
+  the lone clause of an unscoped `CALL { … }` or subquery-expression body
+  (#279).
 
 - **Breaking:** new `Expression::Chronological` with the
   `ast::expr::ChronologicalOperator` enum, `hir::ExprKind::Chronological`
@@ -73,6 +90,14 @@ are marked **Breaking** below.
   `Option<ShowExecutable>`, the `EXECUTABLE [BY …]` filter (#257).
 
 ### Fixed
+
+- `analyze` lowers a standalone `SHOW` command, so it rejects `SHOW
+  FUNCTIONS YIELD name RETURN signature` as `sema::analyze` does (#279).
+- A `SKIP` or `LIMIT` after a `SHOW`'s `YIELD` that is not an integer
+  literal (`SKIP $p`, `LIMIT 1 + 1`) is rejected unless a clause follows the
+  command and no `WHERE` follows the value; Neo4j 5 takes only a literal
+  there, and Neo4j 2026.x reads any other value as a clause of its own
+  (#279).
 
 - `sema::analyze` resolves the `WHERE`, `ORDER BY` and `RETURN` of a
   standalone `SHOW … YIELD name …` against the yielded columns, and allows

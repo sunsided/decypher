@@ -5173,3 +5173,56 @@ fn analyze_show_clause_binds_yields() {
         );
     }
 }
+
+/// A standalone `SHOW` is lowered like a `SHOW` clause, ending in its
+/// `RETURN`, so `analyze` reports what `sema::analyze` does. Columns of
+/// `YIELD *` or of a `SHOW` without `YIELD` are not modelled, so what reads
+/// them is not checked.
+#[test]
+fn analyze_standalone_show() {
+    let hir = analyze("SHOW FUNCTIONS YIELD name AS n WHERE n STARTS WITH 'a' RETURN n").unwrap();
+    let [
+        Operation::Show(show),
+        Operation::Filter(_),
+        Operation::Project(_),
+        Operation::Return(_),
+    ] = hir.parts[0].operations.as_slice()
+    else {
+        panic!(
+            "expected Show, Filter, Project, Return, got {:?}",
+            hir.parts[0].operations
+        );
+    };
+    check!(show.yields.len() == 1);
+
+    for query in [
+        "SHOW FUNCTIONS YIELD name RETURN signature",
+        "USE neo4j SHOW FUNCTIONS YIELD name RETURN signature",
+        "CALL { SHOW FUNCTIONS YIELD name } RETURN signature",
+        "WITH 1 AS name CALL { SHOW FUNCTIONS YIELD name } RETURN name",
+    ] {
+        check!(analyze(query).is_err(), "query: {query}");
+        check!(
+            decypher::sema::analyze(&decypher::parse(query).unwrap()).is_err(),
+            "query: {query}"
+        );
+    }
+
+    for query in [
+        "SHOW FUNCTIONS WHERE name = 'x'",
+        "SHOW INDEXES YIELD * RETURN name",
+        "SHOW FUNCTIONS YIELD name RETURN count(*) AS c",
+        "USE neo4j SHOW FUNCTIONS",
+        "CALL { SHOW FUNCTIONS WHERE name = 'x' } RETURN 1",
+        "CALL { SHOW FUNCTIONS YIELD name } RETURN name",
+        "CALL { SHOW FUNCTIONS YIELD * RETURN name } RETURN name",
+        "RETURN COUNT { SHOW FUNCTIONS } AS c",
+        "WITH 't' AS t TERMINATE TRANSACTIONS t YIELD message RETURN message",
+    ] {
+        check!(analyze(query).is_ok(), "query: {query}");
+        check!(
+            decypher::sema::analyze(&decypher::parse(query).unwrap()).is_ok(),
+            "query: {query}"
+        );
+    }
+}

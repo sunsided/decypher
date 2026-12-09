@@ -214,9 +214,11 @@ fn may_end_without_return(clauses: &[ast_c::QueryClause]) -> bool {
     };
     match clauses.last() {
         Some(ast_c::QueryClause::Updating(_)) => true,
-        Some(ast_c::QueryClause::Reading(ast_c::ReadingClause::CallSubquery(call))) => {
-            call.query.final_return().is_none()
-        }
+        Some(ast_c::QueryClause::Reading(ast_c::ReadingClause::CallSubquery(call))) => call
+            .query
+            .parts
+            .last()
+            .is_some_and(|q| q.final_return().is_none() && !q.returns_show_rows()),
         // shortcut: a procedure call may end a part that updates
         // (`SET … CALL db.foo()`), as before clauses kept their order, but
         // not a read-only one; the manual does not say which may end a
@@ -375,29 +377,104 @@ fn build_statement(stmt: Statement) -> Result<Vec<ast_c::QueryBody>> {
     Ok(vec![ast_c::QueryBody::Composite(query)])
 }
 
-/// The statement as a standalone `SHOW` command: `SHOW …` alone, or
-/// `SHOW … YIELD … RETURN …`, the only forms Neo4j 5 knows. Any other use of
-/// `SHOW` is Cypher 25's composable `SHOW`, a clause of a query (see
-/// [`build_show_clause`]).
+/// The statement as a standalone `SHOW` command: `[USE …] SHOW …` alone, or
+/// `[USE …] SHOW … YIELD … RETURN …`, the only forms Neo4j 5 knows. Any
+/// other use of `SHOW` is Cypher 25's composable `SHOW`, a clause of a query
+/// (see [`build_show_clause`]).
 fn standalone_show(stmt: &Statement, clauses: &[Clause]) -> Result<Option<ast_c::Show>> {
     if stmt.syntax().children().count() != clauses.len() {
         return Ok(None);
     }
 
-    let (show, ret) = match clauses {
-        [Clause::Show(show)] => (show, None),
-        [Clause::Show(show), Clause::Return(ret)] if show.show_return().is_some() => {
-            (show, Some(ret))
-        }
-        _ => return Ok(None),
+    let Some((use_clause, show, ret)) = lone_show(clauses) else {
+        return Ok(None);
     };
-    let mut built = build_show(show.clone())?;
-    if let Some(ret) = ret {
-        built.return_clause = Some(build_return_body(ret.clone())?);
-        built.span = Span::new(built.span.start, span_of(ret.syntax()).end);
+    let mut built = build_lone_show(show, ret)?;
+    if let Some(use_clause) = use_clause {
+        let use_clause = build_use(use_clause.clone())?;
+        built.span = Span::new(use_clause.span.start, built.span.end);
+        built.use_clause = Some(Box::new(use_clause));
     }
 
     Ok(Some(built))
+}
+
+/// The parts of a lone `SHOW` command among `clauses`: `[USE …] SHOW …`, or
+/// `[USE …] SHOW … YIELD … RETURN …`. Neo4j runs such a statement, and such
+/// a body of an unscoped `CALL { … }` or of `COUNT`, `EXISTS` or
+/// `COLLECT { … }`, as the standalone command, which needs no `YIELD`.
+fn lone_show(
+    clauses: &[Clause],
+) -> Option<(Option<&UseClause>, &ShowClause, Option<&ReturnClause>)> {
+    let (use_clause, rest) = match clauses {
+        [Clause::Use(use_clause), rest @ ..] => (Some(use_clause), rest),
+        _ => (None, clauses),
+    };
+    match rest {
+        [Clause::Show(show)] => Some((use_clause, show, None)),
+        [Clause::Show(show), Clause::Return(ret)] if show.show_return().is_some() => {
+            Some((use_clause, show, Some(ret)))
+        }
+        _ => None,
+    }
+}
+
+/// Builds a lone `SHOW` command and the `RETURN` after its `YIELD`, if any,
+/// into one [`ast_c::Show`].
+fn build_lone_show(show: &ShowClause, ret: Option<&ReturnClause>) -> Result<ast_c::Show> {
+    let mut built = build_show(show.clone())?;
+    match ret {
+        Some(ret) => {
+            built.return_clause = Some(build_return_body(ret.clone())?);
+            built.span = Span::new(built.span.start, span_of(ret.syntax()).end);
+        }
+        None => paging_needs_return(&built)?,
+    }
+
+    Ok(built)
+}
+
+/// Rejects a `SKIP` or `LIMIT` after `YIELD` that is not an integer literal
+/// when nothing follows the command. Neo4j 5 takes only a literal there;
+/// Cypher 25 reads any other value as an `ORDER BY`/`SKIP`/`LIMIT` clause of
+/// its own, which cannot end a query.
+fn paging_needs_return(show: &ast_c::Show) -> Result<()> {
+    match non_literal_paging(show) {
+        Some(span) => Err(clause_composition(
+            "a SHOW command's SKIP or LIMIT that is not an integer literal needs a RETURN after it",
+            span,
+        )),
+        None => Ok(()),
+    }
+}
+
+/// The span of the first `SKIP` or `LIMIT` value of `show` that is not an
+/// integer literal (`$p`, `1 + 1`).
+fn non_literal_paging(show: &ast_c::Show) -> Option<Span> {
+    show.skip
+        .iter()
+        .chain(&show.limit)
+        .find(|e| {
+            !matches!(
+                e.as_ref(),
+                ast_c::Expression::Literal(ast_c::Literal::Number {
+                    value: ast_c::NumberLiteral::Integer(_),
+                    ..
+                })
+            )
+        })
+        .map(|e| e.span())
+}
+
+/// An [`ErrorKind::InvalidClauseComposition`] error at `span`.
+fn clause_composition(reason: &'static str, span: Span) -> CypherError {
+    CypherError {
+        kind: ErrorKind::InvalidClauseComposition { reason },
+        span,
+        source_label: None,
+        notes: Vec::new(),
+        source: None,
+    }
 }
 
 /// Builds one [`ast_c::SingleQuery`] from its clauses: the top-level and
@@ -3350,7 +3427,53 @@ fn build_collect_subquery(cs: CollectSubquery) -> Result<ast_c::Expression> {
 }
 
 fn build_subquery_single_query_from_clauses(clauses: Vec<Clause>) -> Result<ast_c::SingleQuery> {
-    with_use_clause(clauses, build_subquery_single_query_parts)
+    with_use_clause(clauses, |clauses| {
+        build_lone_show_query(&clauses)
+            .unwrap_or_else(|| build_subquery_single_query_parts(clauses))
+    })
+}
+
+/// Builds a branch of the body of an unscoped `CALL { … }`, where a lone
+/// `SHOW` is the standalone command (see [`lone_show`]).
+fn build_call_body_from_clauses(clauses: Vec<Clause>) -> Result<ast_c::SingleQuery> {
+    with_use_clause(clauses, |clauses| {
+        build_lone_show_query(&clauses).unwrap_or_else(|| build_single_query_parts(clauses))
+    })
+}
+
+/// Builds `clauses` as a query of one `SHOW` clause and the `RETURN` after
+/// it, if they are a lone `SHOW` command (see [`lone_show`]); `None`
+/// otherwise. The `SHOW` then needs no `YIELD`, and may `YIELD *`.
+fn build_lone_show_query(clauses: &[Clause]) -> Option<Result<ast_c::SingleQuery>> {
+    let (None, show, ret) = lone_show(clauses)? else {
+        return None;
+    };
+
+    Some(build_lone_show_parts(show, ret))
+}
+
+/// Builds a lone `SHOW` command, and the `RETURN` after its `YIELD`, as a
+/// single-part query.
+fn build_lone_show_parts(
+    show: &ShowClause,
+    ret: Option<&ReturnClause>,
+) -> Result<ast_c::SingleQuery> {
+    let built = build_show(show.clone())?;
+    let body = match ret {
+        Some(ret) => ast_c::SinglePartBody::Return(build_return(ret.clone())?),
+        None => {
+            paging_needs_return(&built)?;
+            ast_c::SinglePartBody::None
+        }
+    };
+    let clauses = vec![ast_c::QueryClause::Reading(ast_c::ReadingClause::Show(
+        Box::new(built),
+    ))];
+
+    Ok(ast_c::SingleQuery {
+        use_clause: None,
+        kind: ast_c::SingleQueryKind::SinglePart(ast_c::SinglePartQuery { clauses, body }),
+    })
 }
 
 /// Builds the body of a subquery-expression part. Unlike top-level queries
@@ -3579,26 +3702,33 @@ fn build_yield_item(yi: YieldItem) -> Result<ast_c::YieldItem> {
 
 fn build_call_subquery(c: CallSubqueryClause) -> Result<ast_c::CallSubquery> {
     let sp = span_of(c.syntax());
-    let query = build_next_statement(c.syntax(), build_single_query_from_clauses)?;
-    let in_tx = c.in_transactions().map(build_in_transactions).transpose()?;
-    let scope = c
+    let scope_node = c
         .syntax()
         .children()
-        .find(|n| n.kind() == SyntaxKind::SUBQUERY_SCOPE)
-        .map(|s| {
-            if s.children_with_tokens()
-                .any(|t| t.kind() == SyntaxKind::STAR)
-            {
-                ast_c::SubqueryScope::All
-            } else {
-                ast_c::SubqueryScope::Variables(
-                    s.children()
-                        .filter_map(expressions::Variable::cast)
-                        .map(build_top_variable)
-                        .collect(),
-                )
-            }
-        });
+        .find(|n| n.kind() == SyntaxKind::SUBQUERY_SCOPE);
+    // Neo4j runs a lone `SHOW` in an unscoped `CALL { … }` as the standalone
+    // command, but composes it in `CALL (…) { … }`.
+    let build: SingleQueryBuilder = if scope_node.is_some() {
+        build_single_query_from_clauses
+    } else {
+        build_call_body_from_clauses
+    };
+    let query = build_next_statement(c.syntax(), build)?;
+    let in_tx = c.in_transactions().map(build_in_transactions).transpose()?;
+    let scope = scope_node.map(|s| {
+        if s.children_with_tokens()
+            .any(|t| t.kind() == SyntaxKind::STAR)
+        {
+            ast_c::SubqueryScope::All
+        } else {
+            ast_c::SubqueryScope::Variables(
+                s.children()
+                    .filter_map(expressions::Variable::cast)
+                    .map(build_top_variable)
+                    .collect(),
+            )
+        }
+    });
     Ok(ast_c::CallSubquery {
         optional: c
             .syntax()
@@ -4000,13 +4130,7 @@ fn build_show_clause(c: ShowClause) -> Result<ast_c::Show> {
         Some(_) => return build_show(c),
     };
 
-    Err(CypherError {
-        kind: ErrorKind::InvalidClauseComposition { reason },
-        span: span_of(c.syntax()),
-        source_label: None,
-        notes: Vec::new(),
-        source: None,
-    })
+    Err(clause_composition(reason, span_of(c.syntax())))
 }
 
 fn build_show(c: ShowClause) -> Result<ast_c::Show> {
@@ -4062,12 +4186,14 @@ fn build_show(c: ShowClause) -> Result<ast_c::Show> {
         .and_then(|sr| sr.limit()?.expr())
         .map(|e| build_expression(e).map(Box::new))
         .transpose()?;
-    let where_clause = show_return
-        .and_then(|sr| sr.where_expr())
+    let yield_where = show_return.and_then(|sr| sr.where_expr());
+    let yield_has_where = yield_where.is_some();
+    let where_clause = yield_where
         .or_else(|| c.where_expr())
         .map(build_expression)
         .transpose()?;
-    Ok(ast_c::Show {
+    let show = ast_c::Show {
+        use_clause: None,
         kind,
         yield_items,
         order,
@@ -4076,11 +4202,20 @@ fn build_show(c: ShowClause) -> Result<ast_c::Show> {
         where_clause,
         return_clause: None,
         span: sp,
-    })
+    };
+    // Cypher 25 reads a `SKIP` or `LIMIT` that is not a literal as a clause
+    // of its own, after which the `YIELD`'s `WHERE` cannot follow.
+    if yield_has_where && let Some(span) = non_literal_paging(&show) {
+        return Err(clause_composition(
+            "a SHOW command's SKIP or LIMIT before WHERE must be an integer literal",
+            span,
+        ));
+    }
+
+    Ok(show)
 }
 
 fn build_show_kind(k: ShowKind) -> Result<ast_c::ShowKind> {
-    let text = k.syntax().text().to_string().to_uppercase();
     // The first token picks the kind; a name after it (`SHOW DATABASE
     // my_index`) must not.
     let first = k
@@ -4088,7 +4223,9 @@ fn build_show_kind(k: ShowKind) -> Result<ast_c::ShowKind> {
         .first_token()
         .map(|t| t.text().to_uppercase())
         .unwrap_or_default();
-    if first.starts_with("INDEX") {
+    if is_terminate(&k) {
+        Ok(ast_c::ShowKind::Terminate(show_kind_text(&k)))
+    } else if first.starts_with("INDEX") {
         Ok(ast_c::ShowKind::Indexes)
     } else if first.starts_with("CONSTRAINT") {
         Ok(ast_c::ShowKind::Constraints)
@@ -4104,18 +4241,92 @@ fn build_show_kind(k: ShowKind) -> Result<ast_c::ShowKind> {
             .children()
             .find_map(cst_c::schema_cst::SchemaName::cast);
         Ok(ast_c::ShowKind::Database(command_name(name)?))
+    } else if is_composable_show_kind(&show_kind_words(&k)) {
+        Ok(ast_c::ShowKind::Other(show_kind_text(&k)))
     } else {
-        // `SHOW TRANSACTIONS`, `SETTINGS`, `USERS`, … have no AST yet; they
-        // used to become `SHOW INDEXES`.
+        // `SHOW USERS`, `SHOW PRIVILEGES`, … are administration commands,
+        // which are no clause of a query.
         Err(CypherError {
             kind: ErrorKind::Unsupported {
-                production: std::borrow::Cow::Owned(format!("SHOW {}", text.trim())),
+                production: std::borrow::Cow::Owned(format!(
+                    "SHOW {}",
+                    show_kind_text(&k).to_uppercase()
+                )),
             },
             span: span_of(k.syntax()),
             source_label: None,
             notes: Vec::new(),
             source: None,
         })
+    }
+}
+
+/// Whether `k` belongs to `TERMINATE TRANSACTIONS …` rather than `SHOW …`.
+fn is_terminate(k: &ShowKind) -> bool {
+    k.syntax()
+        .parent()
+        .and_then(|clause| clause.first_token())
+        .is_some_and(|t| t.text().eq_ignore_ascii_case("TERMINATE"))
+}
+
+/// The text of a `SHOW` kind as written, trimmed.
+fn show_kind_text(k: &ShowKind) -> String {
+    k.syntax().text().to_string().trim().to_owned()
+}
+
+/// The words of a `SHOW` kind, upper-cased, before its arguments and its
+/// `EXECUTABLE BY …`.
+fn show_kind_words(k: &ShowKind) -> Vec<String> {
+    k.syntax()
+        .children_with_tokens()
+        .map_while(rowan::NodeOrToken::into_token)
+        .filter(|t| !matches!(t.kind(), SyntaxKind::WHITESPACE | SyntaxKind::COMMENT))
+        .map(|t| t.text().to_ascii_uppercase())
+        .take_while(|word| word != "EXECUTABLE")
+        .collect()
+}
+
+/// Whether `words` name a kind of Cypher 25's
+/// `composableShowCommandClauses` that has no variant of its own.
+///
+/// shortcut: the words before `CONSTRAINTS` are checked as a set, not in
+/// the grammar's order; check the order when the kinds get modelled.
+fn is_composable_show_kind(words: &[String]) -> bool {
+    const INDEX_TYPES: &[&str] = &[
+        "ALL", "FULLTEXT", "LOOKUP", "POINT", "RANGE", "TEXT", "VECTOR",
+    ];
+    const CONSTRAINT_WORDS: &[&str] = &[
+        "ALL",
+        "NODE",
+        "RELATIONSHIP",
+        "REL",
+        "EXISTENCE",
+        "EXIST",
+        "PROPERTY",
+        "KEY",
+        "TYPE",
+        "UNIQUE",
+        "UNIQUENESS",
+    ];
+    let words: Vec<&str> = words.iter().map(String::as_str).collect();
+    match words.as_slice() {
+        [kind @ .., "INDEX" | "INDEXES"] => match kind {
+            [] => true,
+            [index_type] => INDEX_TYPES.contains(index_type),
+            _ => false,
+        },
+        [kind @ .., "CONSTRAINT" | "CONSTRAINTS"] => {
+            kind.iter().all(|word| CONSTRAINT_WORDS.contains(word))
+        }
+        [kind @ .., "FUNCTION" | "FUNCTIONS"] => {
+            matches!(kind, [] | ["ALL"] | ["BUILT", "IN"] | ["USER", "DEFINED"])
+        }
+        ["PROCEDURE" | "PROCEDURES" | "TRANSACTION" | "TRANSACTIONS" | "SETTING" | "SETTINGS"]
+        | ["CURRENT", "USER"]
+        | ["CURRENT", "GRAPH", "TYPE"]
+        | ["CURRENT", "GRAPH", "TYPE", "AS", "GRAPH"]
+        | ["DEFAULT" | "HOME", "DATABASE"] => true,
+        _ => false,
     }
 }
 

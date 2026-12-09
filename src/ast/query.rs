@@ -14,7 +14,7 @@ use crate::ast::clause::{
 use crate::ast::expr::Expression;
 use crate::ast::names::{SymbolicName, Variable};
 use crate::ast::procedure::{InQueryCall, StandaloneCall};
-use crate::ast::schema::{SchemaCommand, Show, Use};
+use crate::ast::schema::{SchemaCommand, Show, ShowYieldSpec, Use};
 use crate::error::Span;
 
 /// The root of a parsed Cypher source: a list of top-level statements.
@@ -97,6 +97,27 @@ pub enum SingleQueryKind {
 }
 
 impl SingleQuery {
+    /// The `SHOW` clause that is this query's only clause before its
+    /// `RETURN`, if any (`SHOW FUNCTIONS YIELD name`).
+    pub(crate) fn lone_show(&self) -> Option<&Show> {
+        match &self.kind {
+            SingleQueryKind::SinglePart(SinglePartQuery { clauses, .. }) => {
+                match clauses.as_slice() {
+                    [QueryClause::Reading(ReadingClause::Show(show))] => Some(show),
+                    _ => None,
+                }
+            }
+            SingleQueryKind::MultiPart(_) | SingleQueryKind::Block(_) => None,
+        }
+    }
+
+    /// Whether this query is a lone `SHOW` with `YIELD *` or without
+    /// `YIELD`, whose columns depend on the command and are not modelled.
+    pub(crate) fn has_unmodelled_columns(&self) -> bool {
+        self.lone_show()
+            .is_some_and(|show| !matches!(show.yield_items, Some(ShowYieldSpec::Items(_))))
+    }
+
     /// The final `RETURN` of this query, or `None` if it ends without one
     /// (`FINISH`, updating clauses, a unit subquery).
     pub fn final_return(&self) -> Option<&Return> {
@@ -191,9 +212,13 @@ pub enum ReadingClause {
     /// `LOAD CSV FROM … AS …` clause.
     LoadCsv(LoadCsv),
     /// A `SHOW` command as a clause of a query (Cypher 25's composable
-    /// `SHOW`, `SHOW FUNCTIONS YIELD name WITH …`). It always has `YIELD`
-    /// items, never `YIELD *`, and no [`Show::return_clause`]: a `RETURN`
-    /// after it is a clause of the query.
+    /// `SHOW`, `SHOW FUNCTIONS YIELD name WITH …`). It has no
+    /// [`Show::use_clause`] and no [`Show::return_clause`]: a `USE` before
+    /// it and a `RETURN` after it are clauses of the query. It has `YIELD`
+    /// items, never `YIELD *`, except as the only clause before an optional
+    /// `RETURN` in the body of an unscoped `CALL { … }` or of `COUNT`,
+    /// `EXISTS` or `COLLECT { … }`, where Neo4j runs it as the standalone
+    /// command (`CALL { SHOW FUNCTIONS } RETURN 1`).
     Show(Box<Show>),
 }
 
@@ -551,9 +576,11 @@ impl NextStatement {
 impl RegularQuery {
     /// The columns this query returns; see [`NextStatement::returned_columns`].
     pub(crate) fn returned_columns(&self) -> Vec<(String, Span)> {
+        let Some(ret) = self.final_return() else {
+            return self.yielded_columns();
+        };
         let mut columns: Vec<(String, Span)> = Vec::new();
-        let items = self.final_return().map(|r| r.items.as_slice());
-        for item in items.unwrap_or_default() {
+        for item in &ret.items {
             let column = match (&item.alias, &item.expression) {
                 (Some(alias), _) => (alias.name.name.clone(), alias.name.span),
                 (None, Expression::Variable(v)) => (v.name.name.clone(), v.name.span),
@@ -565,6 +592,35 @@ impl RegularQuery {
             }
         }
         columns
+    }
+
+    /// The columns of a lone `SHOW … YIELD …` without `RETURN`, which Neo4j
+    /// returns like the standalone command: the alias or field name of each
+    /// `YIELD` item.
+    fn yielded_columns(&self) -> Vec<(String, Span)> {
+        let first = match self {
+            RegularQuery::Union(u) => &u.single_query,
+            RegularQuery::When(_) => return Vec::new(),
+        };
+        let Some(ShowYieldSpec::Items(items)) =
+            first.lone_show().and_then(|s| s.yield_items.as_ref())
+        else {
+            return Vec::new();
+        };
+        items
+            .iter()
+            .map(|item| match &item.alias {
+                Some(alias) => (alias.name.name.clone(), alias.name.span),
+                None => (item.procedure_field.name.clone(), item.procedure_field.span),
+            })
+            .collect()
+    }
+
+    /// Whether this query returns rows without a final `RETURN`: it is a
+    /// lone `SHOW` command.
+    pub(crate) fn returns_show_rows(&self) -> bool {
+        self.final_return().is_none()
+            && matches!(self, RegularQuery::Union(u) if u.single_query.lone_show().is_some())
     }
 }
 

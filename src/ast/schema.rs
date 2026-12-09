@@ -190,10 +190,14 @@ pub struct DropConstraint {
     pub span: Span,
 }
 
-/// `SHOW kind [YIELD … [ORDER BY …] [SKIP n] [LIMIT n]] [WHERE …] [RETURN …]`
+/// `[USE g] SHOW kind [YIELD … [ORDER BY …] [SKIP n] [LIMIT n]] [WHERE …] [RETURN …]`
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize))]
 pub struct Show {
+    /// The `USE` before a standalone `USE g SHOW …`; always `None` in a
+    /// [`ReadingClause::Show`](crate::ast::query::ReadingClause::Show), whose
+    /// query holds its `USE`. Boxed to keep `QueryBody` small.
+    pub use_clause: Option<Box<Use>>,
     /// What to show (indexes, constraints, functions, …).
     pub kind: ShowKind,
     /// Optional `YIELD` specification.
@@ -231,6 +235,14 @@ pub enum ShowKind {
     Databases,
     /// `SHOW DATABASE [name]`
     Database(Option<CommandName>),
+    /// Another kind of Cypher 25's `composableShowCommandClauses`, kept as
+    /// written after `SHOW`, up to its `YIELD` or `WHERE`: `RANGE INDEXES`,
+    /// `NODE KEY CONSTRAINTS`, `BUILT IN FUNCTIONS`, `CURRENT USER`,
+    /// `TRANSACTIONS $ids`, `SETTINGS 'a', 'b'`, `HOME DATABASE`, ….
+    Other(String),
+    /// `TERMINATE TRANSACTIONS ids` (Cypher 25's `terminateCommand`), kept as
+    /// written after `TERMINATE`: `TRANSACTIONS 'neo4j-transaction-1'`.
+    Terminate(String),
 }
 
 /// The `EXECUTABLE` filter of `SHOW FUNCTIONS` and `SHOW PROCEDURES`: only

@@ -4626,3 +4626,105 @@ fn rt_composable_show() {
         check!(decypher::parse(query).is_err(), "query: {query}");
     }
 }
+
+/// The kinds of the `SHOW` commands in `query`, in source order.
+fn show_kinds(query: &str) -> Vec<decypher::ast::schema::ShowKind> {
+    use decypher::ast::visit::Visit;
+
+    /// Collects the kind of each `SHOW` it visits.
+    struct Kinds(Vec<decypher::ast::schema::ShowKind>);
+    impl<'ast> Visit<'ast> for Kinds {
+        fn visit_show(&mut self, node: &'ast decypher::ast::schema::Show) {
+            self.0.push(node.kind.clone());
+        }
+    }
+
+    let mut kinds = Kinds(Vec::new());
+    kinds.visit_query(&parse(query).unwrap());
+    kinds.0
+}
+
+/// The `SHOW` forms of #279: a lone `SHOW` as a subquery body, `USE` before
+/// a standalone `SHOW`, the kinds kept as text inside a query, `TERMINATE`,
+/// and a `SKIP`/`LIMIT` value that only a `RETURN` may follow. Checked with
+/// `EXPLAIN` on Neo4j 2026.10.2.
+#[test]
+fn rt_show_leftovers() {
+    use decypher::ast::QueryBody;
+    use decypher::ast::schema::{Show, ShowKind};
+    for query in [
+        "CALL { SHOW FUNCTIONS } RETURN 1;",
+        "CALL { SHOW FUNCTIONS YIELD name } RETURN name;",
+        "CALL { SHOW FUNCTIONS YIELD * RETURN name } RETURN name;",
+        "CALL { SHOW FUNCTIONS WHERE name = 'abs' } RETURN 1;",
+        "CALL { USE neo4j SHOW FUNCTIONS } RETURN 1;",
+        "CALL { SHOW FUNCTIONS YIELD name UNION SHOW PROCEDURES YIELD name } RETURN name;",
+        "RETURN COUNT { SHOW FUNCTIONS } AS c;",
+        "RETURN EXISTS { SHOW FUNCTIONS YIELD name } AS e;",
+        "RETURN COLLECT { SHOW FUNCTIONS YIELD * RETURN name } AS c;",
+        "MATCH (n) SHOW SETTINGS YIELD name RETURN n, name;",
+        "SHOW RANGE INDEXES YIELD name WITH name RETURN name;",
+        "MATCH (n) SHOW NODE UNIQUE CONSTRAINTS YIELD name RETURN name;",
+        "MATCH (n) SHOW USER DEFINED FUNCTIONS EXECUTABLE BY CURRENT USER YIELD name RETURN name;",
+        "MATCH (n) SHOW CURRENT USER YIELD user RETURN user;",
+        "MATCH (n) SHOW TRANSACTIONS n.id YIELD transactionId RETURN transactionId;",
+        "MATCH (n) SHOW SETTINGS 'a', 'b' YIELD name RETURN name;",
+        "WITH 'x' AS t TERMINATE TRANSACTIONS t YIELD message RETURN message;",
+        "CALL { TERMINATE TRANSACTIONS 'x' } RETURN 1;",
+        "SHOW FUNCTIONS YIELD name SKIP $p RETURN name;",
+        "SHOW FUNCTIONS YIELD name LIMIT 1 + 1 WITH name RETURN name;",
+    ] {
+        check!(
+            decypher::parse(query).unwrap().to_cypher() == query,
+            "query: {query}"
+        );
+        roundtrip(query);
+    }
+
+    for query in [
+        "USE neo4j SHOW FUNCTIONS;",
+        "USE neo4j SHOW TRANSACTIONS YIELD * RETURN 1;",
+    ] {
+        let parsed = decypher::parse(query).unwrap();
+        check!(
+            matches!(
+                parsed.statements[0].body,
+                QueryBody::Show(Show {
+                    use_clause: Some(_),
+                    ..
+                })
+            ),
+            "query: {query}"
+        );
+        check!(parsed.to_cypher() == query, "query: {query}");
+    }
+
+    check!(
+        show_kinds("WITH 1 AS x SHOW RANGE INDEXES YIELD name RETURN name")
+            == [ShowKind::Other("RANGE INDEXES".into())]
+    );
+    check!(
+        show_kinds("WITH 't' AS t TERMINATE TRANSACTIONS t YIELD message RETURN message")
+            == [ShowKind::Terminate("TRANSACTIONS t".into())]
+    );
+
+    for query in [
+        "CALL { SHOW FUNCTIONS }",
+        "CALL { SHOW FUNCTIONS RETURN 1 } RETURN 1",
+        "CALL () { SHOW FUNCTIONS } RETURN 1",
+        "CALL () { SHOW FUNCTIONS YIELD * RETURN name } RETURN name",
+        "CALL { SHOW FUNCTIONS YIELD name SKIP $p } RETURN 1",
+        "{ SHOW FUNCTIONS }",
+        "USE neo4j SHOW USERS",
+        "MATCH (n) SHOW USERS YIELD user RETURN user",
+        "MATCH (n) SHOW ALL ROLES YIELD role RETURN role",
+        "MATCH (n) SHOW TRANSACTIONS RETURN 1",
+        "WITH 'x' AS t TERMINATE TRANSACTIONS t",
+        "SHOW FUNCTIONS YIELD name SKIP $p",
+        "SHOW FUNCTIONS YIELD name LIMIT 1 + 1",
+        "SHOW FUNCTIONS YIELD name SKIP 1 LIMIT $p",
+        "SHOW FUNCTIONS YIELD name SKIP $p WHERE name = 'x' RETURN name",
+    ] {
+        check!(decypher::parse(query).is_err(), "query: {query}");
+    }
+}
