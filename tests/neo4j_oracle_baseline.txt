@@ -2,7 +2,6 @@
 # Format: <server> <kind> <query id>  # <message> | <query>
 # Regenerate with: NEO4J_ORACLE_BLESS=1 NEO4J5_URL=… NEO4J25_URL=… cargo test --test neo4j_oracle
 neo4j25 analyze 27fefca2fce3e1a4  # string interpolation expects a Boolean, an Integer, a Float, a String, a Point, a temporal value or a Duration, but got … | RETURN s'{ {a: 1} }' AS t
-neo4j25 analyze 2e01ae096e72ab69  # variable `row` redeclared (first declared at Span { start: 7, end: 10 }) | MATCH (row) LOAD CSV FROM 'f' AS row RETURN row
 neo4j25 over-accept 03fcfc7e25ce00d1  # SyntaxError: Cannot use index hint `USING INDEX n:A(x)` in this context: Must use the property `x`, that the hint is ref… | MATCH (n:A) USING INDEX n:A(x) USING SCAN n:A RETURN n;
 neo4j25 over-accept 04848331df3c5b55  # SyntaxError: Type mismatch: expected Integer but was List<Integer> (line 1, column 22 (offset: 21)) | RETURN range([0], 1, 1)
 neo4j25 over-accept 057c4b4e871e2788  # SyntaxError: The start or end (or both) is required for a collection slice (line 1, column 25 (offset: 24)) | RETURN [1, 2, 3][..] AS x;
@@ -142,6 +141,7 @@ neo4j25 over-accept-parse 13c8018766ea62ad  # SyntaxError: Variable `p` already 
 neo4j25 over-accept-parse 14680ad56075bfdd  # SyntaxError: Illegal aggregation expression(s) in order by: max(n.num2). If an aggregation expression is used in order b… | MATCH (n) WITH n.num1 AS foo ORDER BY n, max(n.num2), n.num1 RETURN foo AS foo
 neo4j25 over-accept-parse 160e166c5d520416  # SyntaxError: Variable `a` not defined (line 1, column 21 (offset: 20)) | RETURN (NOT a) IS NULL AS x;
 neo4j25 over-accept-parse 16f1856ec9cee3e0  # SyntaxError: PatternExpressions are not allowed to introduce new variables: 'r'. (line 1, column 30 (offset: 29)) | MATCH (n) WHERE (n)-[r]->() RETURN n
+neo4j25 over-accept-parse 1716bffe259c68a9  # SyntaxError: The variable `row` is shadowing a variable with the same name from the outer scope and needs to be renamed … | MATCH (row) RETURN COUNT { LOAD CSV FROM 'f' AS row RETURN row } AS c
 neo4j25 over-accept-parse 172d9e56d510c973  # SyntaxError: Type mismatch: r defined with conflicting type Path (expected Node) (line 2, column 8 (offset: 35)) | MATCH r = ()-[*]-() MATCH (r) RETURN r
 neo4j25 over-accept-parse 1772076d558a7391  # SyntaxError: Type mismatch: r defined with conflicting type Relationship (expected Node) (line 1, column 27 (offset: 26)… | MATCH ()-[r]-(), (r) RETURN r
 neo4j25 over-accept-parse 17ad63fc92d9f60f  # SyntaxError: Importing WITH should consist only of simple references to outside variables. Aliasing or expressions are n… | MATCH (n) CALL { WITH n, n.x AS x RETURN x } RETURN x
@@ -507,6 +507,7 @@ neo4j25 over-accept-parse 799d38b510db5ad5  # SyntaxError: Type mismatch: r defi
 neo4j25 over-accept-parse 79a4d21f97268673  # SyntaxError: Coercion of list to boolean is not allowed. Please use `NOT isEmpty(...)` instead. (line 1, column 16 (offs… | RETURN [] AND false
 neo4j25 over-accept-parse 79b34cd2b9a0ffee  # SyntaxError: Variable `p` already declared (line 1, column 31 (offset: 30)) | MATCH ()-[p*]-(), (), p = ()-[]-() RETURN p
 neo4j25 over-accept-parse 7a08576865a79816  # SyntaxError: Variable `c` not defined (line 4, column 15 (offset: 80)) | WITH 1 AS a, 'b' AS b, 3 AS c, true AS d WITH a, b WITH a ORDER BY a, c, e RETURN a
+neo4j25 over-accept-parse 7a8731f5f00d3158  # SyntaxError: The variable `row` is shadowing a variable with the same name from the outer scope and needs to be renamed … | MATCH (row) CALL (row) { LOAD CSV FROM 'f' AS row RETURN row AS r UNION RETURN 1 AS r } RETURN r
 neo4j25 over-accept-parse 7ab2adb3f73c7ed8  # SyntaxError: Invalid input. '-1' is not a valid value. Must be a non-negative integer. (line 3, column 9 (offset: 35)) | MATCH (n) RETURN n LIMIT -1
 neo4j25 over-accept-parse 7ad6bb7571be0bcc  # SyntaxError: Type mismatch: expected Boolean but was Map (line 1, column 16 (offset: 15)) | RETURN {x: []} OR true
 neo4j25 over-accept-parse 7b243abfe33ddd0d  # SyntaxError: Variable `m` not defined (line 1, column 52 (offset: 51)) | MATCH (n) RETURN COUNT { (n)-->(m) } AS c, m
@@ -744,6 +745,7 @@ neo4j25 over-accept-parse ba239c9f0910cd31  # SyntaxError: Type mismatch: expect
 neo4j25 over-accept-parse ba3eb990767247cb  # SyntaxError: PatternExpressions are not allowed to introduce new variables: 'r'. (line 1, column 30 (offset: 29)) | MATCH (n) WHERE (n)-[r:REL*0..2]->(a {num: 5}) RETURN n
 neo4j25 over-accept-parse bae5192ac6695830  # SyntaxError: Coercion of list to boolean is not allowed. Please use `NOT isEmpty(...)` instead. (line 1, column 25 (offs… | RETURN null XOR [null]
 neo4j25 over-accept-parse bb366f1541d0666e  # SyntaxError: Type mismatch: expected Boolean but was String (line 1, column 20 (offset: 19)) | RETURN NOT 'foo'
+neo4j25 over-accept-parse bb4aa7572b84bef2  # SyntaxError: The variable `row` is shadowing a variable with the same name from the outer scope and needs to be renamed … | MATCH (row) CALL (row) { LOAD CSV FROM 'f' AS row RETURN row AS r } RETURN r
 neo4j25 over-accept-parse bb4ab45b8b4fc6bd  # SyntaxError: Type mismatch: r defined with conflicting type Path (expected Node) (line 1, column 47 (offset: 46)) | MATCH (x), r = (s)-[p]->(t)<-[]-(b), (r)-[q]-(b) RETURN r
 neo4j25 over-accept-parse bb4d78214b7b6ccc  # SyntaxError: Variable `n` already declared (line 1, column 23 (offset: 22)) | MATCH (n) LET n = 1 RETURN n
 neo4j25 over-accept-parse bb4e2e2052aa9c05  # SyntaxError: PatternExpressions are not allowed to introduce new variables: 'r'. (line 1, column 31 (offset: 30)) | MATCH (n) WHERE (n)<-[r {}]-(a) RETURN n
@@ -821,6 +823,7 @@ neo4j25 over-accept-parse d198ce29c81e9fe7  # SyntaxError: Variable `y` not defi
 neo4j25 over-accept-parse d1cc2cb1217b9e3f  # SyntaxError: It is not allowed to refer to variables in SKIP, so that the value for SKIP can be statically calculated. (… | MATCH (n) RETURN n SKIP n.count
 neo4j25 over-accept-parse d1d71a86e9f8e6a4  # SyntaxError: Illegal aggregation expression(s) in order by: max(n.num2). If an aggregation expression is used in order b… | MATCH (n) RETURN n.num1 ORDER BY max(n.num2)
 neo4j25 over-accept-parse d1e1006c4368fc36  # SyntaxError: A pattern expression should only be used in order to test the existence of a pattern. It can no longer be u… | MATCH (a), (b), (c) RETURN size((a)-->())
+neo4j25 over-accept-parse d1f23562b77e06c4  # SyntaxError: The variable `row` is shadowing a variable with the same name from the outer scope and needs to be renamed … | MATCH (row) CALL (*) { LOAD CSV FROM 'f' AS row RETURN row AS r } RETURN r
 neo4j25 over-accept-parse d25dcd297b78f0e8  # SyntaxError: Variable `c` not defined (line 4, column 12 (offset: 62)) | MATCH (a:A), (b:B), (c:C) WITH a, b WITH a ORDER BY c RETURN a
 neo4j25 over-accept-parse d2696a9eb99ff617  # SyntaxError: Variable `x` not defined (line 1, column 16 (offset: 15)) | RETURN x IS NULL = y AS x;
 neo4j25 over-accept-parse d29ba347b712c967  # SyntaxError: Type mismatch: n defined with conflicting type Integer (expected Node) (line 2, column 8 (offset: 29)) | WITH 123 AS n MATCH (n) RETURN n
@@ -1011,6 +1014,7 @@ neo4j5 over-accept 28a632004d5871c1  # SyntaxError: Match modes such as `REPEATA
 neo4j5 over-accept 29770aaad9c8ad32  # SyntaxError: Cannot use index hint `USING INDEX SEEK n:A(x)` in this context: Must use the property `x`, that the hint i… | MATCH (n:A) using index SeEk n:A(x) RETURN n
 neo4j5 over-accept 2a8fe7453f49ecb8  # SyntaxError: Invalid input 'GROUP': expected 'FOREACH', ',', 'ORDER BY', 'CALL', 'CREATE', 'LOAD CSV', 'DELETE', 'DETACH… | MATCH (n) RETURN n.a AS a, n.b AS b GROUP BY a, b
 neo4j5 over-accept 2b8855a58794e90b  # SyntaxError: Type mismatch: expected Integer but was List<Integer> (line 1, column 25 (offset: 24)) | RETURN range(0, [1], 1)
+neo4j5 over-accept 2e01ae096e72ab69  # SyntaxError: Variable `row` already declared (line 1, column 42 (offset: 41)) | MATCH (row) LOAD CSV FROM 'f' AS row RETURN row
 neo4j5 over-accept 2f2a20ce8c6d651e  # SyntaxError: Invalid input 'GROUP': expected 'FOREACH', ',', 'ORDER BY', 'CALL', 'CREATE', 'LOAD CSV', 'DELETE', 'DETACH… | MATCH (n) RETURN COUNT(*) AS c GROUP BY ();
 neo4j5 over-accept 2f54401596049c56  # SyntaxError: In a WITH/RETURN with DISTINCT or an aggregation, it is not possible to access variables declared before th… | MATCH (a:A) WITH a, a.num + a.num2 AS sum WITH a.num2 % 3 AS mod, min(sum) AS min ORDER BY sum(sum) LIMIT 2 RETURN mod, …
 neo4j5 over-accept 309454a88c60733b  # SyntaxError: Type mismatch: expected Integer but was Map (line 1, column 28 (offset: 27)) | RETURN range(0, 1, {step: 1})
@@ -1055,6 +1059,7 @@ neo4j5 over-accept 642e184fd9e278ff  # SyntaxError: Invalid input '{': expected 
 neo4j5 over-accept 67a4c8a9a098fb04  # SyntaxError: Invalid input '[': expected an expression, '.' or '=' (line 1, column 30 (offset: 29)) | MATCH (n) SET n.props[$key] = $value RETURN n
 neo4j5 over-accept 6f55fe04162f5540  # SyntaxError: Invalid input '[': expected an expression, 'FOREACH', ',', '.', 'ORDER BY', 'CALL', 'CREATE', 'LOAD CSV', '… | MATCH (n) REMOVE n.m[$key];
 neo4j5 over-accept 6f90dd54f3a3e4a5  # SyntaxError: Type mismatch: expected Integer but was Float (line 1, column 28 (offset: 27)) | RETURN range(0, 1, -1.1)
+neo4j5 over-accept 773b0479975bbf2e  # SyntaxError: Variable `row` already declared (line 1, column 44 (offset: 43)) | WITH 1 AS row LOAD CSV FROM 'f' AS row RETURN row
 neo4j5 over-accept 7857bf4281ff6933  # SyntaxError: Invalid input 'FILTER': expected a graph pattern, 'FOREACH', ',', 'ORDER BY', 'CALL', 'CREATE', 'LOAD CSV',… | MATCH (n) FILTER n.x > 1 RETURN n;
 neo4j5 over-accept 79b1cc5de8987028  # SyntaxError: Invalid input 'IN': expected ':' (line 1, column 19 (offset: 18)) | RETURN {x IN [1, 2] | toString(x): x * 2} AS m;
 neo4j5 over-accept 7cf2e99d004305a9  # SyntaxError: Type mismatch: expected Integer but was String (line 1, column 25 (offset: 24)) | RETURN range(0, 'xyz', 1)
@@ -1213,6 +1218,7 @@ neo4j5 over-accept-parse 13c8018766ea62ad  # SyntaxError: Variable `p` already d
 neo4j5 over-accept-parse 14680ad56075bfdd  # SyntaxError: Cannot use aggregation in ORDER BY if there are no aggregate expressions in the preceding WITH (line 2, col… | MATCH (n) WITH n.num1 AS foo ORDER BY n, max(n.num2), n.num1 RETURN foo AS foo
 neo4j5 over-accept-parse 160e166c5d520416  # SyntaxError: Variable `a` not defined (line 1, column 21 (offset: 20)) | RETURN (NOT a) IS NULL AS x;
 neo4j5 over-accept-parse 16f1856ec9cee3e0  # SyntaxError: PatternExpressions are not allowed to introduce new variables: 'r'. (line 1, column 30 (offset: 29)) | MATCH (n) WHERE (n)-[r]->() RETURN n
+neo4j5 over-accept-parse 1716bffe259c68a9  # SyntaxError: The variable `row` is shadowing a variable with the same name from the outer scope and needs to be renamed … | MATCH (row) RETURN COUNT { LOAD CSV FROM 'f' AS row RETURN row } AS c
 neo4j5 over-accept-parse 172d9e56d510c973  # SyntaxError: Type mismatch: r defined with conflicting type Path (expected Node) (line 2, column 8 (offset: 35)) | MATCH r = ()-[*]-() MATCH (r) RETURN r
 neo4j5 over-accept-parse 1772076d558a7391  # SyntaxError: Type mismatch: r defined with conflicting type Relationship (expected Node) (line 1, column 27 (offset: 26)… | MATCH ()-[r]-(), (r) RETURN r
 neo4j5 over-accept-parse 17ad63fc92d9f60f  # SyntaxError: Importing WITH should consist only of simple references to outside variables. Aliasing or expressions are n… | MATCH (n) CALL { WITH n, n.x AS x RETURN x } RETURN x
@@ -1302,7 +1308,6 @@ neo4j5 over-accept-parse 2c252a79c7509adc  # SyntaxError: Variable `a` not defin
 neo4j5 over-accept-parse 2c4ddba16eb149b3  # SyntaxError: Type mismatch: r defined with conflicting type List<Integer> (expected Relationship) (line 2, column 11 (of… | WITH [10] AS r MATCH ()-[r]-() RETURN r
 neo4j5 over-accept-parse 2cfed912dbf6057f  # SyntaxError: Variable `d` not defined (line 4, column 12 (offset: 62)) | MATCH (a:A), (b:B), (c:C) WITH a, b WITH a ORDER BY d RETURN a
 neo4j5 over-accept-parse 2de782cf174fc5d6  # SyntaxError: Invalid input 'DEFINE': expected 'FOREACH', 'ALTER', 'ORDER BY', 'CALL', 'USING PERIODIC COMMIT', 'CREATE',… | DEFINE FUNCTION f(x :: FLOAT) = x RETURN f(1) AS r
-neo4j5 over-accept-parse 2e01ae096e72ab69  # SyntaxError: Variable `row` already declared (line 1, column 42 (offset: 41)) | MATCH (row) LOAD CSV FROM 'f' AS row RETURN row
 neo4j5 over-accept-parse 2e6d11366ab01687  # SyntaxError: Invalid input 'DEFINE': expected 'FOREACH', 'ALTER', 'ORDER BY', 'CALL', 'USING PERIODIC COMMIT', 'CREATE',… | DEFINE FUNCTION f(x = y) = x RETURN f() AS z
 neo4j5 over-accept-parse 2ec48bdfc1535212  # SyntaxError: Variable `e` not defined (line 4, column 12 (offset: 77)) | WITH 1 AS a, 'b' AS b, 3 AS c, true AS d WITH a, b WITH a ORDER BY e, b, e, f, a RETURN a
 neo4j5 over-accept-parse 2ecd3614df575a06  # SyntaxError: Variable `p` already declared (line 1, column 32 (offset: 31)) | MATCH (p)-[]-()-[]-(), p = ()-[]-() RETURN p
@@ -1591,6 +1596,7 @@ neo4j5 over-accept-parse 799d38b510db5ad5  # SyntaxError: Type mismatch: r defin
 neo4j5 over-accept-parse 79a4d21f97268673  # SyntaxError: Coercion of list to boolean is not allowed. Please use `NOT isEmpty(...)` instead. (line 1, column 16 (offs… | RETURN [] AND false
 neo4j5 over-accept-parse 79b34cd2b9a0ffee  # SyntaxError: Variable `p` already declared (line 1, column 31 (offset: 30)) | MATCH ()-[p*]-(), (), p = ()-[]-() RETURN p
 neo4j5 over-accept-parse 7a08576865a79816  # SyntaxError: Variable `c` not defined (line 4, column 15 (offset: 80)) | WITH 1 AS a, 'b' AS b, 3 AS c, true AS d WITH a, b WITH a ORDER BY a, c, e RETURN a
+neo4j5 over-accept-parse 7a8731f5f00d3158  # SyntaxError: The variable `row` is shadowing an imported variable with the same name and needs to be renamed (line 1, co… | MATCH (row) CALL (row) { LOAD CSV FROM 'f' AS row RETURN row AS r UNION RETURN 1 AS r } RETURN r
 neo4j5 over-accept-parse 7ab2adb3f73c7ed8  # SyntaxError: Invalid input. '-1' is not a valid value. Must be a non-negative integer. (line 3, column 9 (offset: 35)) | MATCH (n) RETURN n LIMIT -1
 neo4j5 over-accept-parse 7ad6bb7571be0bcc  # SyntaxError: Type mismatch: expected Boolean but was Map (line 1, column 16 (offset: 15)) | RETURN {x: []} OR true
 neo4j5 over-accept-parse 7b243abfe33ddd0d  # SyntaxError: Variable `m` not defined (line 1, column 52 (offset: 51)) | MATCH (n) RETURN COUNT { (n)-->(m) } AS c, m
@@ -1837,6 +1843,7 @@ neo4j5 over-accept-parse ba239c9f0910cd31  # SyntaxError: Type mismatch: expecte
 neo4j5 over-accept-parse ba3eb990767247cb  # SyntaxError: PatternExpressions are not allowed to introduce new variables: 'r'. (line 1, column 30 (offset: 29)) | MATCH (n) WHERE (n)-[r:REL*0..2]->(a {num: 5}) RETURN n
 neo4j5 over-accept-parse bae5192ac6695830  # SyntaxError: Coercion of list to boolean is not allowed. Please use `NOT isEmpty(...)` instead. (line 1, column 25 (offs… | RETURN null XOR [null]
 neo4j5 over-accept-parse bb366f1541d0666e  # SyntaxError: Type mismatch: expected Boolean but was String (line 1, column 20 (offset: 19)) | RETURN NOT 'foo'
+neo4j5 over-accept-parse bb4aa7572b84bef2  # SyntaxError: The variable `row` is shadowing an imported variable with the same name and needs to be renamed (line 1, co… | MATCH (row) CALL (row) { LOAD CSV FROM 'f' AS row RETURN row AS r } RETURN r
 neo4j5 over-accept-parse bb4ab45b8b4fc6bd  # SyntaxError: Type mismatch: r defined with conflicting type Path (expected Node) (line 1, column 47 (offset: 46)) | MATCH (x), r = (s)-[p]->(t)<-[]-(b), (r)-[q]-(b) RETURN r
 neo4j5 over-accept-parse bb4d78214b7b6ccc  # SyntaxError: Invalid input 'LET': expected a graph pattern, 'FOREACH', ',', 'ORDER BY', 'CALL', 'CREATE', 'LOAD CSV', 'D… | MATCH (n) LET n = 1 RETURN n
 neo4j5 over-accept-parse bb4e2e2052aa9c05  # SyntaxError: PatternExpressions are not allowed to introduce new variables: 'r'. (line 1, column 31 (offset: 30)) | MATCH (n) WHERE (n)<-[r {}]-(a) RETURN n
@@ -1917,6 +1924,7 @@ neo4j5 over-accept-parse d198ce29c81e9fe7  # SyntaxError: Invalid input ''{y}'':
 neo4j5 over-accept-parse d1cc2cb1217b9e3f  # SyntaxError: It is not allowed to refer to variables in SKIP, so that the value for SKIP can be statically calculated. (… | MATCH (n) RETURN n SKIP n.count
 neo4j5 over-accept-parse d1d71a86e9f8e6a4  # SyntaxError: Cannot use aggregation in ORDER BY if there are no aggregate expressions in the preceding RETURN (line 2, c… | MATCH (n) RETURN n.num1 ORDER BY max(n.num2)
 neo4j5 over-accept-parse d1e1006c4368fc36  # SyntaxError: A pattern expression should only be used in order to test the existence of a pattern. It can no longer be u… | MATCH (a), (b), (c) RETURN size((a)-->())
+neo4j5 over-accept-parse d1f23562b77e06c4  # SyntaxError: The variable `row` is shadowing an imported variable with the same name and needs to be renamed (line 1, co… | MATCH (row) CALL (*) { LOAD CSV FROM 'f' AS row RETURN row AS r } RETURN r
 neo4j5 over-accept-parse d23297e91c31bfa9  # SyntaxError: Invalid input 'SEARCH': expected a graph pattern, 'FOREACH', ',', 'ORDER BY', 'CALL', 'CREATE', 'LOAD CSV',… | MATCH (m:Movie) SEARCH m IN (VECTOR INDEX moviePlots FOR $vec LIMIT 5) SCORE AS score RETURN m, score;
 neo4j5 over-accept-parse d25dcd297b78f0e8  # SyntaxError: Variable `c` not defined (line 4, column 12 (offset: 62)) | MATCH (a:A), (b:B), (c:C) WITH a, b WITH a ORDER BY c RETURN a
 neo4j5 over-accept-parse d2696a9eb99ff617  # SyntaxError: Variable `x` not defined (line 1, column 16 (offset: 15)) | RETURN x IS NULL = y AS x;
