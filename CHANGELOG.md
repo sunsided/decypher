@@ -54,6 +54,8 @@ are marked **Breaking** below.
 - A keyword used as a variable, such as `node`, can take a map projection:
   `RETURN node{.*, embedding: null}` was rejected with `expected clause`
   (#254).
+- A quoted string may contain a line break, as in Neo4j: `RETURN 'a` and a new
+  line and `b'` was rejected as an unterminated string (#255).
 
 ## [0.5.0] - 2026-12-01
 

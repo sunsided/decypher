@@ -477,16 +477,20 @@ impl<'a> Parser<'a> {
     ///
     /// The `expected` tokens are sorted and deduplicated before being stored.
     pub(crate) fn error_here_with_notes(&mut self, expected: &[Expected], notes: Vec<Note>) {
+        let start = self.byte_pos;
+        self.error_at(Span::new(start, start + self.current_len), expected, notes);
+    }
+
+    /// Emit a diagnostic for the text at `span`, which need not be a whole
+    /// token. Does not consume any tokens.
+    pub(crate) fn error_at(&mut self, span: Span, expected: &[Expected], notes: Vec<Note>) {
         // Rules unwinding after a nesting error would each report the fake end
         // of input.
         if self.halted.is_some() {
             return;
         }
-        let start = self.byte_pos;
-        let end = start + self.current_len;
-        let span = Span::new(start, end);
-        let found = if self.current_len > 0 {
-            self.input[start..end].to_string()
+        let found = if span.end > span.start {
+            self.input[span.start..span.end].to_string()
         } else {
             String::from("<end of input>")
         };

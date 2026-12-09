@@ -386,9 +386,6 @@ impl<'a> Lexer<'a> {
                         }
                         continue;
                     }
-                    if c == '\n' {
-                        break;
-                    }
                     self.bump();
                 }
                 let kind = if terminated {

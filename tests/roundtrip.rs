@@ -2668,6 +2668,30 @@ fn map_comprehensions(query: &str) -> Vec<(String, String)> {
     collector.0
 }
 
+/// Round-trip `rt string newline`: a quoted string may contain a line break.
+///
+/// Unit: `ToCypher::to_cypher` / `parse`
+/// Precondition: Single and double quoted strings with a raw line break, one
+///               of them next to a concatenation, as langchain sends them.
+/// Expectation: Each parses; the printed form writes the break as `\n`, and
+///              that round-trips (a string with a break is printed in single
+///              quotes).
+#[test]
+fn rt_string_literal_with_newline() {
+    for (query, printed) in [
+        ("RETURN 'a\nb' AS s", "RETURN 'a\\nb' AS s;"),
+        ("RETURN \"a\nb\" AS s", "RETURN 'a\\nb' AS s;"),
+        (
+            "WITH \"type:\" + 'x' + \"\ntitle: \" AS c RETURN c",
+            "WITH \"type:\" + 'x' + '\\ntitle: ' AS c RETURN c;",
+        ),
+    ] {
+        let emitted = decypher::parse(query).unwrap().to_cypher();
+        check!(emitted == printed, "query: {query}");
+        roundtrip(printed);
+    }
+}
+
 /// Round-trip `rt keyword map projection`: a non-reserved keyword is the
 /// variable of a map projection, as in `node{.*, embedding: null}`.
 ///

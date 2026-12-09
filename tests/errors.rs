@@ -1056,6 +1056,22 @@ fn test_mismatched_span_renders() {
     }
 }
 
+/// A string without its closing quote is reported at the opening quote, not
+/// over the rest of the input it runs to.
+///
+/// Unit: `parse()`
+/// Precondition: `RETURN 'abc` followed by a line break and `RETURN 1`.
+/// Expectation: The error spans the `'` alone and names the quote as found.
+#[test]
+fn test_unterminated_string_points_at_quote() {
+    let err = parse("RETURN 'abc\nRETURN 1").unwrap_err();
+    check!(err.span == decypher::error::Span::new(7, 8));
+    check!(
+        err.to_string().contains("unexpected token `'`"),
+        "got: {err}"
+    );
+}
+
 /// A block comment without `*/` is an error rather than hiding the rest.
 ///
 /// Unit: `parse()`

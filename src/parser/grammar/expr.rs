@@ -1,4 +1,4 @@
-use crate::error::Expected;
+use crate::error::{Expected, Span};
 use crate::parser::Parser;
 use crate::syntax::SyntaxKind;
 use std::borrow::Cow;
@@ -1817,9 +1817,15 @@ fn parse_atom(p: &mut Parser) {
                 let end = start + p.current_len;
                 if let Some(text) = p.input.get(start..end) {
                     if text.starts_with('\'') || text.starts_with('"') {
-                        p.error_here(&[Expected::Category(Cow::Borrowed(
-                            "closing quote for unterminated string",
-                        ))]);
+                        // The lexer runs a string without its closing quote to
+                        // the end of input, so point at the opening quote only.
+                        p.error_at(
+                            Span::new(start, start + 1),
+                            &[Expected::Category(Cow::Borrowed(
+                                "closing quote for unterminated string",
+                            ))],
+                            Vec::new(),
+                        );
                     } else {
                         p.error_here(&[Expected::Category(Cow::Borrowed("expression"))]);
                     }
