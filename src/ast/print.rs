@@ -35,6 +35,7 @@ use crate::ast::query::*;
 use crate::ast::schema::*;
 use crate::parser::grammar::expr::{
     Prec, continues_expression, keyword_can_be_name, keyword_starts_call,
+    text_starts_chronological_operand,
 };
 use crate::parser::lexer::keyword_kind;
 use crate::parser::starts_clause;
@@ -1040,10 +1041,15 @@ impl ToCypher for PatternElement {
                 Ok(())
             }
             PatternElement::Parenthesized {
+                variable,
                 element,
                 where_clause,
             } => {
                 write!(w, "(")?;
+                if let Some(var) = variable {
+                    var.write_cypher(w)?;
+                    write!(w, " = ")?;
+                }
                 element.write_cypher(w)?;
                 if let Some(predicate) = where_clause {
                     write!(w, " WHERE ")?;
@@ -1319,6 +1325,21 @@ impl ToCypher for Expression {
                     write!(w, "{} ", form.as_str())?;
                 }
                 write!(w, "NORMALIZED")
+            }
+            Expression::Chronological {
+                lhs,
+                op,
+                negated,
+                rhs,
+                ..
+            } => {
+                write_left(lhs, Prec::PREDICATE, w)?;
+                write!(w, " IS ")?;
+                if *negated {
+                    write!(w, "NOT ")?;
+                }
+                write!(w, "{} ", op.as_str())?;
+                write_chronological_operand(rhs, w)
             }
             Expression::IsTyped {
                 operand,
@@ -2435,6 +2456,18 @@ impl ToCypher for Show {
                 }
             }
         }
+        if let Some(order) = &self.order {
+            write!(w, " ")?;
+            order.write_cypher(w)?;
+        }
+        if let Some(skip) = &self.skip {
+            write!(w, " SKIP ")?;
+            skip.write_cypher(w)?;
+        }
+        if let Some(limit) = &self.limit {
+            write!(w, " LIMIT ")?;
+            limit.write_cypher(w)?;
+        }
         if let Some(wc) = &self.where_clause {
             write!(w, " WHERE ")?;
             wc.write_cypher(w)?;
@@ -2452,14 +2485,37 @@ impl ToCypher for ShowKind {
         match self {
             ShowKind::Indexes => write!(w, "INDEXES"),
             ShowKind::Constraints => write!(w, "CONSTRAINTS"),
-            ShowKind::Functions => write!(w, "FUNCTIONS"),
-            ShowKind::Procedures => write!(w, "PROCEDURES"),
+            ShowKind::Functions(executable) => {
+                write!(w, "FUNCTIONS")?;
+                write_show_executable(executable.as_ref(), w)
+            }
+            ShowKind::Procedures(executable) => {
+                write!(w, "PROCEDURES")?;
+                write_show_executable(executable.as_ref(), w)
+            }
             ShowKind::Databases => write!(w, "DATABASES"),
             ShowKind::Database(None) => write!(w, "DATABASE"),
             ShowKind::Database(Some(name)) => {
                 write!(w, "DATABASE ")?;
                 name.write_cypher(w)
             }
+        }
+    }
+}
+
+/// Writes the ` EXECUTABLE [BY …]` of `SHOW FUNCTIONS` or `SHOW PROCEDURES`,
+/// with a leading space, or nothing for `None`.
+fn write_show_executable(
+    executable: Option<&ShowExecutable>,
+    w: &mut dyn fmt::Write,
+) -> fmt::Result {
+    match executable {
+        None => Ok(()),
+        Some(ShowExecutable::Executable) => write!(w, " EXECUTABLE"),
+        Some(ShowExecutable::ByCurrentUser) => write!(w, " EXECUTABLE BY CURRENT USER"),
+        Some(ShowExecutable::ByUser(name)) => {
+            write!(w, " EXECUTABLE BY ")?;
+            write_name(&name.name, NamePosition::Command, w)
         }
     }
 }
@@ -2651,6 +2707,18 @@ fn write_right(expr: &Expression, slot: Prec, w: &mut dyn fmt::Write) -> fmt::Re
     write_wrapped(expr, !fits_slot(expr, slot), w)
 }
 
+/// Writes the right operand of a chronological comparison. Unless it starts
+/// like an operand, `n IS BEFORE -1` would read as the label predicate
+/// `n IS BEFORE` minus one, so it goes in parentheses.
+fn write_chronological_operand(rhs: &Expression, w: &mut dyn fmt::Write) -> fmt::Result {
+    let text = rhs.to_cypher();
+    if fits_slot(rhs, Prec::ADD_SUB) && text_starts_chronological_operand(&text) {
+        write!(w, "{text}")
+    } else {
+        write!(w, "({text})")
+    }
+}
+
 /// The level of an infix operator. Every infix operator is
 /// left-associative, `^` included.
 fn binary_level(op: BinaryOperator) -> Prec {
@@ -2724,7 +2792,8 @@ fn level(expr: &Expression) -> Option<Prec> {
         Expression::In { .. }
         | Expression::IsNull { .. }
         | Expression::IsTyped { .. }
-        | Expression::IsNormalized { .. } => Some(Prec::PREDICATE),
+        | Expression::IsNormalized { .. }
+        | Expression::Chronological { .. } => Some(Prec::PREDICATE),
         Expression::NodeLabels { base, labels, .. } if labels_print_is(base, labels) => {
             Some(Prec::PREDICATE)
         }

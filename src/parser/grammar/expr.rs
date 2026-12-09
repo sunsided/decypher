@@ -375,7 +375,16 @@ fn parse_is_null(p: &mut Parser) {
     let is_form = ["NFC", "NFD", "NFKC", "NFKD"]
         .iter()
         .any(|form| p.at_bare_word(form));
-    if p.at_bare_word("NORMALIZED") || is_form {
+    if at_chronological_operator(p) {
+        p.start_node_at(checkpoint, SyntaxKind::CHRONOLOGICAL_PREDICATE_EXPR);
+        if p.at_bare_word("SAME") {
+            p.bump();
+            p.skip_trivia();
+        }
+        p.bump(); // BEFORE, AFTER, INSTANT or REPRESENTATION
+        p.skip_trivia();
+        expr_bp(p, Prec::ADD_SUB);
+    } else if p.at_bare_word("NORMALIZED") || is_form {
         p.start_node_at(checkpoint, SyntaxKind::NORMALIZED_PREDICATE_EXPR);
         if is_form {
             p.bump();
@@ -401,6 +410,58 @@ fn parse_is_null(p: &mut Parser) {
         p.expect(SyntaxKind::NULL_KW);
     }
     p.builder.finish_node();
+}
+
+/// Whether a chronological comparison (Cypher 25) follows `IS [NOT]`:
+/// `SAME INSTANT`, `SAME REPRESENTATION`, or `BEFORE` or `AFTER` before the
+/// start of an operand.
+///
+/// Without an operand, `n IS BEFORE` stays a label predicate, as in Neo4j
+/// 5.26 and 2026.10. So do `n IS BEFORE + 1` and `n IS BEFORE [0]`, which
+/// already parsed that way.
+fn at_chronological_operator(p: &Parser) -> bool {
+    if p.at_bare_word("SAME") {
+        return peek_texts(p, 1).first().is_some_and(|w| {
+            w.eq_ignore_ascii_case("INSTANT") || w.eq_ignore_ascii_case("REPRESENTATION")
+        });
+    }
+    (p.at_bare_word("BEFORE") || p.at_bare_word("AFTER"))
+        && starts_chronological_operand(&p.lookahead())
+}
+
+/// Whether the operand of `IS BEFORE` or `IS AFTER` starts at the cursor:
+/// a literal, a name, a parameter, a parenthesised expression, a map, `CASE`,
+/// `EXISTS`, or a call such as `count(…)`. A clause or the end of a query
+/// after the word leaves it a label.
+fn starts_chronological_operand(p: &Parser) -> bool {
+    match p.current_kind() {
+        SyntaxKind::INTEGER
+        | SyntaxKind::FLOAT
+        | SyntaxKind::STRING
+        | SyntaxKind::INTERPOLATED_START
+        | SyntaxKind::ESCAPED_IDENT
+        | SyntaxKind::L_PAREN
+        | SyntaxKind::L_BRACE
+        | SyntaxKind::DOLLAR
+        | SyntaxKind::TRUE_KW
+        | SyntaxKind::FALSE_KW
+        | SyntaxKind::NULL_KW
+        | SyntaxKind::KW_CASE
+        | SyntaxKind::KW_EXISTS => true,
+        SyntaxKind::IDENT => {
+            !(p.is_clause_start()
+                || at_query_end(p)
+                || (p.at_bare_word("GROUP") && p.peek_next_non_trivia() == Some(SyntaxKind::KW_BY)))
+        }
+        kind => keyword_starts_call(kind) && p.peek_next_non_trivia() == Some(SyntaxKind::L_PAREN),
+    }
+}
+
+/// Whether `text` starts with what [`starts_chronological_operand`] takes,
+/// so that the printer can put any other operand of `IS BEFORE` in
+/// parentheses (`n IS BEFORE (-1)`).
+pub(crate) fn text_starts_chronological_operand(text: &str) -> bool {
+    starts_chronological_operand(&Parser::new(text))
 }
 
 /// Words that may appear in a GQL value type (`INTEGER`, `LIST<STRING>`,
@@ -695,6 +756,16 @@ fn is_label_check_follow(p: &Parser) -> bool {
     }
 }
 
+/// A lookahead parser at the word after the `IS [NOT]` at the cursor.
+fn after_is<'a>(p: &Parser<'a>) -> Parser<'a> {
+    let next = p.lookahead();
+    if next.at(SyntaxKind::KW_NOT) {
+        next.lookahead()
+    } else {
+        next
+    }
+}
+
 /// Whether `IS` at the current position starts a GQL label predicate
 /// (`n IS Person`) rather than `IS [NOT] NULL`, `IS [NOT] [form] NORMALIZED`
 /// or the type predicate `IS :: <type>` / `IS TYPED <type>`.
@@ -717,6 +788,9 @@ fn is_label_predicate_after_is(p: &Parser) -> bool {
         (tok, end) = after_not;
     }
     let text = p.input.get(end - tok.text_len..end).unwrap_or_default();
+    if tok.kind == SyntaxKind::IDENT && at_chronological_operator(&after_is(p)) {
+        return false;
+    }
     match tok.kind {
         SyntaxKind::NULL_KW | SyntaxKind::KW_NOT | SyntaxKind::COLON => false,
         // `IS [form] NORMALIZED` and `IS TYPED <type>` keep their meaning; a
@@ -3047,7 +3121,32 @@ fn parse_order_skip_limit_clause(p: &mut Parser) {
 /// its expression (`RETURN all ORDER BY …`, `RETURN all NEXT …`,
 /// `RETURN all AND x`), so an `ALL` before it is a name, not the modifier.
 fn ends_projection_item(next: &Parser) -> bool {
-    next.is_clause_start()
+    if next.at(SyntaxKind::KW_SKIP) || next.at(SyntaxKind::KW_LIMIT) {
+        return !is_whole_item(next);
+    }
+    ends_item_before(next)
+}
+
+/// Whether the `SKIP` or `LIMIT` at `next` is a whole projection item
+/// (`RETURN ALL skip`, `count(ALL limit)`). Then the token after it ends the
+/// item. Otherwise it starts the clause with its count, which can be any
+/// expression (`RETURN all LIMIT toInteger(1)`), as in Neo4j.
+fn is_whole_item(next: &Parser) -> bool {
+    let after = next.lookahead();
+    after.current_len() == 0
+        || matches!(
+            after.current_kind(),
+            SyntaxKind::SEMICOLON | SyntaxKind::COMMA | SyntaxKind::R_PAREN | SyntaxKind::R_BRACE
+        )
+        || ends_item_before(&after)
+}
+
+/// Whether the token at `next` ends a projection item before it, where
+/// `SKIP` and `LIMIT` always start their clause.
+fn ends_item_before(next: &Parser) -> bool {
+    // `ORDER` without `BY` is a name (`RETURN ALL order`).
+    (next.is_clause_start() && !next.at(SyntaxKind::KW_ORDER))
+        || at_order_skip_limit(next)
         || at_query_end(next)
         // `GROUP BY` (Cypher 25) ends the items without starting a clause.
         || next.at_bare_word("GROUP")
@@ -3755,11 +3854,23 @@ fn parse_pattern_element_unguarded(p: &mut Parser) {
         // Check if this is a parenthesized PatternElement: ((a)-[r]->(b))
         // or just a regular node pattern: (a)-[r]->(b)
         // Use the same heuristic as parse_atom
-        is_nested = looks_like_nested_pattern_element(p);
+        is_nested = looks_like_nested_pattern_element(p) || looks_like_subpath_variable(p);
         if is_nested {
             // ((a)-[r]->(b)) — outer parens wrapping inner PatternElement
             p.bump(); // outer (
             p.skip_trivia();
+            // `(p = (a)-->(b))`: a subpath variable (Neo4j's `pattern` in
+            // `parenthesizedPath`).
+            if at_name(p) && p.peek_next_non_trivia() == Some(SyntaxKind::EQ) {
+                p.start_node(SyntaxKind::VARIABLE);
+                p.start_node(SyntaxKind::SYMBOLIC_NAME);
+                p.bump();
+                p.builder.finish_node();
+                p.builder.finish_node();
+                p.skip_trivia();
+                p.bump(); // =
+                p.skip_trivia();
+            }
             // Inner could be another L_PAREN (recursive nested) or NodePattern
             if p.at(SyntaxKind::L_PAREN) {
                 parse_pattern_element(p);
@@ -3813,6 +3924,17 @@ fn looks_like_nested_pattern_element(p: &Parser) -> bool {
             None => return false,
         }
     }
+}
+
+/// Whether the parser is at `( name =`, a parenthesized path with a subpath
+/// variable. A node pattern never has `=` after its variable.
+fn looks_like_subpath_variable(p: &Parser) -> bool {
+    let mut lx = p.lexer.clone();
+    let mut significant = std::iter::from_fn(|| lx.advance())
+        .filter(|tok| tok.kind != SyntaxKind::WHITESPACE)
+        .map(|tok| tok.kind);
+    significant.next();
+    significant.next() == Some(SyntaxKind::EQ)
 }
 
 fn parse_pattern_element_chain(p: &mut Parser) {
@@ -4101,6 +4223,20 @@ fn parse_order_skip_limit(p: &mut Parser) {
     }
 }
 
+/// Whether `ORDER BY`, `SKIP n` or `LIMIT n` starts at the cursor, where
+/// projection items are missing (`RETURN ORDER BY 1`). Without `BY` or a
+/// count, `order`, `skip` and `limit` are names (`RETURN order`), as in Neo4j.
+/// A name followed by a count (`RETURN skip 1`) is invalid in Neo4j too, so it
+/// is reported as a missing projection, where Neo4j reports the count.
+fn at_order_skip_limit(p: &Parser) -> bool {
+    let next = p.peek_next_non_trivia();
+    if p.at(SyntaxKind::KW_ORDER) {
+        return next == Some(SyntaxKind::KW_BY);
+    }
+    (p.at(SyntaxKind::KW_SKIP) || p.at(SyntaxKind::KW_LIMIT))
+        && matches!(next, Some(SyntaxKind::INTEGER | SyntaxKind::DOLLAR))
+}
+
 fn parse_projection_items(p: &mut Parser) {
     p.start_node(SyntaxKind::PROJECTION_ITEMS);
     if p.at(SyntaxKind::STAR) {
@@ -4116,9 +4252,7 @@ fn parse_projection_items(p: &mut Parser) {
                 p.skip_trivia();
             }
         }
-    } else if p.at(SyntaxKind::KW_ORDER)
-        || p.at(SyntaxKind::KW_SKIP)
-        || p.at(SyntaxKind::KW_LIMIT)
+    } else if at_order_skip_limit(p)
         || p.at(SyntaxKind::SEMICOLON)
         || p.at(SyntaxKind::KW_UNION)
         || p.at(SyntaxKind::KW_END)
@@ -5175,6 +5309,9 @@ fn parse_drop_schema_name(p: &mut Parser) {
 
 // ── SHOW clause ─────────────────────────────────────────────────
 
+/// `SHOW kind [YIELD … [RETURN …] | WHERE expr]` (Neo4j's `showCommandYield`).
+/// A `RETURN` comes only after `YIELD`. A `WHERE` without `YIELD` is a
+/// direct child of the `SHOW_CLAUSE` node.
 fn parse_show_clause(p: &mut Parser) {
     p.start_node(SyntaxKind::SHOW_CLAUSE);
     p.bump(); // SHOW
@@ -5182,28 +5319,34 @@ fn parse_show_clause(p: &mut Parser) {
     // SHOW kind: INDEXES, CONSTRAINTS, DATABASES, PROCEDURES, FUNCTIONS, etc.
     parse_show_kind(p);
     p.skip_trivia();
-    // Optional YIELD
     if p.at(SyntaxKind::KW_YIELD) {
         p.bump();
         p.skip_trivia();
         parse_show_yield(p);
-    }
-    // Optional trailing RETURN <projection>
-    if p.at(SyntaxKind::KW_RETURN) {
-        parse_return_clause(p);
+        if p.at(SyntaxKind::KW_RETURN) {
+            parse_return_clause(p);
+        }
+    } else if p.at(SyntaxKind::KW_WHERE) {
+        p.bump();
+        p.skip_trivia();
+        expr_bp(p, Prec::MIN);
     }
     p.builder.finish_node();
 }
 
+/// What a `SHOW` command shows, in a `SHOW_KIND` node: the kind keyword and
+/// what belongs to it (a database name, `EXECUTABLE BY …`).
 fn parse_show_kind(p: &mut Parser) {
     p.start_node(SyntaxKind::SHOW_KIND);
-    if p.at(SyntaxKind::KW_INDEX)
+    if p.at_keyword(SyntaxKind::KW_PROCEDURES) || p.at_keyword(SyntaxKind::KW_FUNCTIONS) {
+        p.bump();
+        p.skip_trivia();
+        parse_show_executable_by(p);
+    } else if p.at(SyntaxKind::KW_INDEX)
         || p.at(SyntaxKind::KW_INDEXES)
         || p.at(SyntaxKind::KW_CONSTRAINT)
         || p.at(SyntaxKind::KW_CONSTRAINTS)
         || p.at_keyword(SyntaxKind::KW_DATABASES)
-        || p.at_keyword(SyntaxKind::KW_PROCEDURES)
-        || p.at_keyword(SyntaxKind::KW_FUNCTIONS)
         || p.at_keyword(SyntaxKind::KW_TYPES)
     {
         p.bump();
@@ -5257,6 +5400,45 @@ fn parse_show_kind(p: &mut Parser) {
     p.builder.finish_node();
 }
 
+/// The optional `EXECUTABLE [BY (CURRENT USER | name)]` of `SHOW FUNCTIONS`
+/// and `SHOW PROCEDURES` (Neo4j's `executableBy`). `BY CURRENT` without
+/// `USER` names a user called `CURRENT`, as in Neo4j. The user name is a
+/// `SYMBOLIC_NAME` node.
+fn parse_show_executable_by(p: &mut Parser) {
+    if !p.at_bare_word("EXECUTABLE") {
+        return;
+    }
+
+    p.bump();
+    p.skip_trivia();
+    if !p.eat(SyntaxKind::KW_BY) {
+        return;
+    }
+
+    p.skip_trivia();
+    let current_user = p.at_bare_word("CURRENT")
+        && peek_texts(p, 1)
+            .first()
+            .is_some_and(|word| word.eq_ignore_ascii_case("USER"));
+    if current_user {
+        p.bump();
+        p.skip_trivia();
+        p.bump(); // USER
+    } else if at_name(p) {
+        p.start_node(SyntaxKind::SYMBOLIC_NAME);
+        p.bump();
+        p.builder.finish_node();
+    } else {
+        p.error_here(&[
+            Expected::Category(Cow::Borrowed("a user name")),
+            Expected::Keyword(Cow::Borrowed("CURRENT USER")),
+        ]);
+    }
+}
+
+/// The items after a `SHOW` command's `YIELD`, then `ORDER BY`, `SKIP` /
+/// `OFFSET`, `LIMIT` and `WHERE`, in that order (Neo4j's `yieldClause`), in
+/// a `SHOW_RETURN` node.
 fn parse_show_yield(p: &mut Parser) {
     p.start_node(SyntaxKind::SHOW_RETURN);
     if p.at(SyntaxKind::STAR) {
@@ -5271,6 +5453,9 @@ fn parse_show_yield(p: &mut Parser) {
         }
     }
     p.skip_trivia();
+    // shortcut: SKIP and LIMIT take any expression, as Neo4j 2026.x does
+    // before a RETURN; Neo4j 5 takes only an integer literal here.
+    parse_order_skip_limit(p);
     // Optional WHERE
     if p.at(SyntaxKind::KW_WHERE) {
         p.bump();

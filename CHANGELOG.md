@@ -18,23 +18,46 @@ are marked **Breaking** below.
   no argument, one bare or several named literal arguments. Malformed
   values, repeated or missing argument names, and an annotation that no
   query clause follows are reported (#257).
+- Cypher 25's chronological comparisons `a IS [NOT] BEFORE b`, `IS [NOT]
+  AFTER`, `IS [NOT] SAME INSTANT` and `IS [NOT] SAME REPRESENTATION`, also in
+  an extended `WHEN`. They bind like `STARTS WITH`, with an additive right
+  operand. Without an operand, `n IS BEFORE` stays a label predicate (#257).
+- A parenthesized path may name its path with a subpath variable,
+  `MATCH SHORTEST 1 (p = (a)--+(b) WHERE length(p) > 1)`, as in Cypher 25
+  and GQL. As in Neo4j, `analyze` accepts it only around the whole path of a
+  selector other than `ALL`, and the `WHERE` inside the parentheses sees
+  it (#257).
 
 ### Changed
 
+- **Breaking:** new `Expression::Chronological` with the
+  `ast::expr::ChronologicalOperator` enum, `hir::ExprKind::Chronological`
+  and `SyntaxKind::CHRONOLOGICAL_PREDICATE_EXPR` for the chronological
+  comparisons (#257).
 - **Breaking:** `ast::CreateIndex` has a new `with_properties` field, the
   filter properties after `WITH` of a vector index (#257).
 - **Breaking:** `ast::query::QueryClause` has a new `Annotation` variant,
   holding the new `ast::clause::Annotation`; `SyntaxKind` has the new `AT`,
   `ANNOTATION` and `ANNOTATION_ARGUMENT` (#257).
+- **Breaking:** `ast::pattern::PatternElement::Parenthesized` has a new
+  `variable` field for the subpath variable, and is kept when it has one;
+  `hir::pattern::PathPattern` has a new `subpath_binding` field (#257).
 - **Breaking:** `ast::With` has a new `let_clause` field, `true` for a
   Cypher 25 `LET` (#240).
 - **Breaking:** the HIR keeps quantifier bounds, variable-length bounds and
   path counts as `u64`: `hir::pattern::QuantifiedPattern::{min, max}` and
   `RelationshipLength::Variable { min, max }` are `u64`, and
   `PathCount::Fixed` holds a `NonZeroU64` (#246).
+- **Breaking:** `ast::schema::Show` has new `order`, `skip` and `limit`
+  fields, the `ORDER BY`, `SKIP` and `LIMIT` after the `YIELD` items (#257).
+- **Breaking:** `ast::schema::ShowKind::Functions` and `Procedures` hold an
+  `Option<ShowExecutable>`, the `EXECUTABLE [BY …]` filter (#257).
 
 ### Fixed
 
+- `order`, `skip` and `limit` can be the first projection item
+  (`WITH 1 AS order RETURN order`), as in Neo4j. Before, `RETURN order` read
+  `ORDER` as the start of `ORDER BY` (#257).
 - A hexadecimal, octal or leading-zero quantifier bound (`{0x2}`, `{017}`)
   or path count (`ANY 0x2`) is a syntax error, as in Neo4j 5.26 and 2026.x.
   A variable-length bound rejects a leading zero (`[*017]`) and a separator
@@ -81,6 +104,15 @@ are marked **Breaking** below.
   `ALL` is the default of `DISTINCT`. As in Neo4j, it is the modifier also
   before a sign: `count(all + 1)` counts `+1`. A variable named `all` is
   printed with backticks, so that `f(all)` does not read back as `f()` (#256).
+- `SHOW … YIELD` takes `ORDER BY`, `SKIP` / `OFFSET` and `LIMIT` after its
+  items, before `WHERE` (`SHOW CONSTRAINTS YIELD name ORDER BY name`), as in
+  Neo4j; it failed with `expected RETURN after WITH` (#257).
+- `SHOW FUNCTIONS` and `SHOW PROCEDURES` take `EXECUTABLE`,
+  `EXECUTABLE BY CURRENT USER` and `EXECUTABLE BY name`, as in Neo4j (#257).
+- `SHOW INDEXES`, `CONSTRAINTS`, `FUNCTIONS`, `PROCEDURES`, `DATABASES` and
+  `DATABASE` take a `WHERE` filter without `YIELD`
+  (`SHOW INDEXES WHERE name = 'x'`), as in Neo4j. A `RETURN` without `YIELD`
+  (`SHOW INDEXES RETURN name`) is rejected, as in Neo4j (#257).
 
 ## [0.5.0] - 2026-12-01
 

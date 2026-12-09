@@ -467,6 +467,13 @@ impl<'ast> Visit<'ast> for StructureChecker<'_> {
             });
         }
 
+        for var in unsupported_subpath_variables(node) {
+            self.errors.push(StructuralError::InvalidPattern {
+                reason: "a subpath variable is only supported on the whole path of a selector such as SHORTEST 1",
+                span: var.name.span,
+            });
+        }
+
         walk_pattern_part(self, node);
     }
 
@@ -774,6 +781,57 @@ fn has_valid_path_count(kind: &PathSelectorKind) -> bool {
     }
 }
 
+/// The subpath variables of `part` (`p` in `(p = (a)--+(b))`) that Neo4j
+/// does not support: all of them, except one on parentheses that hold the
+/// whole path under a selector other than `ALL` (`SHORTEST 1 (p = …)`).
+fn unsupported_subpath_variables(part: &PatternPart) -> Vec<&crate::ast::names::Variable> {
+    let mut variables = subpath_variables(&part.anonymous.element);
+    let root_allowed = matches!(
+        part.anonymous.element,
+        PatternElement::Parenthesized {
+            variable: Some(_),
+            ..
+        }
+    ) && part
+        .selector
+        .as_ref()
+        .is_some_and(|s| selects_some_paths(&s.kind));
+    if root_allowed {
+        variables.remove(0);
+    }
+
+    variables
+}
+
+/// Whether a selector keeps only some of the matching paths, so a subpath
+/// variable may name the path: `ANY`, `SHORTEST` and their forms, but not
+/// `ALL`, a bare path mode, or the `shortestPath(…)` functions.
+fn selects_some_paths(kind: &PathSelectorKind) -> bool {
+    matches!(
+        kind,
+        PathSelectorKind::Any { .. }
+            | PathSelectorKind::AnyShortest
+            | PathSelectorKind::AllShortest
+            | PathSelectorKind::Shortest { .. }
+            | PathSelectorKind::ShortestGroups { .. }
+    )
+}
+
+/// The subpath variables of `element` and its nested elements, outermost
+/// first.
+fn subpath_variables(element: &PatternElement) -> Vec<&crate::ast::names::Variable> {
+    match element {
+        PatternElement::Path { .. } => Vec::new(),
+        PatternElement::Parenthesized {
+            variable,
+            element: inner,
+            ..
+        } => variable.iter().chain(subpath_variables(inner)).collect(),
+        PatternElement::Quantified { element: inner, .. } => subpath_variables(inner),
+        PatternElement::Sequence(elements) => elements.iter().flat_map(subpath_variables).collect(),
+    }
+}
+
 /// Whether `element` is a quantified path pattern.
 fn is_quantified(element: &PatternElement) -> bool {
     match element {
@@ -830,6 +888,7 @@ fn inline_predicates(element: &PatternElement) -> Vec<&Expression> {
         PatternElement::Parenthesized {
             element: inner,
             where_clause,
+            ..
         } => where_clause
             .as_deref()
             .into_iter()

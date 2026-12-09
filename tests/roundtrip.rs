@@ -3087,6 +3087,30 @@ fn rt_precedence_without_parenthesized_nodes() {
             "RETURN (-9223372036854775808)[0] AS x",
             "RETURN (-9223372036854775808)[0] AS x;",
         ),
+        (
+            "RETURN n IS BEFORE (NOT m) AS x",
+            "RETURN n IS BEFORE (NOT m) AS x;",
+        ),
+        (
+            "RETURN a IS BEFORE (b AND c) AS x",
+            "RETURN a IS BEFORE (b AND c) AS x;",
+        ),
+        (
+            "RETURN a IS NOT AFTER (b IS NULL) AS x",
+            "RETURN a IS NOT AFTER (b IS NULL) AS x;",
+        ),
+        (
+            "RETURN a IS SAME INSTANT (b + c) AS x",
+            "RETURN a IS SAME INSTANT b + c AS x;",
+        ),
+        (
+            "RETURN a IS SAME REPRESENTATION (-1) AS x",
+            "RETURN a IS SAME REPRESENTATION (-1) AS x;",
+        ),
+        (
+            "RETURN (a IS BEFORE b) IS AFTER c AS x",
+            "RETURN a IS BEFORE b IS AFTER c AS x;",
+        ),
     ] {
         let ast = unparenthesized(query);
         let emitted = ast.to_cypher();
@@ -3884,6 +3908,56 @@ fn rt_extended_when_type_test_forms() {
     }
 }
 
+/// Round-trip `rt show where`: a `SHOW` command takes a `WHERE` filter
+/// without `YIELD` (Neo4j's `showCommandYield`).
+///
+/// Unit: `ToCypher::to_cypher` / `parse`
+/// Precondition: `WHERE` after each modelled `SHOW` kind, and after `YIELD`.
+/// Expectation: Each prints as written, keeps its filter in
+///              `Show::where_clause` and round-trips. `RETURN` or `YIELD`
+///              after a bare `WHERE`, and `RETURN` without `YIELD`, are
+///              errors, as in Neo4j.
+#[test]
+fn rt_show_where() {
+    use decypher::ast::QueryBody;
+    for query in [
+        "SHOW INDEXES WHERE name = 'x';",
+        "SHOW INDEXES WHERE owningConstraint IS NOT NULL;",
+        "SHOW CONSTRAINTS WHERE ownedIndex IS NOT NULL;",
+        "SHOW FUNCTIONS WHERE name = 'abs';",
+        "SHOW PROCEDURES WHERE name STARTS WITH 'db.';",
+        "SHOW DATABASES WHERE name = 'neo4j';",
+        "SHOW DATABASE neo4j WHERE name = 'neo4j';",
+        "SHOW DATABASE WHERE name = 'neo4j';",
+        "SHOW INDEXES YIELD name WHERE name = 'x' RETURN name;",
+    ] {
+        let parsed = decypher::parse(query).unwrap();
+        check!(
+            matches!(
+                parsed.statements.as_slice(),
+                [decypher::ast::Statement {
+                    body: QueryBody::Show(decypher::ast::schema::Show {
+                        where_clause: Some(_),
+                        ..
+                    }),
+                    ..
+                }]
+            ),
+            "query: {query}"
+        );
+        check!(parsed.to_cypher() == query, "query: {query}");
+        roundtrip(query);
+    }
+    for query in [
+        "SHOW INDEXES WHERE name = 'x' RETURN name",
+        "SHOW INDEXES WHERE name = 'x' YIELD name",
+        "SHOW INDEXES RETURN name",
+        "SHOW FUNCTIONS WHERE",
+    ] {
+        check!(decypher::parse(query).is_err(), "query: {query}");
+    }
+}
+
 /// Bounds take digit separators, and a variable-length range keeps the
 /// hexadecimal and octal bounds of openCypher's `RangeLiteral` (#251).
 ///
@@ -3952,6 +4026,405 @@ fn rt_vector_index_with_properties() {
         let emitted = decypher::parse(query).unwrap().to_cypher();
         check!(emitted == printed, "query: {query}");
         roundtrip(printed);
+    }
+}
+
+/// `order`, `skip` and `limit` are names wherever a projection item can
+/// start, as in Neo4j; only `ORDER BY`, `SKIP n` and `LIMIT n` begin the
+/// clause tail there (#257).
+///
+/// Unit: `ToCypher::to_cypher` / `parse` / `analyze`
+/// Precondition: `order`, `skip` and `limit` as aliases and as projection
+///               items, also after `ALL`, with and without a following
+///               `ORDER BY`, `SKIP` or `LIMIT`; `all` before `SKIP` or
+///               `LIMIT` with any count expression.
+/// Expectation: Each prints with the names in backticks and round-trips.
+#[test]
+fn rt_order_skip_limit_as_names() {
+    for (query, printed) in [
+        (
+            "WITH 1 AS order RETURN order",
+            "WITH 1 AS `order` RETURN `order`;",
+        ),
+        (
+            "WITH 1 AS order RETURN order ORDER BY order",
+            "WITH 1 AS `order` RETURN `order` ORDER BY `order`;",
+        ),
+        (
+            "MATCH (order) RETURN order",
+            "MATCH (`order`) RETURN `order`;",
+        ),
+        (
+            "WITH 1 AS order, 2 AS by RETURN order, by",
+            "WITH 1 AS `order`, 2 AS by RETURN `order`, by;",
+        ),
+        (
+            "WITH 1 AS skip RETURN skip SKIP 1 LIMIT 2",
+            "WITH 1 AS `skip` RETURN `skip` SKIP 1 LIMIT 2;",
+        ),
+        (
+            "WITH 1 AS limit WITH limit RETURN limit LIMIT 1",
+            "WITH 1 AS `limit` WITH `limit` RETURN `limit` LIMIT 1;",
+        ),
+        (
+            "WITH 1 AS order RETURN ALL order",
+            "WITH 1 AS `order` RETURN `order`;",
+        ),
+        (
+            "WITH 1 AS skip RETURN 1 AS x, skip",
+            "WITH 1 AS `skip` RETURN 1 AS x, `skip`;",
+        ),
+        (
+            "WITH 1 AS skip RETURN skip, 1",
+            "WITH 1 AS `skip` RETURN `skip`, 1;",
+        ),
+        ("RETURN 1 AS limit, $n", "RETURN 1 AS `limit`, $n;"),
+        ("RETURN 1 AS skip, 2", "RETURN 1 AS `skip`, 2;"),
+        (
+            "WITH 1 AS skip RETURN ALL skip",
+            "WITH 1 AS `skip` RETURN `skip`;",
+        ),
+        (
+            "WITH 1 AS limit RETURN ALL limit AS l",
+            "WITH 1 AS `limit` RETURN `limit` AS l;",
+        ),
+        (
+            "WITH 1 AS skip RETURN ALL skip SKIP 1",
+            "WITH 1 AS `skip` RETURN `skip` SKIP 1;",
+        ),
+        (
+            "WITH 1 AS all RETURN all SKIP 1",
+            "WITH 1 AS `all` RETURN `all` SKIP 1;",
+        ),
+        (
+            "WITH 1 AS all RETURN all LIMIT toInteger(1)",
+            "WITH 1 AS `all` RETURN `all` LIMIT toInteger(1);",
+        ),
+        (
+            "UNWIND [1] AS order RETURN DISTINCT order",
+            "UNWIND [1] AS `order` RETURN DISTINCT `order`;",
+        ),
+    ] {
+        let emitted = decypher::parse(query).unwrap().to_cypher();
+        check!(emitted == printed, "query: {query}");
+        roundtrip(printed);
+        #[cfg(feature = "hir")]
+        check!(decypher::analyze(query).is_ok(), "query: {query}");
+    }
+    check!(decypher::parse("RETURN ORDER BY 1").is_err());
+    check!(decypher::parse("RETURN SKIP 1").is_err());
+    check!(decypher::parse("WITH 1 AS skip RETURN skip 1").is_err());
+    check!(decypher::parse("WITH 1 AS limit RETURN limit $n").is_err());
+}
+
+/// Round-trip `rt show executable by`: `SHOW FUNCTIONS` and `SHOW
+/// PROCEDURES` take Neo4j's `EXECUTABLE [BY (CURRENT USER | name)]`.
+///
+/// Unit: `ToCypher::to_cypher` / `parse`
+/// Precondition: `EXECUTABLE` alone, `BY CURRENT USER`, `BY` a user name, a
+///               user named `current`, and a `YIELD` after it.
+/// Expectation: Each prints as written, keeps its filter in the `ShowKind`
+///              and round-trips. `BY` without a user name is an error.
+#[test]
+fn rt_show_executable_by() {
+    use decypher::ast::QueryBody;
+    use decypher::ast::schema::{Show, ShowExecutable, ShowKind};
+    // The filter as text: `EXECUTABLE`, `CURRENT USER` or the user name.
+    let filter = |e: &ShowExecutable| match e {
+        ShowExecutable::Executable => "EXECUTABLE".to_owned(),
+        ShowExecutable::ByCurrentUser => "CURRENT USER".to_owned(),
+        ShowExecutable::ByUser(user) => user.name.clone(),
+    };
+    for (query, expected) in [
+        ("SHOW FUNCTIONS EXECUTABLE BY CURRENT USER;", "CURRENT USER"),
+        ("SHOW FUNCTIONS EXECUTABLE;", "EXECUTABLE"),
+        ("SHOW PROCEDURES EXECUTABLE BY jake;", "jake"),
+        ("SHOW FUNCTIONS EXECUTABLE BY current;", "current"),
+        (
+            "SHOW FUNCTIONS EXECUTABLE BY CURRENT USER YIELD name, category;",
+            "CURRENT USER",
+        ),
+        (
+            "SHOW PROCEDURES EXECUTABLE YIELD name WHERE name = 'x';",
+            "EXECUTABLE",
+        ),
+    ] {
+        let parsed = decypher::parse(query).unwrap();
+        let [
+            decypher::ast::Statement {
+                body: QueryBody::Show(Show { kind, .. }),
+                ..
+            },
+        ] = parsed.statements.as_slice()
+        else {
+            panic!("not a SHOW command: {query}");
+        };
+        let (ShowKind::Functions(Some(executable)) | ShowKind::Procedures(Some(executable))) = kind
+        else {
+            panic!("no EXECUTABLE filter: {query}");
+        };
+        check!(filter(executable) == expected, "query: {query}");
+        check!(parsed.to_cypher() == query, "query: {query}");
+        roundtrip(query);
+    }
+    for query in [
+        "SHOW FUNCTIONS EXECUTABLE BY",
+        "SHOW FUNCTIONS EXECUTABLE BY $u",
+        "SHOW FUNCTIONS EXECUTABLE BY a.b",
+    ] {
+        check!(decypher::parse(query).is_err(), "query: {query}");
+    }
+}
+
+/// Round-trip `rt subpath variable`: parentheses around a path may name it
+/// (`(p = …)`; Cypher 25 and GQL), next to their `WHERE`.
+///
+/// Unit: `ToCypher::to_cypher` / `parse` / `analyze`
+/// Precondition: A subpath variable under `SHORTEST`, `ANY SHORTEST` and
+///               `ANY`, with and without `WHERE`, around a quantified path
+///               pattern, next to a path variable, and in positions Neo4j
+///               rejects; a parenthesized comparison in `WHERE`.
+/// Expectation: Each prints as written and round-trips. `analyze` accepts the
+///              variable only around the whole path under a selector other
+///              than `ALL`, as Neo4j does, and the inner `WHERE` sees it.
+#[test]
+fn rt_subpath_variable() {
+    for (query, printed) in [
+        (
+            "MATCH SHORTEST 1 (p = (a)--+(b) WHERE length(p) > 1) RETURN b",
+            "MATCH SHORTEST 1 (p = (a)--{1,}(b) WHERE length(p) > 1) RETURN b;",
+        ),
+        (
+            "MATCH SHORTEST 1 (p = ()--+() WHERE length(p) % 2 = 0) RETURN p",
+            "MATCH SHORTEST 1 (p = ()--{1,}() WHERE length(p) % 2 = 0) RETURN p;",
+        ),
+        (
+            "MATCH ANY SHORTEST (p = (a)-[r]->+(b)) RETURN p, r",
+            "MATCH ANY SHORTEST (p = (a)-[r]->{1,}(b)) RETURN p, r;",
+        ),
+        (
+            "MATCH ANY 2 (p = (a)--+(b)) RETURN p",
+            "MATCH ANY 2 (p = (a)--{1,}(b)) RETURN p;",
+        ),
+        (
+            "MATCH q = SHORTEST 1 (p = (a)--+(b)) RETURN p, q",
+            "MATCH q = SHORTEST 1 (p = (a)--{1,}(b)) RETURN p, q;",
+        ),
+        (
+            "MATCH SHORTEST 1 (p = ((a)-->(b))+) RETURN p",
+            "MATCH SHORTEST 1 (p = ((a)-->(b)){1,}) RETURN p;",
+        ),
+        (
+            "MATCH (a), (b) WHERE (a = b) RETURN a",
+            "MATCH (a), (b) WHERE (a = b) RETURN a;",
+        ),
+    ] {
+        let emitted = decypher::parse(query).unwrap().to_cypher();
+        check!(emitted == printed, "query: {query}");
+        roundtrip(printed);
+        #[cfg(feature = "hir")]
+        check!(decypher::analyze(query).is_ok(), "query: {query}");
+        #[cfg(feature = "hir")]
+        check!(
+            decypher::sema::analyze(&decypher::parse(query).unwrap()).is_ok(),
+            "query: {query}"
+        );
+    }
+    // Neo4j rejects these: "Sub-path assignment is currently not supported"
+    // and "Variable `p` already declared".
+    for query in [
+        "MATCH (p = (a)-->(b)) RETURN p",
+        "MATCH ALL (p = (a)--(b)) RETURN p",
+        "MATCH (:A)-[:S]->(:B) (p = ((a)-[r]->(b))+) RETURN 1",
+        "CREATE (p = (a)-[:R]->(b))",
+        "MATCH p = SHORTEST 1 (p = (a)--+(b)) RETURN p",
+        "MATCH SHORTEST 1 (p = (a)--+(b) WHERE length(q) > 1) RETURN p",
+    ] {
+        let printed = decypher::parse(query).unwrap().to_cypher();
+        roundtrip(&printed);
+        #[cfg(feature = "hir")]
+        check!(decypher::analyze(query).is_err(), "query: {query}");
+    }
+}
+
+/// Round-trip `rt show yield order by`: the `YIELD` of a `SHOW` command takes
+/// `ORDER BY`, `SKIP` / `OFFSET` and `LIMIT`, then `WHERE` (Neo4j's
+/// `yieldClause`).
+///
+/// Unit: `ToCypher::to_cypher` / `parse`
+/// Precondition: Each of the three alone, all of them with `WHERE`, each
+///               after `YIELD *` (Neo4j 5.26 and 2026.x accept those), and
+///               before a `RETURN` with its own `ORDER BY`.
+/// Expectation: Each prints as written (`OFFSET` as `SKIP`), fills exactly
+///              the `Show` fields it names and round-trips. `WHERE` before `ORDER BY`
+///              and `LIMIT` before `SKIP` are errors, as in Neo4j.
+#[test]
+fn rt_show_yield_order_by() {
+    use decypher::ast::QueryBody;
+    use decypher::ast::schema::Show;
+    // Each case names which of `order`, `skip` and `limit` it fills.
+    for (query, printed, (has_order, has_skip, has_limit)) in [
+        (
+            "SHOW CONSTRAINTS YIELD name ORDER BY name",
+            "SHOW CONSTRAINTS YIELD name ORDER BY name;",
+            (true, false, false),
+        ),
+        (
+            "SHOW INDEXES YIELD name, type ORDER BY name DESC, type SKIP 1 LIMIT 2 WHERE name <> 'x'",
+            "SHOW INDEXES YIELD name, type ORDER BY name DESC, type SKIP 1 LIMIT 2 WHERE name <> 'x';",
+            (true, true, true),
+        ),
+        (
+            "SHOW INDEXES YIELD name OFFSET 1",
+            "SHOW INDEXES YIELD name SKIP 1;",
+            (false, true, false),
+        ),
+        (
+            "SHOW FUNCTIONS YIELD name LIMIT 3",
+            "SHOW FUNCTIONS YIELD name LIMIT 3;",
+            (false, false, true),
+        ),
+        (
+            "SHOW INDEXES YIELD * ORDER BY name",
+            "SHOW INDEXES YIELD * ORDER BY name;",
+            (true, false, false),
+        ),
+        (
+            "SHOW INDEXES YIELD * SKIP 1",
+            "SHOW INDEXES YIELD * SKIP 1;",
+            (false, true, false),
+        ),
+        (
+            "SHOW INDEXES YIELD * LIMIT 1",
+            "SHOW INDEXES YIELD * LIMIT 1;",
+            (false, false, true),
+        ),
+        (
+            "SHOW DATABASES YIELD name ORDER BY name SKIP 1 RETURN name ORDER BY name DESC",
+            "SHOW DATABASES YIELD name ORDER BY name SKIP 1 RETURN name ORDER BY name DESC;",
+            (true, true, false),
+        ),
+    ] {
+        let parsed = decypher::parse(query).unwrap();
+        let [
+            decypher::ast::Statement {
+                body:
+                    QueryBody::Show(Show {
+                        order, skip, limit, ..
+                    }),
+                ..
+            },
+        ] = parsed.statements.as_slice()
+        else {
+            panic!("not a SHOW command: {query}");
+        };
+        check!(order.is_some() == has_order, "query: {query}");
+        check!(skip.is_some() == has_skip, "query: {query}");
+        check!(limit.is_some() == has_limit, "query: {query}");
+        check!(parsed.to_cypher() == printed, "query: {query}");
+        roundtrip(printed);
+    }
+    for query in [
+        "SHOW INDEXES YIELD name WHERE name = 'x' ORDER BY name",
+        "SHOW INDEXES YIELD name LIMIT 1 SKIP 1",
+    ] {
+        check!(decypher::parse(query).is_err(), "query: {query}");
+    }
+}
+
+/// Cypher 25's chronological comparisons `IS [NOT] BEFORE`, `AFTER`,
+/// `SAME INSTANT` and `SAME REPRESENTATION` parse at the level of
+/// `STARTS WITH`, with an additive right operand (#257). Without an operand,
+/// `n IS BEFORE` stays a label predicate, as in Neo4j 5.26 and 2026.10.
+///
+/// Unit: `ToCypher::to_cypher` / `parse` / `analyze`
+/// Precondition: The manual's listings, an extended `WHEN`, negation, an
+///               additive and a parenthesised operand, and the label forms.
+/// Expectation: Each prints as expected and round-trips; an operand that
+///              would read as a label (`-1`) is printed in parentheses.
+#[test]
+fn rt_chronological_comparison() {
+    for (query, printed) in [
+        ("RETURN 1 IS BEFORE 2", "RETURN 1 IS BEFORE 2;"),
+        (
+            "RETURN date('2020-01-01') IS BEFORE datetime('2020-01-01T00:00Z') AS beforeMixedGroups, 1 IS NOT BEFORE 2 AS notBeforeNumbers, 1 IS NOT SAME INSTANT 2 AS notSameInstantNumbers",
+            "RETURN date('2020-01-01') IS BEFORE datetime('2020-01-01T00:00Z') AS beforeMixedGroups, 1 IS NOT BEFORE 2 AS notBeforeNumbers, 1 IS NOT SAME INSTANT 2 AS notSameInstantNumbers;",
+        ),
+        (
+            "RETURN datetime('2020-01-01T12:00Z') IS SAME INSTANT datetime('2020-01-01T13:00+01:00') AS sameInstant, datetime('2020-01-01T12:00Z') IS SAME REPRESENTATION datetime('2020-01-01T13:00+01:00') AS sameRepresentation",
+            "RETURN datetime('2020-01-01T12:00Z') IS SAME INSTANT datetime('2020-01-01T13:00+01:00') AS sameInstant, datetime('2020-01-01T12:00Z') IS SAME REPRESENTATION datetime('2020-01-01T13:00+01:00') AS sameRepresentation;",
+        ),
+        (
+            "MATCH (e:Event) WHERE e.startsAt IS AFTER datetime('2026-10-05T11:00:00Z') RETURN e.name AS name",
+            "MATCH (e:Event) WHERE e.startsAt IS AFTER datetime('2026-10-05T11:00:00Z') RETURN e.name AS name;",
+        ),
+        (
+            "MATCH (e:Event) RETURN CASE e.startsAt WHEN IS BEFORE datetime('2026-10-05T11:00:00Z') THEN 'before' WHEN IS NOT SAME INSTANT datetime('2026-10-05T11:00:00Z') THEN 'after' END AS position",
+            "MATCH (e:Event) RETURN CASE e.startsAt WHEN IS BEFORE datetime('2026-10-05T11:00:00Z') THEN 'before' WHEN IS NOT SAME INSTANT datetime('2026-10-05T11:00:00Z') THEN 'after' END AS position;",
+        ),
+        (
+            "WITH date() AS d WHERE d is not after d + duration('P1D') RETURN d",
+            "WITH date() AS d WHERE d IS NOT AFTER d + duration('P1D') RETURN d;",
+        ),
+        (
+            "WITH date() AS d WHERE (d IS BEFORE d) = false AND NOT d IS AFTER d RETURN d",
+            "WITH date() AS d WHERE (d IS BEFORE d) = false AND NOT d IS AFTER d RETURN d;",
+        ),
+        (
+            "WITH 1 AS x WHERE x IS SAME REPRESENTATION -1 RETURN x",
+            "WITH 1 AS x WHERE x IS SAME REPRESENTATION (-1) RETURN x;",
+        ),
+        (
+            "MATCH (n) WHERE n IS BEFORE RETURN n",
+            "MATCH (n) WHERE n:BEFORE RETURN n;",
+        ),
+        (
+            "MATCH (n) WHERE n IS NOT AFTER RETURN n",
+            "MATCH (n) WHERE NOT n:AFTER RETURN n;",
+        ),
+        (
+            "MATCH (n) WHERE n IS SAME RETURN n",
+            "MATCH (n) WHERE n:SAME RETURN n;",
+        ),
+    ] {
+        let emitted = decypher::parse(query).unwrap().to_cypher();
+        check!(emitted == printed, "query: {query}");
+        roundtrip(printed);
+        #[cfg(feature = "hir")]
+        check!(decypher::analyze(query).is_ok(), "query: {query}");
+    }
+    #[cfg(feature = "hir")]
+    check!(decypher::analyze("RETURN 1 IS BEFORE x").is_err());
+}
+
+/// `SAME INSTANT` and `SAME REPRESENTATION` parse as comparisons outside an
+/// extended `WHEN`, and only a `NOT` right after `IS` negates one.
+///
+/// Unit: `parse` / `build_chronological`
+/// Precondition: `SAME` forms in `RETURN`, and a negated right operand with
+///               and without `IS NOT`.
+/// Expectation: Each is a `Chronological` with the operator and `negated`
+///              as written.
+#[test]
+fn chronological_comparison_operator_and_negation() {
+    use decypher::ast::expr::{ChronologicalOperator as Op, Expression};
+
+    for (query, want_op, want_negated) in [
+        ("RETURN x IS SAME INSTANT y", Op::SameInstant, false),
+        (
+            "RETURN 1 IS NOT SAME REPRESENTATION 2",
+            Op::SameRepresentation,
+            true,
+        ),
+        ("RETURN x IS BEFORE (NOT y)", Op::Before, false),
+        ("RETURN x IS NOT BEFORE (NOT y)", Op::Before, true),
+        ("RETURN x IS SAME INSTANT (NOT y)", Op::SameInstant, false),
+    ] {
+        let mut ast = parse(query).unwrap();
+        let Expression::Chronological { op, negated, .. } = first_return_item(&mut ast) else {
+            panic!("not chronological: {query}");
+        };
+        check!((*op, *negated) == (want_op, want_negated), "query: {query}");
     }
 }
 

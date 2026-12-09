@@ -190,7 +190,7 @@ pub struct DropConstraint {
     pub span: Span,
 }
 
-/// `SHOW kind [YIELD …] [WHERE …] [RETURN …]`
+/// `SHOW kind [YIELD … [ORDER BY …] [SKIP n] [LIMIT n]] [WHERE …] [RETURN …]`
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize))]
 pub struct Show {
@@ -198,6 +198,14 @@ pub struct Show {
     pub kind: ShowKind,
     /// Optional `YIELD` specification.
     pub yield_items: Option<ShowYieldSpec>,
+    /// Optional `ORDER BY` after the `YIELD` items.
+    pub order: Option<crate::ast::clause::Order>,
+    /// Optional `SKIP n` or `OFFSET n` after the `YIELD` items, boxed to
+    /// keep `QueryBody` small.
+    pub skip: Option<Box<Expression>>,
+    /// Optional `LIMIT n` after the `YIELD` items, boxed to keep
+    /// `QueryBody` small.
+    pub limit: Option<Box<Expression>>,
     /// Optional `WHERE` filter.
     pub where_clause: Option<Expression>,
     /// Optional `RETURN` clause.
@@ -214,14 +222,27 @@ pub enum ShowKind {
     Indexes,
     /// `SHOW CONSTRAINTS`
     Constraints,
-    /// `SHOW FUNCTIONS`
-    Functions,
-    /// `SHOW PROCEDURES`
-    Procedures,
+    /// `SHOW FUNCTIONS [EXECUTABLE …]`
+    Functions(Option<ShowExecutable>),
+    /// `SHOW PROCEDURES [EXECUTABLE …]`
+    Procedures(Option<ShowExecutable>),
     /// `SHOW DATABASES`
     Databases,
     /// `SHOW DATABASE [name]`
     Database(Option<CommandName>),
+}
+
+/// The `EXECUTABLE` filter of `SHOW FUNCTIONS` and `SHOW PROCEDURES`: only
+/// what the user can execute is shown.
+#[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize))]
+pub enum ShowExecutable {
+    /// `EXECUTABLE`: executable by the current user.
+    Executable,
+    /// `EXECUTABLE BY CURRENT USER`
+    ByCurrentUser,
+    /// `EXECUTABLE BY name`: executable by the named user.
+    ByUser(SymbolicName),
 }
 
 /// An inline `RETURN` body inside a `SHOW` command.
