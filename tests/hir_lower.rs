@@ -4994,3 +4994,36 @@ fn analyze_rejects_unsupported_subpath_variables() {
         );
     }
 }
+
+/// A subpath variable must be new, also without the structure check, and a
+/// later node of the same name is a type error, as in Neo4j (#257).
+///
+/// Unit: `sema::resolve_names()` / `sema::analyze()`
+/// Precondition: A subpath variable in a quantified group that is bound
+///               before or used as a node in the group, and a subpath
+///               variable used as a node in a later pattern part.
+/// Expectation: `resolve_names` reports the redeclarations, and `analyze`
+///              reports the path used as a node.
+#[test]
+fn subpath_variable_conflicts_are_reported() {
+    for query in [
+        "MATCH (p) MATCH SHORTEST 1 ((p = (a)-->(b))+) RETURN p",
+        "MATCH SHORTEST 1 ((p = (a)-->(p))+) RETURN p",
+    ] {
+        let errors = decypher::sema::resolve_names(&decypher::parse(query).unwrap()).unwrap_err();
+        check!(
+            errors
+                .iter()
+                .any(|e| e.to_string().contains("`p` redeclared")),
+            "query: {query}, got: {errors:?}"
+        );
+    }
+
+    let query = "MATCH SHORTEST 1 (p = (a)--+(b)), (p) RETURN p";
+    let sema = decypher::sema::analyze(&decypher::parse(query).unwrap()).unwrap_err();
+    check!(
+        sema.to_string()
+            .contains("is a path and cannot be used as a node"),
+        "got: {sema}"
+    );
+}
