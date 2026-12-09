@@ -25,8 +25,8 @@ neo4j25 over-accept 309454a88c60733b  # SyntaxError: Type mismatch: expected Int
 neo4j25 over-accept 3144fc855752ceb5  # SyntaxError: Invalid input '2': expected an expression, ',', 'AS', 'GROUP BY', 'ORDER BY', 'CALL', 'CREATE', 'LOAD CSV',… | RETURN 1 IS BEFORE 2
 neo4j25 over-accept 3416635851a47bcb  # SyntaxError: Cannot use index hint `USING INDEX SEEK n:A(x)` in this context: Must use the property `x`, that the hint i… | MATCH (n:A) USING INDEX SEEK n:A(x) RETURN n;
 neo4j25 over-accept 367b1262e0dc35fb  # SyntaxError: Type mismatch: expected Node or Relationship but was Boolean, Float, Integer, Number, Point, String, Durati… | MATCH (n) REMOVE n.m[$key]
-neo4j25 over-accept 382a53dded4610de  # SyntaxError: Invalid input '@': expected 'ORDER BY', 'CALL', 'CREATE', 'LOAD CSV', 'DELETE', 'DETACH', 'FILTER', 'FINISH… | MATCH (n) CALL (n) { @Inner() RETURN n.x AS x } RETURN x;
 neo4j25 over-accept 3791616e75dcfd53  # SyntaxError: Invalid input 'datetime': expected '&', ',', ':', 'THEN' or '|' (line 1, column 63 (offset: 62)) | MATCH (e:Event) RETURN CASE e.startsAt WHEN IS BEFORE datetime('2026-10-05T11:00:00Z') THEN 'before' WHEN IS NOT SAME IN…
+neo4j25 over-accept 382a53dded4610de  # SyntaxError: Invalid input '@': expected 'ORDER BY', 'CALL', 'CREATE', 'LOAD CSV', 'DELETE', 'DETACH', 'FILTER', 'FINISH… | MATCH (n) CALL (n) { @Inner() RETURN n.x AS x } RETURN x;
 neo4j25 over-accept 3847d2a03a857df2  # SyntaxError: Invalid input 'REPRESENTATION': expected an expression, 'ORDER BY', 'CALL', 'CREATE', 'LOAD CSV', 'DELETE',… | WITH 1 AS x WHERE x IS SAME REPRESENTATION (-1) RETURN x;
 neo4j25 over-accept 39851630240df4ab  # SyntaxError: Type mismatch: expected Integer but was Boolean (line 1, column 22 (offset: 21)) | RETURN range(true, 1, 1)
 neo4j25 over-accept 3cf56fe8f58619a6  # SyntaxError: Type mismatch: expected String but was Integer (line 1, column 21 (offset: 20)) | RETURN CASE 1 WHEN = 1 THEN 1 WHEN <> 2 THEN 2 WHEN =~ 'x' THEN 3 END AS x;
@@ -53,17 +53,14 @@ neo4j25 over-accept 6f55fe04162f5540  # SyntaxError: Type mismatch: expected Nod
 neo4j25 over-accept 6f90dd54f3a3e4a5  # SyntaxError: Type mismatch: expected Integer but was Float (line 1, column 28 (offset: 27)) | RETURN range(0, 1, -1.1)
 neo4j25 over-accept 7cf2e99d004305a9  # SyntaxError: Type mismatch: expected Integer but was String (line 1, column 25 (offset: 24)) | RETURN range(0, 'xyz', 1)
 neo4j25 over-accept 7ec0dc26eeac5c0f  # SyntaxError: Cannot use standalone call with WHERE (instead use: `CALL ... WITH * WHERE ... RETURN *`) (line 1, column 4… | CALL db.labels() YIELD label AS l WHERE l STARTS WITH 'A'
+neo4j25 over-accept 810506bbb8018426  # SyntaxError: Invalid input 'INSTANT': expected an expression, ',', 'AS', 'GROUP BY', 'ORDER BY', 'CALL', 'CREATE', 'LOAD… | RETURN 1 IS NOT SAME INSTANT 2 AS x
 neo4j25 over-accept 828fc966e1ae71f8  # SyntaxError: Invalid input '@': expected 'ORDER BY', 'CALL', 'CREATE', 'LOAD CSV', 'DELETE', 'DETACH', 'FILTER', 'FINISH… | RETURN 1 AS x UNION @Second() RETURN 2 AS x
 neo4j25 over-accept 8650f840aed30ab6  # SyntaxError: Cannot use index hint `USING TEXT INDEX SEEK n:A(name,age)` in this context: Must use the properties `name`… | MATCH (n:A) USING TEXT INDEX SEEK n:A(name, age) RETURN n;
 neo4j25 over-accept 86d64f3f64f20a59  # SyntaxError: Variable `UNION` not defined (line 1, column 34 (offset: 33)) | WITH 1 AS all RETURN all UNION RETURN 1 AS all
 neo4j25 over-accept 86e90340a44df547  # SyntaxError: Type mismatch: expected Integer but was Float (line 1, column 25 (offset: 24)) | RETURN range(0, -1.1, 1)
 neo4j25 over-accept 88c4fcd17b6b4e59  # SyntaxError: Invalid input '@': expected 'ORDER BY', 'CALL', 'CREATE', 'LOAD CSV', 'DELETE', 'DETACH', 'FILTER', 'FINISH… | RETURN 1 AS x UNION @Second() RETURN 2 AS x;
-neo4j25 over-accept 8ac137f029258ce7  # SyntaxError: Invalid input '@': expected a graph pattern, ',', 'ORDER BY', 'CALL', 'CREATE', 'LOAD CSV', 'DELETE', 'DETA… | MATCH (n) @Step() WITH n @Step() RETURN n
-neo4j25 over-accept 810506bbb8018426  # SyntaxError: Invalid input 'INSTANT': expected an expression, ',', 'AS', 'GROUP BY', 'ORDER BY', 'CALL', 'CREATE', 'LOAD… | RETURN 1 IS NOT SAME INSTANT 2 AS x
-neo4j25 over-accept 8650f840aed30ab6  # SyntaxError: Cannot use index hint `USING TEXT INDEX SEEK n:A(name,age)` in this context: Must use the properties `name`… | MATCH (n:A) USING TEXT INDEX SEEK n:A(name, age) RETURN n;
-neo4j25 over-accept 86d64f3f64f20a59  # SyntaxError: Variable `UNION` not defined (line 1, column 34 (offset: 33)) | WITH 1 AS all RETURN all UNION RETURN 1 AS all
-neo4j25 over-accept 86e90340a44df547  # SyntaxError: Type mismatch: expected Integer but was Float (line 1, column 25 (offset: 24)) | RETURN range(0, -1.1, 1)
 neo4j25 over-accept 8a77ad4e77835cec  # SyntaxError: Invalid input 'REPRESENTATION': expected an expression, 'ORDER BY', 'CALL', 'CREATE', 'LOAD CSV', 'DELETE',… | WITH 1 AS x WHERE x IS SAME REPRESENTATION -1 RETURN x
+neo4j25 over-accept 8ac137f029258ce7  # SyntaxError: Invalid input '@': expected a graph pattern, ',', 'ORDER BY', 'CALL', 'CREATE', 'LOAD CSV', 'DELETE', 'DETA… | MATCH (n) @Step() WITH n @Step() RETURN n
 neo4j25 over-accept 8b8d94a24806d642  # SyntaxError: Type mismatch: expected Integer but was Float (line 1, column 25 (offset: 24)) | RETURN range(0, 1.1, 1)
 neo4j25 over-accept 8e6cba92ed7c3c65  # SyntaxError: REPEATABLE ELEMENTS with TRAIL path mode is not supported. (line 1, column 51 (offset: 50)) | MATCH REPEATABLE ELEMENTS p = SHORTEST $k TRAIL (a)-->(b) RETURN p
 neo4j25 over-accept 8f11ed412d067ae5  # SyntaxError: Invalid input 'EXPLAIN': expected 'ALTER', 'ORDER BY', 'CALL', 'CREATE', 'LOAD CSV', 'START DATABASE', 'STO… | RETURN 1 AS a; EXPLAIN RETURN 2 AS b
@@ -71,8 +68,8 @@ neo4j25 over-accept 8feb0c97f749045a  # SyntaxError: Type mismatch: expected Str
 neo4j25 over-accept 90838fb15b3e6be1  # SyntaxError: The start or end (or both) is required for a collection slice (line 1, column 34 (offset: 33)) | WITH [1, 2] AS l RETURN l[..] AS x;
 neo4j25 over-accept 90d673afe5183fa3  # SyntaxError: Variable `p` already declared (line 1, column 50 (offset: 49)) | MATCH p = (a) FOREACH (x IN [1] | CREATE p = (:A))
 neo4j25 over-accept 9f0402b14214fb6d  # SyntaxError: Type mismatch: expected Integer but was Map (line 1, column 22 (offset: 21)) | RETURN range({start: 0}, 1, 1)
-neo4j25 over-accept a577ae705ce06281  # SyntaxError: Invalid input 'datetime': expected an expression, ',', 'AS', 'GROUP BY', 'ORDER BY', 'CALL', 'CREATE', 'LOA… | RETURN date('2020-01-01') IS BEFORE datetime('2020-01-01T00:00Z') AS beforeMixedGroups, 1 IS NOT BEFORE 2 AS notBeforeNu…
 neo4j25 over-accept a29f4861ce26139f  # SyntaxError: Invalid input '0x10': expected a parameter, '..', 'WHERE', ']', '{' or an integer value (line 1, column 21 … | MATCH (a)-[*0x10..0o7]->(b) RETURN a
+neo4j25 over-accept a577ae705ce06281  # SyntaxError: Invalid input 'datetime': expected an expression, ',', 'AS', 'GROUP BY', 'ORDER BY', 'CALL', 'CREATE', 'LOA… | RETURN date('2020-01-01') IS BEFORE datetime('2020-01-01T00:00Z') AS beforeMixedGroups, 1 IS NOT BEFORE 2 AS notBeforeNu…
 neo4j25 over-accept a9e0616a2ba83d96  # SyntaxError: Type mismatch: expected Vector but was List<Integer> (line 1, column 32 (offset: 31)) | RETURN vector_distance([1], [2], EUCLIDEAN) AS d
 neo4j25 over-accept ae1691156716c1ad  # SyntaxError: Type mismatch: expected Map but was Node (line 3, column 20 (offset: 90)) | MATCH (a {name: 'A'}), (b {name: 'B'}) MERGE (a)-[r:TYPE]->(b) ON MATCH SET r = a
 neo4j25 over-accept b06ce016ece9265d  # SyntaxError: Type mismatch: expected Integer but was String (line 1, column 28 (offset: 27)) | RETURN range(0, 1, 'xyz')
@@ -126,6 +123,7 @@ neo4j25 over-accept-parse 045a3c6fd9de9cb7  # SyntaxError: Dynamic types using `
 neo4j25 over-accept-parse 04a1a81a4b87b718  # SyntaxError: Type mismatch: expected Boolean but was Integer (line 1, column 16 (offset: 15)) | RETURN 123 OR true
 neo4j25 over-accept-parse 053a0114a8ccca8f  # SyntaxError: Aggregation column contains implicit grouping expressions. For example, in 'RETURN n.a, n.a + n.b + count(*… | MATCH (me)--(you) RETURN me.age + count(you.age)
 neo4j25 over-accept-parse 056f6cbdd9eaa972  # SyntaxError: Type mismatch: expected Boolean but was Map (line 1, column 20 (offset: 19)) | RETURN NOT {``: ''}
+neo4j25 over-accept-parse 0584ac5de889abb2  # SyntaxError: Variable `name` not defined (line 1, column 54 (offset: 53)) | SHOW FUNCTIONS YIELD name AS n WITH n RETURN name
 neo4j25 over-accept-parse 05d4d7f903f22dfd  # SyntaxError: A single relationship type must be specified for CREATE (line 1, column 19 (offset: 18)) | CREATE (a)-[r:A|B]->(b)
 neo4j25 over-accept-parse 05ecad7843a6da70  # SyntaxError: Type mismatch: expected Float or Integer but was String (line 1, column 65 (offset: 64)) | RETURN all(x IN ['Clara', 'Bob', 'Dave', 'Alice'] WHERE x % 2 = 0) AS result
 neo4j25 over-accept-parse 05f0c12c35945378  # SyntaxError: Variable `p` already declared (line 1, column 15 (offset: 14)) | MATCH p = SHORTEST 1 (p = (a)--+(b)) RETURN p
@@ -368,6 +366,7 @@ neo4j25 over-accept-parse 47f974dd67136e0b  # SyntaxError: Type mismatch: expect
 neo4j25 over-accept-parse 48b781be095f617e  # SyntaxError: Variable `x` not defined (line 1, column 35 (offset: 34)) | RETURN s'nested {s'inner {x}'} done' AS t
 neo4j25 over-accept-parse 48dbcc7f5cd7b536  # SyntaxError: Variable `r` already declared (line 2, column 12 (offset: 38)) | MATCH (a)-[r]->(b) MERGE (a)-[r]->(b)
 neo4j25 over-accept-parse 48e217ab4e98c16a  # SyntaxError: Type mismatch: expected Boolean but was Float (line 1, column 16 (offset: 15)) | RETURN 123.4 XOR 123.4
+neo4j25 over-accept-parse 48e801cfd5ccf009  # SyntaxError: Variable `signature` not defined (line 1, column 52 (offset: 51)) | MATCH (n) SHOW FUNCTIONS YIELD name RETURN signature
 neo4j25 over-accept-parse 49ac18d3419d23aa  # SyntaxError: Type mismatch: expected Float or Integer but was String (line 1, column 44 (offset: 43)) | RETURN single(x IN ['Clara'] WHERE x % 2 = 0) AS result
 neo4j25 over-accept-parse 49f590097f619bc8  # SyntaxError: Variable `p` already declared (line 1, column 33 (offset: 32)) | MATCH ()-[p*]-()-[]-(), p = ()-[]-() RETURN p
 neo4j25 over-accept-parse 4a8af62b87684287  # SyntaxError: Invalid input 'b': expected an expression (line 1, column 29 (offset: 28)) | RETURN (a IS BEFORE b) IS AFTER c AS x
@@ -781,6 +780,7 @@ neo4j25 over-accept-parse b6857050746cd2de  # SyntaxError: Parameter cannot be u
 neo4j25 over-accept-parse b6c0eeacd1007034  # SyntaxError: Variable `n` not defined (line 1, column 39 (offset: 38)) | CREATE (n) FINISH NEXT RETURN n
 neo4j25 over-accept-parse b6e10ac2bcea4979  # SyntaxError: Variable `p` already declared (line 2, column 7 (offset: 36)) | MATCH ()-[]-(p)-[]-() MATCH p = ()-[]-() RETURN p
 neo4j25 over-accept-parse b70680d6e4bb012a  # SyntaxError: Type mismatch: expected Boolean but was Integer (line 1, column 16 (offset: 15)) | RETURN 123 AND true
+neo4j25 over-accept-parse b788dd8340863628  # SyntaxError: Variable `name` already declared (line 1, column 45 (offset: 44)) | WITH 1 AS name SHOW FUNCTIONS YIELD name RETURN name
 neo4j25 over-accept-parse b79842eb112bed30  # SyntaxError: Variable `missing` not defined (line 2, column 32 (offset: 49)) | MATCH (a) CREATE (a)-[:KNOWS]->(b {name: missing}) RETURN b
 neo4j25 over-accept-parse b79c4815f41c4a43  # SyntaxError: DELETE doesn't support removing labels from a node. Try REMOVE. (line 2, column 9 (offset: 34)) | MATCH ()-[r:T]-() DELETE r:T
 neo4j25 over-accept-parse b7a2976c692732d5  # SyntaxError: Type mismatch: expected Map, Node, Relationship, Point, Duration, Date, Time, LocalTime, LocalDateTime or D… | MATCH (a)((x)-[r]->(y))+(b) WHERE x.name = 'a' RETURN 1
@@ -1067,10 +1067,12 @@ neo4j5 over-accept 1b48bb6fb8b04d72  # SyntaxError: Parameter maps cannot be use
 neo4j5 over-accept 1c665b0bcb41ece8  # SyntaxError: Invalid input 'GROUP': expected 'FOREACH', ',', 'ORDER BY', 'CALL', 'CREATE', 'LOAD CSV', 'DELETE', 'DETACH… | MATCH (n) RETURN n.a AS a, COUNT(*) AS c GROUP BY a;
 neo4j5 over-accept 1c6deb70dd4d4243  # SyntaxError: Invalid input '': expected 'BY' (line 1, column 41 (offset: 40)) | WITH 1 AS order RETURN ALL order
 neo4j5 over-accept 1ccc13af3bd3350c  # SyntaxError: Invalid input '{': expected a database name, '(', 'FOREACH', '.', 'ALTER', 'ORDER BY', 'CALL', 'CREATE', 'L… | USE g { MATCH (n) RETURN n };
+neo4j5 over-accept 1e3a9672c2e258c1  # SyntaxError: Invalid input 'FUNCTIONS': expected an expression (line 1, column 29 (offset: 28)) | RETURN COUNT { SHOW FUNCTIONS YIELD name RETURN name } AS c;
 neo4j5 over-accept 1f0603b347b38109  # SyntaxError: WITH is required between CREATE and MATCH (line 1, column 22 (offset: 21)) | CREATE (a:A) MATCH (b) RETURN b;
 neo4j5 over-accept 20715b3162f748d1  # SyntaxError: Type mismatch: expected Integer but was Float (line 1, column 22 (offset: 21)) | RETURN range(0.0, 1, 1)
 neo4j5 over-accept 20d2b9f13afedeba  # SyntaxError: WITH is required between SET and MATCH (line 1, column 31 (offset: 30)) | MATCH (b) SET b.x = 1 MATCH (c) RETURN c;
 neo4j5 over-accept 21f103bf8202c73a  # SyntaxError: Invalid input 'EXPLAIN': expected 'FOREACH', 'ALTER', 'ORDER BY', 'CALL', 'USING PERIODIC COMMIT', 'CREATE'… | RETURN 1 AS a; EXPLAIN RETURN 2 AS b;
+neo4j5 over-accept 225700195e1620e6  # SyntaxError: Invalid input 'WITH': expected ',', 'AS', 'ORDER BY', 'LIMIT', 'OFFSET', 'RETURN', 'SHOW', 'SKIP', 'TERMINA… | SHOW FUNCTIONS YIELD name, signature WITH name RETURN name;
 neo4j5 over-accept 243d387abfa7b7eb  # SyntaxError: Invalid input 'FOR': expected 'FOREACH', 'ALTER', 'ORDER BY', 'CALL', 'USING PERIODIC COMMIT', 'CREATE', 'L… | FOR v IN [1] RETURN 1
 neo4j5 over-accept 26880d0631c0eb65  # SyntaxError: Invalid input '{': expected 'FOREACH', 'ALTER', 'ORDER BY', 'CALL', 'USING PERIODIC COMMIT', 'CREATE', 'LOA… | { MATCH (n) RETURN n }
 neo4j5 over-accept 28a632004d5871c1  # SyntaxError: Match modes such as `REPEATABLE ELEMENTS` are not supported yet. (line 1, column 40 (offset: 39)) | MATCH (n) WHERE EXISTS { MATCH REPEATABLE ELEMENTS (n)-->(m) } RETURN n;
@@ -1089,9 +1091,11 @@ neo4j5 over-accept 3144fc855752ceb5  # SyntaxError: Invalid input '2': expected 
 neo4j5 over-accept 327fb6d3065d58b9  # SyntaxError: Invalid input 'x': expected a database name, '(', 'FOREACH', '.', 'ALTER', 'ORDER BY', 'CALL', 'CREATE', 'L… | USE graph LET x = 1 RETURN x
 neo4j5 over-accept 333dcb97270b9c9d  # SyntaxError: Invalid input 'FILTER': expected 'FOREACH', 'ALTER', 'ORDER BY', 'CALL', 'USING PERIODIC COMMIT', 'CREATE',… | FILTER true RETURN 1 AS y
 neo4j5 over-accept 3416635851a47bcb  # SyntaxError: Cannot use index hint `USING INDEX SEEK n:A(x)` in this context: Must use the property `x`, that the hint i… | MATCH (n:A) USING INDEX SEEK n:A(x) RETURN n;
+neo4j5 over-accept 356606c68c95ca49  # SyntaxError: Invalid input 'MATCH': expected ',', 'AS', 'ORDER BY', 'LIMIT', 'OFFSET', 'RETURN', 'SHOW', 'SKIP', 'TERMIN… | SHOW FUNCTIONS YIELD name MATCH (n) RETURN name, n;
 neo4j5 over-accept 367b1262e0dc35fb  # SyntaxError: Invalid input '[': expected an expression, 'FOREACH', ',', '.', 'ORDER BY', 'CALL', 'CREATE', 'LOAD CSV', '… | MATCH (n) REMOVE n.m[$key]
-neo4j5 over-accept 382a53dded4610de  # SyntaxError: Invalid input '@': expected 'FOREACH', 'ORDER BY', 'CALL', 'CREATE', 'LOAD CSV', 'DELETE', 'DETACH', 'FINIS… | MATCH (n) CALL (n) { @Inner() RETURN n.x AS x } RETURN x;
 neo4j5 over-accept 3791616e75dcfd53  # SyntaxError: Invalid input 'BEFORE': expected an expression, ',', 'NFC', 'NFD', 'NFKC', 'NFKD', 'NORMALIZED', 'NOT', 'NU… | MATCH (e:Event) RETURN CASE e.startsAt WHEN IS BEFORE datetime('2026-10-05T11:00:00Z') THEN 'before' WHEN IS NOT SAME IN…
+neo4j5 over-accept 379ef916b03492a8  # SyntaxError: Invalid input 'SHOW': expected a graph pattern, 'FOREACH', ',', 'ORDER BY', 'CALL', 'CREATE', 'LOAD CSV', '… | MATCH (n) SHOW INDEXES YIELD name RETURN n, name;
+neo4j5 over-accept 382a53dded4610de  # SyntaxError: Invalid input '@': expected 'FOREACH', 'ORDER BY', 'CALL', 'CREATE', 'LOAD CSV', 'DELETE', 'DETACH', 'FINIS… | MATCH (n) CALL (n) { @Inner() RETURN n.x AS x } RETURN x;
 neo4j5 over-accept 3847d2a03a857df2  # SyntaxError: Invalid input 'REPRESENTATION': expected an expression, 'FOREACH', 'ORDER BY', 'CALL', 'CREATE', 'LOAD CSV'… | WITH 1 AS x WHERE x IS SAME REPRESENTATION (-1) RETURN x;
 neo4j5 over-accept 39851630240df4ab  # SyntaxError: Type mismatch: expected Integer but was Boolean (line 1, column 22 (offset: 21)) | RETURN range(true, 1, 1)
 neo4j5 over-accept 3a197f868acff0ba  # SyntaxError: Invalid input '{': expected 'FOREACH', 'ALTER', 'ORDER BY', 'CALL', 'USING PERIODIC COMMIT', 'CREATE', 'LOA… | { MATCH (n) RETURN n };
@@ -1111,6 +1115,7 @@ neo4j5 over-accept 4646271537aeff5e  # SyntaxError: Invalid input '''': expected
 neo4j5 over-accept 469a35cac29246fa  # SyntaxError: WITH is required between SET and MATCH (line 1, column 42 (offset: 41)) | MATCH (n) CALL (n) { SET n.x = 1 MATCH (m) RETURN m } RETURN m;
 neo4j5 over-accept 46a185ec1f6acfc8  # SyntaxError: Type mismatch: expected Integer but was Boolean (line 1, column 28 (offset: 27)) | RETURN range(0, 1, true)
 neo4j5 over-accept 46dcd2df416ccb9e  # SyntaxError: WITH is required between SET and CALL (line 1, column 31 (offset: 30)) | MATCH (b) SET b.x = 1 CALL { MATCH (z) RETURN z } RETURN z;
+neo4j5 over-accept 46e979cbf6293e2a  # SyntaxError: Invalid input 'WITH': expected an expression, 'RETURN', 'SHOW', 'TERMINATE' or <EOF> (line 1, column 83 (of… | SHOW FUNCTIONS YIELD name AS n ORDER BY n LIMIT 2 WHERE n STARTS WITH 'a' WITH n RETURN n
 neo4j5 over-accept 4905f6b2468297b8  # SyntaxError: Invalid input 'BEFORE': expected an expression, ',', 'NFC', 'NFD', 'NFKC', 'NFKD', 'NORMALIZED', 'NOT', 'NU… | MATCH (e:Event) RETURN CASE e.startsAt WHEN IS BEFORE datetime('2026-10-05T11:00:00Z') THEN 'before' WHEN IS NOT SAME IN…
 neo4j5 over-accept 49ad149bf53d6b7c  # SyntaxError: Type mismatch: expected Integer but was Boolean (line 1, column 25 (offset: 24)) | RETURN range(0, true, 1)
 neo4j5 over-accept 4a5e682353721d10  # SyntaxError: Type mismatch: expected Integer but was Float (line 1, column 28 (offset: 27)) | RETURN range(0, 1, 1.1)
@@ -1133,6 +1138,8 @@ neo4j5 over-accept 5a91dddfab09044e  # SyntaxError: Type mismatch: expected Inte
 neo4j5 over-accept 5adebe5409a2c747  # SyntaxError: Invalid input 'GROUP': expected 'FOREACH', ',', 'ORDER BY', 'CALL', 'CREATE', 'LOAD CSV', 'DELETE', 'DETACH… | MATCH (n) RETURN n.a AS a, count(*) AS c GROUP BY n.a
 neo4j5 over-accept 5afa5b15cfb08cda  # SyntaxError: Variable `IN` not defined (line 1, column 28 (offset: 27)) | RETURN CASE 1 WHEN IN [1] THEN 1 END AS x;
 neo4j5 over-accept 5e42893fdbe6cbd2  # SyntaxError: WITH is required between CREATE and UNWIND (line 1, column 30 (offset: 29)) | MATCH (a) CREATE (b) UNWIND [1] AS x WITH * MERGE (c) MATCH (d) RETURN d;
+neo4j5 over-accept 62a14a23313586b2  # SyntaxError: Composing commands other than `SHOW TRANSACTIONS` and `TERMINATE TRANSACTIONS` is not available in this imp… | SHOW FUNCTIONS YIELD name AS n SHOW PROCEDURES YIELD name RETURN n, name;
+neo4j5 over-accept 62b6b545bd8d6636  # SyntaxError: Invalid input 'NEXT': expected an expression, ',', 'AS', 'ORDER BY', 'LIMIT', 'OFFSET', 'SHOW', 'SKIP', 'TE… | SHOW FUNCTIONS YIELD name RETURN name NEXT SHOW PROCEDURES YIELD name AS p RETURN name, p;
 neo4j5 over-accept 642e184fd9e278ff  # SyntaxError: Invalid input '{': expected a database name, '(', 'FOREACH', '.', 'ALTER', 'ORDER BY', 'CALL', 'CREATE', 'L… | USE g { MATCH (n) RETURN n }
 neo4j5 over-accept 67a4c8a9a098fb04  # SyntaxError: Invalid input '[': expected an expression, '.' or '=' (line 1, column 30 (offset: 29)) | MATCH (n) SET n.props[$key] = $value RETURN n
 neo4j5 over-accept 6f55fe04162f5540  # SyntaxError: Invalid input '[': expected an expression, 'FOREACH', ',', '.', 'ORDER BY', 'CALL', 'CREATE', 'LOAD CSV', '… | MATCH (n) REMOVE n.m[$key];
@@ -1156,8 +1163,8 @@ neo4j5 over-accept 8650f840aed30ab6  # SyntaxError: Cannot use index hint `USING
 neo4j5 over-accept 86e90340a44df547  # SyntaxError: Type mismatch: expected Integer but was Float (line 1, column 25 (offset: 24)) | RETURN range(0, -1.1, 1)
 neo4j5 over-accept 88c4fcd17b6b4e59  # SyntaxError: Invalid input '@': expected 'FOREACH', 'ORDER BY', 'CALL', 'CREATE', 'LOAD CSV', 'DELETE', 'DETACH', 'FINIS… | RETURN 1 AS x UNION @Second() RETURN 2 AS x;
 neo4j5 over-accept 89426c47420a6811  # SyntaxError: Invalid input '''': expected an expression, 'FOREACH', ',', 'AS', 'ORDER BY', 'CALL', 'CREATE', 'LOAD CSV',… | RETURN s'' AS empty
-neo4j5 over-accept 8ac137f029258ce7  # SyntaxError: Invalid input '@': expected a graph pattern, 'FOREACH', ',', 'ORDER BY', 'CALL', 'CREATE', 'LOAD CSV', 'DEL… | MATCH (n) @Step() WITH n @Step() RETURN n
 neo4j5 over-accept 8a77ad4e77835cec  # SyntaxError: Invalid input 'REPRESENTATION': expected an expression, 'FOREACH', 'ORDER BY', 'CALL', 'CREATE', 'LOAD CSV'… | WITH 1 AS x WHERE x IS SAME REPRESENTATION -1 RETURN x
+neo4j5 over-accept 8ac137f029258ce7  # SyntaxError: Invalid input '@': expected a graph pattern, 'FOREACH', ',', 'ORDER BY', 'CALL', 'CREATE', 'LOAD CSV', 'DEL… | MATCH (n) @Step() WITH n @Step() RETURN n
 neo4j5 over-accept 8b8d94a24806d642  # SyntaxError: Type mismatch: expected Integer but was Float (line 1, column 25 (offset: 24)) | RETURN range(0, 1.1, 1)
 neo4j5 over-accept 8d992d1a0f95dbc4  # SyntaxError: Match modes such as `REPEATABLE ELEMENTS` are not supported yet. (line 1, column 15 (offset: 14)) | MATCH REPEATABLE ELEMENTS (n)-->(m) RETURN n;
 neo4j5 over-accept 8e6cba92ed7c3c65  # SyntaxError: Invalid input '$': expected 'GROUP', 'GROUPS', 'PATH', 'PATHS' or an integer value (line 1, column 48 (offs… | MATCH REPEATABLE ELEMENTS p = SHORTEST $k TRAIL (a)-->(b) RETURN p
@@ -1170,13 +1177,15 @@ neo4j5 over-accept 920414e476651453  # SyntaxError: Invalid input 'GROUP': expec
 neo4j5 over-accept 9255dcc8445b329e  # SyntaxError: Invalid input '{': expected 'FOREACH', 'ALTER', 'ORDER BY', 'CALL', 'USING PERIODIC COMMIT', 'CREATE', 'LOA… | { { RETURN 1 AS x } NEXT RETURN x } UNION ALL USE h { RETURN 2 AS x } NEXT RETURN x;
 neo4j5 over-accept 967fbb2953712ad6  # SyntaxError: Invalid input ''map {{a: 1}.a}'': expected an expression, 'FOREACH', ',', 'AS', 'ORDER BY', 'CALL', 'CREATE… | RETURN s'map {{a: 1}.a}' AS t;
 neo4j5 over-accept 989343ded782c62e  # SyntaxError: Dynamic Label and Types are only allowed in MATCH, CREATE, MERGE, SET and REMOVE clauses. (line 1, column 2… | MATCH (a) WHERE a:$any(['A']) RETURN a;
+neo4j5 over-accept 996701298e45d55b  # SyntaxError: Invalid input 'FINISH': expected ',', 'AS', 'ORDER BY', 'LIMIT', 'OFFSET', 'RETURN', 'SHOW', 'SKIP', 'TERMI… | SHOW FUNCTIONS YIELD name FINISH;
 neo4j5 over-accept 9a94abceec0c6f1a  # SyntaxError: Invalid input '{': expected 'FOREACH', 'ALTER', 'ORDER BY', 'CALL', 'USING PERIODIC COMMIT', 'CREATE', 'LOA… | { MATCH (n) RETURN n } UNION { MATCH (m) RETURN m AS n }
 neo4j5 over-accept 9f0402b14214fb6d  # SyntaxError: Type mismatch: expected Integer but was Map (line 1, column 22 (offset: 21)) | RETURN range({start: 0}, 1, 1)
 neo4j5 over-accept a2897515e3940ca4  # SyntaxError: Invalid input 'A': expected an expression, ',', 'NFC', 'NFD', 'NFKC', 'NFKD', 'NORMALIZED', 'NOT', 'NULL', … | MATCH (n) RETURN CASE n WHEN IS A&B THEN 1 END AS x;
-neo4j5 over-accept a577ae705ce06281  # SyntaxError: Invalid input 'datetime': expected an expression, 'FOREACH', ',', 'AS', 'ORDER BY', 'CALL', 'CREATE', 'LOAD… | RETURN date('2020-01-01') IS BEFORE datetime('2020-01-01T00:00Z') AS beforeMixedGroups, 1 IS NOT BEFORE 2 AS notBeforeNu…
 neo4j5 over-accept a29f4861ce26139f  # SyntaxError: Invalid input '0x10': expected a parameter, '..', 'WHERE', ']', '{' or an integer value (line 1, column 21 … | MATCH (a)-[*0x10..0o7]->(b) RETURN a
+neo4j5 over-accept a577ae705ce06281  # SyntaxError: Invalid input 'datetime': expected an expression, 'FOREACH', ',', 'AS', 'ORDER BY', 'CALL', 'CREATE', 'LOAD… | RETURN date('2020-01-01') IS BEFORE datetime('2020-01-01T00:00Z') AS beforeMixedGroups, 1 IS NOT BEFORE 2 AS notBeforeNu…
 neo4j5 over-accept a6c87cf536126505  # SyntaxError: WITH is required between SET and CALL (line 1, column 38 (offset: 37)) | MATCH (n) WITH n SET n.x = 1 CALL db.foo();
 neo4j5 over-accept a6f27a3f710b1f24  # SyntaxError: Invalid input 'LET': expected 'FOREACH', 'ALTER', 'ORDER BY', 'CALL', 'USING PERIODIC COMMIT', 'CREATE', 'L… | LET x = 1 RETURN x
+neo4j5 over-accept a714c3fb4f5a8ef7  # SyntaxError: Invalid input 'UNION': expected ',', 'ORDER BY', 'LIMIT', 'OFFSET', 'SHOW', 'SKIP', 'TERMINATE' or <EOF> (l… | SHOW PROCEDURES YIELD name, signature RETURN name, signature, 'procedure' AS type UNION SHOW FUNCTIONS YIELD name, signa…
 neo4j5 over-accept a9e0616a2ba83d96  # SyntaxError: Variable `EUCLIDEAN` not defined (line 1, column 42 (offset: 41)) | RETURN vector_distance([1], [2], EUCLIDEAN) AS d
 neo4j5 over-accept af29bac26646b748  # SyntaxError: Invalid input 'GROUP': expected 'FOREACH', ',', 'ORDER BY', 'CALL', 'CREATE', 'LOAD CSV', 'DELETE', 'DETACH… | MATCH (n) RETURN n.a AS a, count(*) AS c GROUP BY a;
 neo4j5 over-accept b06ce016ece9265d  # SyntaxError: Type mismatch: expected Integer but was String (line 1, column 28 (offset: 27)) | RETURN range(0, 1, 'xyz')
@@ -1193,6 +1202,8 @@ neo4j5 over-accept b70f119b1920d513  # SyntaxError: Invalid input '{': expected 
 neo4j5 over-accept b88412ce0f971b00  # SyntaxError: Invalid input 'FILTER': expected a graph pattern, 'FOREACH', ',', 'ORDER BY', 'CALL', 'CREATE', 'LOAD CSV',… | MATCH (n) FILTER WHERE n.x > 1 RETURN n;
 neo4j5 over-accept b96c2af7732e671f  # SyntaxError: Type mismatch: expected Map, Node, Relationship, Point, Duration, Date, Time, LocalTime, LocalDateTime or D… | WITH {x: 1} AS inf RETURN inf.x AS x;
 neo4j5 over-accept ba927c3456660bbb  # SyntaxError: Invalid input '{': expected 'FOREACH', 'ALTER', 'ORDER BY', 'CALL', 'USING PERIODIC COMMIT', 'CREATE', 'LOA… | {{RETURN 1 AS x} NEXT RETURN x} UNION ALL USE h {RETURN 2 AS x} NEXT RETURN x
+neo4j5 over-accept baf38a60cf227def  # SyntaxError: Invalid input 'SHOW': expected 'FOREACH', 'ORDER BY', 'CALL', 'CREATE', 'LOAD CSV', 'DELETE', 'DETACH', 'FI… | CALL () { SHOW FUNCTIONS YIELD name RETURN name } RETURN name;
+neo4j5 over-accept bbe7d74a2de58d15  # SyntaxError: Invalid input 'WITH': expected an expression, 'RETURN', 'SHOW', 'TERMINATE' or <EOF> (line 1, column 84 (of… | SHOW FUNCTIONS YIELD name ORDER BY name LIMIT 2 WHERE name STARTS WITH 'a' WITH name RETURN name;
 neo4j5 over-accept c2f8bfa7211459fa  # SyntaxError: Invalid input 'A': expected an expression, ',', 'NFC', 'NFD', 'NFKC', 'NFKD', 'NORMALIZED', 'NOT', 'NULL', … | MATCH (n) RETURN CASE n WHEN IS A THEN 1 WHEN IS B THEN 1 END AS x;
 neo4j5 over-accept c5244d45b5a17505  # SyntaxError: Invalid input '|': expected ')' (line 1, column 53 (offset: 52)) | CREATE VECTOR INDEX i IF NOT EXISTS FOR (n:A|B) ON n.e WITH [n.p, n.q] OPTIONS {}
 neo4j5 over-accept c5592b7bbcc16533  # SyntaxError: Invalid input 'GROUP': expected 'FOREACH', ',', 'ORDER BY', 'CALL', 'CREATE', 'LOAD CSV', 'DELETE', 'DETACH… | MATCH (n) WITH n.a AS a, COUNT(*) AS c GROUP BY ALL RETURN a;
@@ -1222,9 +1233,9 @@ neo4j5 over-accept e4d06f1e01ffe698  # SyntaxError: In a WITH/RETURN with DISTIN
 neo4j5 over-accept e8561e9bb8baee7d  # SyntaxError: Invalid input 'NOT': expected an identifier, '$', '%' or '(' (line 1, column 21 (offset: 20)) | MATCH (n IS NOT) RETURN n;
 neo4j5 over-accept e92564ce6dce4a33  # SyntaxError: Invalid input 'TRAIL': expected '(', 'allShortestPaths' or 'shortestPath' (line 1, column 32 (offset: 31)) | MATCH p = ANY SHORTEST TRAIL (a)-[:R]->(b) RETURN p;
 neo4j5 over-accept eb225135d7c78f03  # SyntaxError: Invalid input 'WITH': expected 'OPTIONS' or <EOF> (line 1, column 54 (offset: 53)) | CREATE VECTOR INDEX FOR ()-[r:R]-() ON (r.e) WITH [r.p];
+neo4j5 over-accept eb4eebc522359391  # SyntaxError: Invalid input '': expected an expression (line 1, column 39 (offset: 38)) | WITH 1 AS skip RETURN ALL skip
 neo4j5 over-accept ebdee915eace59d4  # SyntaxError: Invalid input '@': expected a graph pattern, 'FOREACH', ',', 'ORDER BY', 'CALL', 'CREATE', 'LOAD CSV', 'DEL… | MATCH (n) @Step() WITH n @Step() RETURN n;
 neo4j5 over-accept ee59f9159a4e71c4  # SyntaxError: Invalid input 'datetime': expected an expression, 'FOREACH', 'ORDER BY', 'CALL', 'CREATE', 'LOAD CSV', 'DEL… | MATCH (e:Event) WHERE e.startsAt IS AFTER datetime('2026-10-05T11:00:00Z') RETURN e.name AS name;
-neo4j5 over-accept eb4eebc522359391  # SyntaxError: Invalid input '': expected an expression (line 1, column 39 (offset: 38)) | WITH 1 AS skip RETURN ALL skip
 neo4j5 over-accept f1521c57c621365c  # SyntaxError: Invalid input 'NEXT': expected an expression, 'FOREACH', ',', 'AS', 'ORDER BY', 'CALL', 'CREATE', 'LOAD CSV… | CALL () { WITH 1 AS a RETURN a NEXT RETURN a + 1 AS b } RETURN b;
 neo4j5 over-accept f31d3153cb18623c  # SyntaxError: Type mismatch: expected Integer but was String (line 1, column 22 (offset: 21)) | RETURN range('xyz', 1, 1)
 neo4j5 over-accept f3bbf83642524d2c  # SyntaxError: Invalid input 'WALK': expected '(', 'allShortestPaths' or 'shortestPath' (line 1, column 30 (offset: 29)) | MATCH p = SHORTEST 2 WALK GROUPS (a)-->(b) RETURN p;
@@ -1268,6 +1279,7 @@ neo4j5 over-accept-parse 045a3c6fd9de9cb7  # SyntaxError: Dynamic types using `$
 neo4j5 over-accept-parse 04a1a81a4b87b718  # SyntaxError: Type mismatch: expected Boolean but was Integer (line 1, column 16 (offset: 15)) | RETURN 123 OR true
 neo4j5 over-accept-parse 053a0114a8ccca8f  # SyntaxError: Aggregation column contains implicit grouping expressions. For example, in 'RETURN n.a, n.a + n.b + count(*… | MATCH (me)--(you) RETURN me.age + count(you.age)
 neo4j5 over-accept-parse 056f6cbdd9eaa972  # SyntaxError: Type mismatch: expected Boolean but was Map (line 1, column 20 (offset: 19)) | RETURN NOT {``: ''}
+neo4j5 over-accept-parse 0584ac5de889abb2  # SyntaxError: Invalid input 'WITH': expected ',', 'ORDER BY', 'LIMIT', 'OFFSET', 'RETURN', 'SHOW', 'SKIP', 'TERMINATE', '… | SHOW FUNCTIONS YIELD name AS n WITH n RETURN name
 neo4j5 over-accept-parse 05d4d7f903f22dfd  # SyntaxError: A single relationship type must be specified for CREATE (line 1, column 19 (offset: 18)) | CREATE (a)-[r:A|B]->(b)
 neo4j5 over-accept-parse 05ecad7843a6da70  # SyntaxError: Type mismatch: expected Float or Integer but was String (line 1, column 65 (offset: 64)) | RETURN all(x IN ['Clara', 'Bob', 'Dave', 'Alice'] WHERE x % 2 = 0) AS result
 neo4j5 over-accept-parse 05f0c12c35945378  # SyntaxError: Variable `p` already declared (line 1, column 15 (offset: 14)) | MATCH p = SHORTEST 1 (p = (a)--+(b)) RETURN p
@@ -1516,6 +1528,7 @@ neo4j5 over-accept-parse 47f974dd67136e0b  # SyntaxError: Variable `x` not defin
 neo4j5 over-accept-parse 48b781be095f617e  # SyntaxError: Invalid input ''nested {s'': expected an expression, 'FOREACH', ',', 'AS', 'ORDER BY', 'CALL', 'CREATE', 'L… | RETURN s'nested {s'inner {x}'} done' AS t
 neo4j5 over-accept-parse 48dbcc7f5cd7b536  # SyntaxError: Variable `r` already declared (line 2, column 12 (offset: 38)) | MATCH (a)-[r]->(b) MERGE (a)-[r]->(b)
 neo4j5 over-accept-parse 48e217ab4e98c16a  # SyntaxError: Type mismatch: expected Boolean but was Float (line 1, column 16 (offset: 15)) | RETURN 123.4 XOR 123.4
+neo4j5 over-accept-parse 48e801cfd5ccf009  # SyntaxError: Invalid input 'SHOW': expected a graph pattern, 'FOREACH', ',', 'ORDER BY', 'CALL', 'CREATE', 'LOAD CSV', '… | MATCH (n) SHOW FUNCTIONS YIELD name RETURN signature
 neo4j5 over-accept-parse 49ac18d3419d23aa  # SyntaxError: Type mismatch: expected Float or Integer but was String (line 1, column 44 (offset: 43)) | RETURN single(x IN ['Clara'] WHERE x % 2 = 0) AS result
 neo4j5 over-accept-parse 49f590097f619bc8  # SyntaxError: Variable `p` already declared (line 1, column 33 (offset: 32)) | MATCH ()-[p*]-()-[]-(), p = ()-[]-() RETURN p
 neo4j5 over-accept-parse 4a8af62b87684287  # SyntaxError: Invalid input 'b': expected an expression (line 1, column 29 (offset: 28)) | RETURN (a IS BEFORE b) IS AFTER c AS x
@@ -1945,6 +1958,7 @@ neo4j5 over-accept-parse b6c0eeacd1007034  # SyntaxError: Invalid input 'NEXT': 
 neo4j5 over-accept-parse b6e10ac2bcea4979  # SyntaxError: Variable `p` already declared (line 2, column 7 (offset: 36)) | MATCH ()-[]-(p)-[]-() MATCH p = ()-[]-() RETURN p
 neo4j5 over-accept-parse b70680d6e4bb012a  # SyntaxError: Type mismatch: expected Boolean but was Integer (line 1, column 16 (offset: 15)) | RETURN 123 AND true
 neo4j5 over-accept-parse b707d16655e1b646  # SyntaxError: Invalid input 'DEFINE': expected 'FOREACH', 'ALTER', 'ORDER BY', 'CALL', 'USING PERIODIC COMMIT', 'CREATE',… | DEFINE PROCEDURE p(n :: INTEGER) :: (m :: INTEGER) { RETURN n + 1 AS m } CALL p(1) YIELD m RETURN m
+neo4j5 over-accept-parse b788dd8340863628  # SyntaxError: Invalid input 'SHOW': expected 'FOREACH', ',', 'ORDER BY', 'CALL', 'CREATE', 'LOAD CSV', 'DELETE', 'DETACH'… | WITH 1 AS name SHOW FUNCTIONS YIELD name RETURN name
 neo4j5 over-accept-parse b79842eb112bed30  # SyntaxError: Variable `missing` not defined (line 2, column 32 (offset: 49)) | MATCH (a) CREATE (a)-[:KNOWS]->(b {name: missing}) RETURN b
 neo4j5 over-accept-parse b79c4815f41c4a43  # SyntaxError: DELETE doesn't support removing labels from a node. Try REMOVE. (line 2, column 8 (offset: 33)) | MATCH ()-[r:T]-() DELETE r:T
 neo4j5 over-accept-parse b7a2976c692732d5  # SyntaxError: Type mismatch: expected Map, Node, Relationship, Point, Duration, Date, Time, LocalTime, LocalDateTime or D… | MATCH (a)((x)-[r]->(y))+(b) WHERE x.name = 'a' RETURN 1

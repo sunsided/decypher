@@ -27,8 +27,22 @@ are marked **Breaking** below.
   and GQL. As in Neo4j, `analyze` accepts it only around the whole path of a
   selector other than `ALL`, and the `WHERE` inside the parentheses sees
   it (#257).
+- Cypher 25's composable `SHOW`: a `SHOW … YIELD …` command is a clause of
+  a query, so `UNION`, `NEXT`, `WITH`, `MATCH`, another `SHOW` and
+  `CALL { … }` combine with it (`SHOW PROCEDURES YIELD name RETURN name
+  UNION SHOW FUNCTIONS YIELD name RETURN name`), as Neo4j 2026.x accepts.
+  As in Neo4j, it needs `YIELD` with named columns there, and a query cannot
+  end with it. `sema::analyze` and `analyze` bind the yielded columns for
+  the clauses after it. Before, such a query was `Unsupported` (#272).
 
 ### Changed
+
+- **Breaking:** `ast::query::ReadingClause` has a new `Show` variant, a
+  `SHOW` command inside a query; `QueryBody::Show` stays the standalone
+  `SHOW …` and `SHOW … YIELD … RETURN …`. `hir::Operation` has a new `Show`
+  variant holding the new `hir::ops::ShowOp`. The CST's `SHOW_CLAUSE` no
+  longer holds the `RETURN` after `YIELD`, which is a clause of its own, and
+  `ShowClause::return_clause` is gone (#272).
 
 - **Breaking:** new `Expression::Chronological` with the
   `ast::expr::ChronologicalOperator` enum, `hir::ExprKind::Chronological`
@@ -55,6 +69,12 @@ are marked **Breaking** below.
 
 ### Fixed
 
+- `sema::analyze` resolves the `WHERE`, `ORDER BY` and `RETURN` of a
+  standalone `SHOW … YIELD name …` against the yielded columns, and allows
+  aggregates in its `RETURN` (`SHOW FUNCTIONS YIELD name RETURN count(*)`).
+  Before, it reported the columns as unresolved. Each statement of a script
+  now starts with nothing bound, so `CALL db.labels() YIELD label; CALL
+  db.labels() YIELD label` no longer reports `label` redeclared (#272).
 - `order`, `skip` and `limit` can be the first projection item
   (`WITH 1 AS order RETURN order`), as in Neo4j. Before, `RETURN order` read
   `ORDER` as the start of `ORDER BY` (#257).

@@ -33,6 +33,7 @@ use crate::ast::query::{
     NextStatement, OnErrorBehavior, Query, QueryBody, QueryClause, ReadingClause, RegularQuery,
     SinglePartBody, SinglePartQuery, SingleQuery, SingleQueryKind, SubqueryScope, UpdatingClause,
 };
+use crate::ast::schema::{Show, ShowYieldSpec};
 use crate::ast::visit::Visit;
 use crate::error::{Diagnostics, Span};
 
@@ -52,7 +53,8 @@ use super::ops::{
     DisjointBy as HirDisjointBy, FilterOp, ForeachOp, InTransactions as HirInTransactions, LimitOp,
     LoadCsvOp, MatchMode, MatchOp, MergeOp, OnErrorBehavior as HirOnErrorBehavior, Operation,
     ProcedureYield, ProjectOp, ProjectionItem, RemoveItem as HirRemoveItem, RemoveOp, ReturnOp,
-    SetItem as HirSetItem, SetOp, SkipOp, SortDirection, SortItem, SortOp, UnionOp, UnwindOp,
+    SetItem as HirSetItem, SetOp, ShowOp, SkipOp, SortDirection, SortItem, SortOp, UnionOp,
+    UnwindOp,
 };
 use super::pattern::{
     GraphPattern, GroupVariable, LabelExpr as HirLabelExpr, NodeIndex,
@@ -643,6 +645,7 @@ impl<'cfg> LoweringContext<'cfg> {
             ReadingClause::InQueryCall(i) => self.lower_in_query_call(i),
             ReadingClause::CallSubquery(c) => self.lower_call_subquery(c),
             ReadingClause::LoadCsv(l) => self.lower_load_csv(l),
+            ReadingClause::Show(sh) => self.lower_show(sh),
         }
     }
 
@@ -767,6 +770,57 @@ impl<'cfg> LoweringContext<'cfg> {
     fn lower_in_query_call(&mut self, i: &InQueryCall) {
         let proc_op = self.lower_procedure_invocation(&i.call, i.optional);
         self.push_procedure_call(proc_op, i.yield_items.as_ref());
+    }
+
+    /// Lowers a `SHOW … YIELD …` clause: binds its yielded columns, then
+    /// sorts, pages and filters its rows in the grammar's order (Neo4j
+    /// applies a `LIMIT` before the `WHERE` after it).
+    fn lower_show(&mut self, show: &Show) {
+        let yields = match &show.yield_items {
+            Some(ShowYieldSpec::Items(items)) => items
+                .iter()
+                .map(|item| {
+                    let (name, span) = match &item.alias {
+                        Some(alias) => (&alias.name.name, alias.name.span),
+                        None => (&item.procedure_field.name, item.procedure_field.span),
+                    };
+                    ProcedureYield {
+                        field: item.procedure_field.name.clone(),
+                        alias: self.bind_new(name, BindingKind::YieldAlias, span),
+                    }
+                })
+                .collect(),
+            // The AST builder rejects `YIELD *` and a missing `YIELD` here.
+            Some(ShowYieldSpec::Star { .. }) | None => Vec::new(),
+        };
+        self.current_part_ops.push(Operation::Show(ShowOp {
+            kind: show.kind.clone(),
+            yields,
+        }));
+
+        if let Some(order) = &show.order {
+            let items = self.lower_sort_items(order);
+            self.current_part_ops
+                .push(Operation::Sort(SortOp { items }));
+        }
+
+        if let Some(skip) = &show.skip {
+            let count = self.lower_expr(skip);
+            self.current_part_ops
+                .push(Operation::Skip(SkipOp { count }));
+        }
+
+        if let Some(limit) = &show.limit {
+            let count = self.lower_expr(limit);
+            self.current_part_ops
+                .push(Operation::Limit(LimitOp { count }));
+        }
+
+        if let Some(predicate) = &show.where_clause {
+            let predicate = self.lower_expr(predicate);
+            self.current_part_ops
+                .push(Operation::Filter(FilterOp { predicate }));
+        }
     }
 
     /// A context for lowering a subquery into its own [`HirQuery`], with
@@ -1244,22 +1298,7 @@ impl<'cfg> LoweringContext<'cfg> {
             let sort_items = self.lower_after_projection(items, columns, narrow, outer, |this| {
                 let sort_aggregates = std::mem::take(&mut this.sort_aggregates);
                 this.projected_columns.extend(sort_aggregates);
-                order
-                    .items
-                    .iter()
-                    .map(|si| SortItem {
-                        expression: this.lower_expr(&si.expression),
-                        direction: match si.direction {
-                            Some(crate::ast::clause::SortDirection::Ascending) => {
-                                SortDirection::Ascending
-                            }
-                            Some(crate::ast::clause::SortDirection::Descending) => {
-                                SortDirection::Descending
-                            }
-                            None => SortDirection::Ascending,
-                        },
-                    })
-                    .collect()
+                this.lower_sort_items(order)
             });
             self.current_part_ops
                 .push(Operation::Sort(SortOp { items: sort_items }));
@@ -1276,6 +1315,25 @@ impl<'cfg> LoweringContext<'cfg> {
             self.current_part_ops
                 .push(Operation::Limit(LimitOp { count }));
         }
+    }
+
+    /// Lowers the items of an `ORDER BY`, ascending unless `DESC`.
+    fn lower_sort_items(&mut self, order: &Order) -> Vec<SortItem> {
+        order
+            .items
+            .iter()
+            .map(|si| SortItem {
+                expression: self.lower_expr(&si.expression),
+                direction: match si.direction {
+                    Some(crate::ast::clause::SortDirection::Descending) => {
+                        SortDirection::Descending
+                    }
+                    Some(crate::ast::clause::SortDirection::Ascending) | None => {
+                        SortDirection::Ascending
+                    }
+                },
+            })
+            .collect()
     }
 
     fn lower_standalone_call(&mut self, call: &crate::ast::procedure::StandaloneCall) {

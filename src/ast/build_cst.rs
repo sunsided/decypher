@@ -345,11 +345,14 @@ fn build_query_option(node: &crate::syntax::SyntaxNode) -> ast_c::QueryOption {
 
 fn build_statement(stmt: Statement) -> Result<Vec<ast_c::QueryBody>> {
     let clauses: Vec<_> = stmt.clauses().collect();
+    if let Some(show) = standalone_show(&stmt, &clauses)? {
+        return Ok(vec![ast_c::QueryBody::Show(show)]);
+    }
+
     if let [clause] = clauses.as_slice()
         && stmt.syntax().children().count() == 1
     {
         match clause {
-            Clause::Show(c) => return Ok(vec![ast_c::QueryBody::Show(build_show(c.clone())?)]),
             Clause::Use(c) => return Ok(vec![ast_c::QueryBody::Use(build_use(c.clone())?)]),
             Clause::StandaloneCall(c) => {
                 return Ok(vec![ast_c::QueryBody::Standalone(build_standalone_call(
@@ -370,6 +373,31 @@ fn build_statement(stmt: Statement) -> Result<Vec<ast_c::QueryBody>> {
         return Ok(vec![ast_c::QueryBody::SingleQuery(union.single_query)]);
     }
     Ok(vec![ast_c::QueryBody::Composite(query)])
+}
+
+/// The statement as a standalone `SHOW` command: `SHOW …` alone, or
+/// `SHOW … YIELD … RETURN …`, the only forms Neo4j 5 knows. Any other use of
+/// `SHOW` is Cypher 25's composable `SHOW`, a clause of a query (see
+/// [`build_show_clause`]).
+fn standalone_show(stmt: &Statement, clauses: &[Clause]) -> Result<Option<ast_c::Show>> {
+    if stmt.syntax().children().count() != clauses.len() {
+        return Ok(None);
+    }
+
+    let (show, ret) = match clauses {
+        [Clause::Show(show)] => (show, None),
+        [Clause::Show(show), Clause::Return(ret)] if show.show_return().is_some() => {
+            (show, Some(ret))
+        }
+        _ => return Ok(None),
+    };
+    let mut built = build_show(show.clone())?;
+    if let Some(ret) = ret {
+        built.return_clause = Some(build_return_body(ret.clone())?);
+        built.span = Span::new(built.span.start, span_of(ret.syntax()).end);
+    }
+
+    Ok(Some(built))
 }
 
 /// Builds one [`ast_c::SingleQuery`] from its clauses: the top-level and
@@ -675,9 +703,6 @@ fn build_query_parts(clauses: Vec<Clause>, lenient: bool) -> Result<ast_c::Singl
                 body = Some(ast_c::SinglePartBody::Return(build_return(r)?));
             }
             Clause::Finish(f) => body = Some(ast_c::SinglePartBody::Finish(build_finish(f)?)),
-            // A `SHOW` command with other clauses (Cypher 25's composable
-            // `SHOW`) has no AST; it used to be dropped without an error.
-            Clause::Show(s) => return Err(composed_show(&s)),
             _ => {}
         }
     }
@@ -714,6 +739,7 @@ fn build_query_clause(c: &Clause) -> Result<Option<ast_c::QueryClause>> {
         }
         Clause::CallSubquery(cs) => Reading(R::CallSubquery(Box::new(build_call_subquery(cs)?))),
         Clause::LoadCsv(lc) => Reading(R::LoadCsv(build_load_csv(lc)?)),
+        Clause::Show(s) => Reading(R::Show(Box::new(build_show_clause(s)?))),
         Clause::Create(c) => Updating(U::Create(build_create(c)?)),
         Clause::Merge(m) => Updating(U::Merge(build_merge(m)?)),
         Clause::Set(s) => Updating(U::Set(build_set(s)?)),
@@ -3891,18 +3917,26 @@ fn build_drop_constraint(d: cst_c::schema_cst::DropConstraint) -> Result<ast_c::
     })
 }
 
-/// The error for a `SHOW` command that other clauses follow or precede
-/// (`SHOW INDEXES RETURN name`, `SHOW FUNCTIONS YIELD name WITH …`).
-fn composed_show(c: &ShowClause) -> CypherError {
-    CypherError {
-        kind: ErrorKind::Unsupported {
-            production: std::borrow::Cow::Borrowed("SHOW combined with other clauses"),
-        },
+/// A `SHOW` command as a clause of a query (Cypher 25's composable `SHOW`:
+/// `SHOW FUNCTIONS YIELD name WITH …`, `… UNION SHOW …`). Neo4j requires a
+/// `YIELD` with named columns there, so the clauses after it know what the
+/// command binds.
+fn build_show_clause(c: ShowClause) -> Result<ast_c::Show> {
+    let reason = match c.show_return() {
+        None => "a SHOW command combined with other clauses needs YIELD",
+        Some(sr) if sr.star_token().is_some() => {
+            "a SHOW command combined with other clauses cannot YIELD *"
+        }
+        Some(_) => return build_show(c),
+    };
+
+    Err(CypherError {
+        kind: ErrorKind::InvalidClauseComposition { reason },
         span: span_of(c.syntax()),
         source_label: None,
         notes: Vec::new(),
         source: None,
-    }
+    })
 }
 
 fn build_show(c: ShowClause) -> Result<ast_c::Show> {
@@ -3963,7 +3997,6 @@ fn build_show(c: ShowClause) -> Result<ast_c::Show> {
         .or_else(|| c.where_expr())
         .map(build_expression)
         .transpose()?;
-    let ret_clause = c.return_clause().map(build_return_body).transpose()?;
     Ok(ast_c::Show {
         kind,
         yield_items,
@@ -3971,7 +4004,7 @@ fn build_show(c: ShowClause) -> Result<ast_c::Show> {
         skip,
         limit,
         where_clause,
-        return_clause: ret_clause,
+        return_clause: None,
         span: sp,
     })
 }

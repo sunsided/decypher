@@ -479,6 +479,18 @@ impl<'ast> Visit<'ast> for AggregatePlacement<'_> {
         );
     }
 
+    /// The `RETURN` of a standalone `SHOW … YIELD … RETURN …` aggregates
+    /// like any other.
+    fn visit_return_body(&mut self, node: &'ast crate::ast::schema::ReturnBody) {
+        self.visit_projection(
+            true,
+            &node.items,
+            &[],
+            node.order.as_ref(),
+            &[node.skip.as_ref(), node.limit.as_ref()],
+        );
+    }
+
     fn visit_expression(&mut self, node: &'ast Expression) {
         let (name, span) = match node {
             Expression::CountStar { span } => ("count".to_string(), *span),
