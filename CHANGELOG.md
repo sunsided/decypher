@@ -8,6 +8,12 @@ are marked **Breaking** below.
 
 ## [Unreleased]
 
+## [0.6.1] - 2026-12-15
+
+Parameter names that start with a digit, such as `$0hello`, now parse as in
+Neo4j 2026.x. Two forms that 0.6.0 accepted are now errors, as in Neo4j:
+`$0x1F`, and `$1AS x` without a space before `AS`. No API changes.
+
 ### Fixed
 
 - A parameter name may start with a digit and go on with letters, as in
@@ -1310,7 +1316,8 @@ versioning from here on, so there are no breaking changes within 0.2.x
 See the [GitHub releases](https://github.com/sunsided/decypher/releases) for
 0.2.0-alpha.6 and earlier.
 
-[Unreleased]: https://github.com/sunsided/decypher/compare/v0.6.0...HEAD
+[Unreleased]: https://github.com/sunsided/decypher/compare/v0.6.1...HEAD
+[0.6.1]: https://github.com/sunsided/decypher/compare/v0.6.0...v0.6.1
 [0.6.0]: https://github.com/sunsided/decypher/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/sunsided/decypher/compare/v0.4.2...v0.5.0
 [0.4.2]: https://github.com/sunsided/decypher/compare/v0.4.1...v0.4.2
