@@ -8,6 +8,18 @@ are marked **Breaking** below.
 
 ## [Unreleased]
 
+### Fixed
+
+- A parameter name may start with a digit and go on with letters, as in
+  `RETURN $0hello`, which Neo4j 2026.x and GQL accept. It prints as
+  `` $`0hello` ``, which Neo4j 5 also accepts, except in a `RETURN` item
+  without an alias, which keeps its text. As in Neo4j, text that reads as a
+  float (`$1e5`) is still not a name. The name ends only where its letters
+  and digits do, so `$1AS x` now needs a space before `AS` (#286).
+- A hexadecimal integer after `$` (`$0x1F`) is reported, as in Neo4j;
+  `` $`0x1F` `` is the name. A parameter name of digits with a leading zero
+  prints in backticks (`` $`017` ``), since Neo4j 5 rejects `$017` (#286).
+
 ## [0.6.0] - 2026-12-10
 
 Closes the parser gaps found by running the Cypher 25 listings of the Neo4j

@@ -14,6 +14,10 @@
 //! enters the default mode for the expression, and the matching `}` returns
 //! to the text. Outside interpolated strings the mode stack stays empty and
 //! every token lexes as before.
+//!
+//! After a `$`, a name may start with a digit (`$0hello`), as in Neo4j 2026.x
+//! and GQL. It is one token there, while `0hello` elsewhere is an integer
+//! followed by an identifier.
 
 use crate::syntax::SyntaxKind;
 use std::borrow::Cow;
@@ -47,6 +51,9 @@ pub struct Lexer<'a> {
     /// The modes entered inside interpolated strings, innermost last; empty
     /// (and so free to clone) outside of them.
     modes: Vec<Mode>,
+    /// Whether the last token other than whitespace and comments was a `$`,
+    /// so that the next one names a parameter.
+    after_dollar: bool,
 }
 
 /// A lexer mode entered inside an interpolated string.
@@ -72,6 +79,7 @@ impl<'a> Lexer<'a> {
             chars: input.chars(),
             pos: 0,
             modes: Vec::new(),
+            after_dollar: false,
         }
     }
 
@@ -116,6 +124,18 @@ impl<'a> Lexer<'a> {
 
     /// Advance the lexer by one token and return it, or `None` at end of input.
     pub fn advance(&mut self) -> Option<Token> {
+        let token = self.next_token()?;
+
+        if !matches!(token.kind, SyntaxKind::WHITESPACE | SyntaxKind::COMMENT) {
+            self.after_dollar = token.kind == SyntaxKind::DOLLAR;
+        }
+
+        Some(token)
+    }
+
+    /// Lex the next token in the current mode, or return `None` at end of
+    /// input. [`Self::advance`] wraps it to keep `after_dollar` up to date.
+    fn next_token(&mut self) -> Option<Token> {
         let start = self.start_pos();
         let ch = self.peek()?;
 
@@ -400,6 +420,12 @@ impl<'a> Lexer<'a> {
                 Some(self.make_token(kind, start))
             }
 
+            /* Parameter names that start with a digit: `$0hello`, `$0` */
+            _ if self.after_dollar && ch.is_numeric() && is_id_continue(ch) => {
+                let kind = self.read_digit_parameter_name(start);
+                Some(self.make_token(kind, start))
+            }
+
             /* Numbers */
             '0'..='9' => {
                 let kind = self.read_number(start);
@@ -537,6 +563,33 @@ impl<'a> Lexer<'a> {
         }
     }
 
+    /// Read a parameter name that starts with a digit, at `start`.
+    ///
+    /// The name is the whole run of identifier characters: an
+    /// [`SyntaxKind::INTEGER`] if it has only ASCII digits (`$0`), else an
+    /// [`SyntaxKind::IDENT`] (`$0hello`). As in Neo4j, text that reads as a
+    /// float or a hexadecimal integer (`$1e5`, `$0x1F`) stays a number; `$0X1F`
+    /// is a name there.
+    fn read_digit_parameter_name(&mut self, start: usize) -> SyntaxKind {
+        let rest = &self.input[start..];
+        let name_len = rest.find(|c| !is_id_continue(c)).unwrap_or(rest.len());
+        let (name, after) = rest.split_at(name_len);
+
+        if name.starts_with("0x") || is_float_start(name, after) {
+            return self.read_number(start);
+        }
+
+        for _ in name.chars() {
+            self.bump();
+        }
+
+        if name.bytes().all(|b| b.is_ascii_digit()) {
+            SyntaxKind::INTEGER
+        } else {
+            SyntaxKind::IDENT
+        }
+    }
+
     /// Read an identifier or keyword starting at `start`.
     ///
     /// Consumes XID-continue characters after the first XID-start/underscore
@@ -554,6 +607,27 @@ impl<'a> Lexer<'a> {
 
         let text = &self.input[start..self.pos];
         keyword_kind(text)
+    }
+}
+
+/// Return `true` if `name`, a run of identifier characters that starts with a
+/// digit, begins a float together with the text `after` it: `1e5`, `1e-5` or
+/// `1.5`, but not `1e`, `1hello` or the `1` of `1..5`. As in Neo4j, a `_` may
+/// start the exponent (`1e_5`) but not end the digits before it (`1_e5`).
+fn is_float_start(name: &str, after: &str) -> bool {
+    let starts_with_digit = |s: &str| s.starts_with(|c: char| c.is_ascii_digit());
+    let tail = name.trim_start_matches(|c: char| c.is_ascii_digit() || c == '_');
+
+    if name[..name.len() - tail.len()].ends_with('_') {
+        return false;
+    }
+
+    match tail.strip_prefix(['e', 'E']) {
+        Some("") => after
+            .strip_prefix(['+', '-'])
+            .is_some_and(starts_with_digit),
+        Some(exponent) => starts_with_digit(exponent.trim_start_matches('_')),
+        None => tail.is_empty() && after.strip_prefix('.').is_some_and(starts_with_digit),
     }
 }
 
@@ -866,6 +940,52 @@ mod tests {
                     SyntaxKind::INTERPOLATED_END,
                 ]
         );
+    }
+
+    /// A name after `$` may start with a digit; elsewhere such text is a
+    /// number followed by an identifier.
+    ///
+    /// Unit: `Lexer::advance`
+    /// Precondition: digit-led text after a `$`, after a `$` and trivia, in an
+    /// interpolation, and without a `$`.
+    /// Expectation: one `IDENT` per name, `INTEGER` for plain digits, and the
+    /// usual number tokens for floats, hexadecimal integers and `0hello`.
+    #[test]
+    fn test_digit_parameter_names() {
+        use SyntaxKind::{FLOAT, IDENT, INTEGER};
+
+        let names = |input| -> Vec<(SyntaxKind, &str)> {
+            tokenize(input)
+                .into_iter()
+                .filter(|(kind, _)| matches!(kind, IDENT | INTEGER | FLOAT))
+                .collect()
+        };
+
+        for (input, expected) in [
+            ("$0hello", vec![(IDENT, "0hello")]),
+            ("$ /* x */ 0hello", vec![(IDENT, "0hello")]),
+            ("s'{$0hello}'", vec![(IDENT, "0hello")]),
+            ("$0return", vec![(IDENT, "0return")]),
+            ("$٣", vec![(IDENT, "٣")]),
+            ("$1e", vec![(IDENT, "1e")]),
+            ("$017", vec![(INTEGER, "017")]),
+            ("$0..1", vec![(INTEGER, "0"), (INTEGER, "1")]),
+            ("$1a.b", vec![(IDENT, "1a"), (IDENT, "b")]),
+            ("$1_e5", vec![(IDENT, "1_e5")]),
+            ("$1e5", vec![(FLOAT, "1e5")]),
+            ("$1e_5", vec![(FLOAT, "1e_5")]),
+            ("$1e-5", vec![(FLOAT, "1e-5")]),
+            ("$1.5", vec![(FLOAT, "1.5")]),
+            ("$0x1F", vec![(INTEGER, "0x1F")]),
+            ("$0Xyz", vec![(IDENT, "0Xyz")]),
+            ("0hello", vec![(INTEGER, "0"), (IDENT, "hello")]),
+            (
+                "$a 0hello",
+                vec![(IDENT, "a"), (INTEGER, "0"), (IDENT, "hello")],
+            ),
+        ] {
+            check!(names(input) == expected, "input: {input}");
+        }
     }
 
     /// `s` only starts an interpolated string right before a quote.

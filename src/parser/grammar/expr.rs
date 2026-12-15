@@ -1927,15 +1927,16 @@ fn parse_atom(p: &mut Parser) {
     }
 }
 
-/// `$name`, `$0` or `` $`odd name` ``, in a `PARAMETER` node. A `$` alone is
-/// reported as a missing parameter name.
+/// `$name`, `$0`, `$0name` or `` $`odd name` ``, in a `PARAMETER` node. A
+/// `$` alone is reported as a missing parameter name, and so is a number literal
+/// after it (`$1e5`, `$0x1F`).
 fn parse_parameter(p: &mut Parser) {
     p.start_node(SyntaxKind::PARAMETER);
     p.bump(); // DOLLAR
     p.skip_trivia();
     if p.at(SyntaxKind::IDENT)
         || p.at(SyntaxKind::ESCAPED_IDENT)
-        || p.at(SyntaxKind::INTEGER)
+        || (p.at(SyntaxKind::INTEGER) && !p.at_hex_integer())
         || is_keyword_as_name(p)
     {
         p.bump();

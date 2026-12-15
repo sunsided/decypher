@@ -1587,9 +1587,13 @@ impl ToCypher for MapLiteral {
 impl ToCypher for Parameter {
     fn write_cypher(&self, w: &mut dyn fmt::Write) -> fmt::Result {
         write!(w, "$")?;
-        // `$1`: openCypher also allows a decimal integer as parameter name.
-        if !self.name.name.is_empty() && self.name.name.bytes().all(|b| b.is_ascii_digit()) {
-            write!(w, "{}", self.name.name)
+        let name = self.name.name.as_str();
+        // `$1`: a decimal integer is a name too, but Neo4j 5 rejects `$017`.
+        let is_index = name == "0"
+            || (name.starts_with(|c: char| matches!(c, '1'..='9'))
+                && name.bytes().all(|b| b.is_ascii_digit()));
+        if is_index {
+            w.write_str(name)
         } else {
             write_name(&self.name.name, NamePosition::AfterSigil, w)
         }
