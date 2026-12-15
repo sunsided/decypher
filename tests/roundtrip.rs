@@ -4763,3 +4763,57 @@ fn rt_show_leftovers() {
         check!(decypher::parse(query).is_err(), "query: {query}");
     }
 }
+
+/// Parameter names that start with a digit (#286). Checked with `EXPLAIN` on
+/// Neo4j 2026.10.2; 5.26 accepts only some of them.
+///
+/// Unit: `parse` / `ToCypher::to_cypher`
+/// Precondition: digit-led names wherever a parameter may stand, and text
+/// after `$` that reads as a number literal or starts with another character.
+/// Expectation: each name is kept whole and round-trips; the rest is rejected.
+#[test]
+fn rt_digit_parameter_names() {
+    for (query, printed) in [
+        // Without an alias the item keeps its text, which names the column.
+        ("RETURN $0hello", "RETURN $0hello;"),
+        ("RETURN $`1e5` AS x", "RETURN $`1e5` AS x;"),
+        ("RETURN $ 0hello AS x", "RETURN $`0hello` AS x;"),
+        ("RETURN $1a.b AS x", "RETURN $`1a`.b AS x;"),
+        ("RETURN $1e AS x", "RETURN $`1e` AS x;"),
+        ("RETURN $1_000 AS x", "RETURN $`1_000` AS x;"),
+        ("RETURN $0Xyz AS x", "RETURN $`0Xyz` AS x;"),
+        ("RETURN $1_e5 AS x", "RETURN $`1_e5` AS x;"),
+        ("RETURN $017 AS x", "RETURN $017 AS x;"),
+        ("RETURN $0return AS x", "RETURN $`0return` AS x;"),
+        ("RETURN $1hello + 1 AS x", "RETURN $`1hello` + 1 AS x;"),
+        (
+            "RETURN [1, 2][$0a..$1b] AS x",
+            "RETURN [1, 2][$`0a`..$`1b`] AS x;",
+        ),
+        (
+            "CREATE (n $0props) RETURN n",
+            "CREATE (n $`0props`) RETURN n;",
+        ),
+        (
+            "MATCH (n) RETURN n SKIP $0skip LIMIT $1limit",
+            "MATCH (n) RETURN n SKIP $`0skip` LIMIT $`1limit`;",
+        ),
+    ] {
+        check!(parse(query).unwrap().to_cypher() == printed);
+        roundtrip(printed);
+    }
+
+    for query in [
+        "RETURN $1e5 AS x",
+        "RETURN $1e5x AS x",
+        "RETURN $1e_5 AS x",
+        "RETURN $1AS x",
+        "RETURN $1e-5 AS x",
+        "RETURN $1.5 AS x",
+        "RETURN $0xyz AS x",
+        "RETURN $·a AS x",
+        "RETURN 0hello AS x",
+    ] {
+        check!(parse(query).is_err(), "query: {query}");
+    }
+}

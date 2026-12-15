@@ -89,7 +89,7 @@ pub struct MapLiteral {
     pub span: Span,
 }
 
-/// A query parameter reference, e.g. `$name` or `$0`.
+/// A query parameter reference, e.g. `$name`, `$0` or `$0name`.
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize))]
 pub struct Parameter {

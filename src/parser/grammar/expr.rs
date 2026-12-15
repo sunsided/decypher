@@ -1927,8 +1927,8 @@ fn parse_atom(p: &mut Parser) {
     }
 }
 
-/// `$name`, `$0` or `` $`odd name` ``, in a `PARAMETER` node. A `$` alone is
-/// reported as a missing parameter name.
+/// `$name`, `$0`, `$0name` or `` $`odd name` ``, in a `PARAMETER` node. A
+/// `$` alone is reported as a missing parameter name.
 fn parse_parameter(p: &mut Parser) {
     p.start_node(SyntaxKind::PARAMETER);
     p.bump(); // DOLLAR
