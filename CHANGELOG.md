@@ -16,6 +16,9 @@ are marked **Breaking** below.
   without an alias, which keeps its text. As in Neo4j, text that reads as a
   float (`$1e5`) is still not a name. The name ends only where its letters
   and digits do, so `$1AS x` now needs a space before `AS` (#286).
+- A hexadecimal integer after `$` (`$0x1F`) is reported, as in Neo4j;
+  `` $`0x1F` `` is the name. A parameter name of digits with a leading zero
+  prints in backticks (`` $`017` ``), since Neo4j 5 rejects `$017` (#286).
 
 ## [0.6.0] - 2026-12-10
 

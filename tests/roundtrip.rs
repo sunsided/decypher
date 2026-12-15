@@ -4783,7 +4783,11 @@ fn rt_digit_parameter_names() {
         ("RETURN $1_000 AS x", "RETURN $`1_000` AS x;"),
         ("RETURN $0Xyz AS x", "RETURN $`0Xyz` AS x;"),
         ("RETURN $1_e5 AS x", "RETURN $`1_e5` AS x;"),
-        ("RETURN $017 AS x", "RETURN $017 AS x;"),
+        ("RETURN $017 AS x", "RETURN $`017` AS x;"),
+        ("RETURN $`00` AS x", "RETURN $`00` AS x;"),
+        ("RETURN $`0` AS x", "RETURN $0 AS x;"),
+        ("RETURN $`10` AS x", "RETURN $10 AS x;"),
+        ("RETURN $`0x1F` AS x", "RETURN $`0x1F` AS x;"),
         ("RETURN $0return AS x", "RETURN $`0return` AS x;"),
         ("RETURN $1hello + 1 AS x", "RETURN $`1hello` + 1 AS x;"),
         (
@@ -4811,6 +4815,8 @@ fn rt_digit_parameter_names() {
         "RETURN $1e-5 AS x",
         "RETURN $1.5 AS x",
         "RETURN $0xyz AS x",
+        "RETURN $0x1F AS x",
+        "RETURN $0x AS x",
         "RETURN $·a AS x",
         "RETURN 0hello AS x",
     ] {

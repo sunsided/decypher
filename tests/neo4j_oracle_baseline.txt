@@ -1217,7 +1217,6 @@ neo4j5 over-accept 6f55fe04162f5540  # SyntaxError: Invalid input '[': expected 
 neo4j5 over-accept 6f90dd54f3a3e4a5  # SyntaxError: Type mismatch: expected Integer but was Float (line 1, column 28 (offset: 27)) | RETURN range(0, 1, -1.1)
 neo4j5 over-accept 715c326e7d501dc3  # SyntaxError: Invalid input 'FUNCTIONS': expected an expression (line 1, column 30 (offset: 29)) | RETURN EXISTS { SHOW FUNCTIONS YIELD name } AS e;
 neo4j5 over-accept 72c461025fc67f94  # SyntaxError: Invalid input 'NEXT': expected an expression, 'FOREACH', ',', 'AS', 'ORDER BY', 'CALL', 'CREATE', 'LOAD CSV… | WITH 1 AS `all` RETURN `all` NEXT RETURN 1 AS y;
-neo4j5 over-accept 74ac3707029b9cb0  # SyntaxError: Invalid input '017': expected an identifier or an integer value (line 1, column 17 (offset: 16)) | RETURN $017 AS x;
 neo4j5 over-accept 773b0479975bbf2e  # SyntaxError: Variable `row` already declared (line 1, column 44 (offset: 43)) | WITH 1 AS row LOAD CSV FROM 'f' AS row RETURN row
 neo4j5 over-accept 7857bf4281ff6933  # SyntaxError: Invalid input 'FILTER': expected a graph pattern, 'FOREACH', ',', 'ORDER BY', 'CALL', 'CREATE', 'LOAD CSV',… | MATCH (n) FILTER n.x > 1 RETURN n;
 neo4j5 over-accept 78b945a7ce8a808f  # SyntaxError: Invalid input 'SHOW': expected 'FOREACH', 'ORDER BY', 'CALL', 'CREATE', 'LOAD CSV', 'DELETE', 'DETACH', 'FI… | CALL { SHOW FUNCTIONS YIELD name } RETURN name;

@@ -422,6 +422,12 @@ impl<'a> Parser<'a> {
             && self.input[start..start + self.current_len].eq_ignore_ascii_case(word)
     }
 
+    /// Returns true when the current token is an integer written with a
+    /// lowercase `0x`.
+    pub(crate) fn at_hex_integer(&self) -> bool {
+        self.current_kind == SyntaxKind::INTEGER && self.input[self.byte_pos..].starts_with("0x")
+    }
+
     /// Returns true when the current token is an identifier matching `word`.
     pub(crate) fn at_bare_word(&self, word: &str) -> bool {
         if self.current_kind != SyntaxKind::IDENT || self.current_len == 0 {
