@@ -16,6 +16,8 @@ Neo4j 2026.x. Two forms that 0.6.0 accepted are now errors, as in Neo4j:
 
 ### Fixed
 
+- `RETURN 1 AS`, `CALL foo() YIELD`, `CALL foo() YIELD a AS` and
+  `count(DISTINCT)` are syntax errors; they parsed and produced empty names.
 - A parameter name may start with a digit and go on with letters, as in
   `RETURN $0hello`, which Neo4j 2026.x and GQL accept. It prints as
   `` $`0hello` ``, which Neo4j 5 also accepts, except in a `RETURN` item
