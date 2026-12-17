@@ -16,6 +16,8 @@ Neo4j 2026.x. Two forms that 0.6.0 accepted are now errors, as in Neo4j:
 
 ### Fixed
 
+- Rendering an error whose column is above 65535 (a very long single-line
+  query) no longer panics with `Formatting argument out of range`.
 - A parameter name may start with a digit and go on with letters, as in
   `RETURN $0hello`, which Neo4j 2026.x and GQL accept. It prints as
   `` $`0hello` ``, which Neo4j 5 also accepts, except in a `RETURN` item
