@@ -16,6 +16,10 @@
 //!   not quantified, with a minimum length of 0 or 1.
 //! - A `MATCH` with a selective path selector (`ANY`, `SHORTEST`, …) has
 //!   only one path pattern.
+//! - An explicit path mode (`WALK`, `TRAIL`, `ACYCLIC`) is not used with a
+//!   variable-length relationship (`-[*]->`).
+//! - Under `REPEATABLE ELEMENTS`, every quantifier has an upper bound, and
+//!   no path part has the path mode `TRAIL` or `ACYCLIC`.
 //! - Pattern expressions are predicates: they appear in `WHERE`, under
 //!   `NOT` / `AND` / `OR` / `XOR`, in `exists(…)` and as `CASE WHEN`
 //!   conditions, not as values (`RETURN size((n)-->())`).
@@ -439,6 +443,24 @@ impl<'ast> Visit<'ast> for StructureChecker<'_> {
     // Neo4j accepts it, and relationship uniqueness makes it match nothing.
     fn visit_match(&mut self, node: &'ast Match) {
         self.check_selective_parts(&node.pattern);
+        if node.mode == Some(MatchMode::RepeatableElements) {
+            for part in &node.pattern.parts {
+                if let Some(selector) = &part.selector
+                    && matches!(selector.mode, Some(PathMode::Trail | PathMode::Acyclic))
+                {
+                    self.errors.push(StructuralError::InvalidPattern {
+                        reason: "REPEATABLE ELEMENTS cannot be used with the path mode TRAIL or ACYCLIC",
+                        span: selector.span,
+                    });
+                }
+                if has_unbounded_quantifier(&part.anonymous.element) {
+                    self.errors.push(StructuralError::InvalidPattern {
+                        reason: "a quantifier without an upper bound can match without end under REPEATABLE ELEMENTS",
+                        span: part.span,
+                    });
+                }
+            }
+        }
         self.visit_pattern(&node.pattern);
         if let Some(predicate) = &node.where_clause {
             self.visit_predicate(predicate);
@@ -502,6 +524,18 @@ impl<'ast> Visit<'ast> for StructureChecker<'_> {
         {
             self.errors.push(StructuralError::InvalidPattern {
                 reason,
+                span: selector.span,
+            });
+        }
+
+        if let Some(selector) = &node.selector
+            && selector.mode.is_some()
+            && relationships(&node.anonymous.element)
+                .iter()
+                .any(|r| r.detail.as_ref().is_some_and(|d| d.range.is_some()))
+        {
+            self.errors.push(StructuralError::InvalidPattern {
+                reason: "an explicit path mode cannot be used with a variable-length relationship such as -[*]->; use a quantified relationship such as -->+",
                 span: selector.span,
             });
         }
@@ -876,6 +910,29 @@ fn shortest_function_error(element: &PatternElement) -> Option<&'static str> {
     }
 
     None
+}
+
+/// Whether `element` holds a quantifier or a variable-length relationship
+/// without an upper bound (`+`, `{1,}`, `*`, `*2..`).
+fn has_unbounded_quantifier(element: &PatternElement) -> bool {
+    match element {
+        PatternElement::Path { chains, .. } => chains.iter().any(|c| {
+            let rel = &c.relationship;
+            let open_range = rel
+                .detail
+                .as_ref()
+                .and_then(|d| d.range.as_ref())
+                .is_some_and(|r| r.end.is_none());
+            open_range || rel.quantifier.as_ref().is_some_and(|q| q.end.is_none())
+        }),
+        PatternElement::Parenthesized { element, .. } => has_unbounded_quantifier(element),
+        PatternElement::Quantified {
+            element,
+            quantifier,
+            ..
+        } => quantifier.end.is_none() || has_unbounded_quantifier(element),
+        PatternElement::Sequence(elements) => elements.iter().any(has_unbounded_quantifier),
+    }
 }
 
 /// Whether `element` holds a quantified path pattern or a quantified

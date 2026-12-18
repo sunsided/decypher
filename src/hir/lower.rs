@@ -749,8 +749,18 @@ impl<'cfg> LoweringContext<'cfg> {
                 }
             }
         }
-        // The `WHERE`s of parenthesized groups apply to the whole match.
-        let mut predicates = std::mem::take(&mut pattern.predicates);
+        // The `WHERE`s of parenthesized groups apply to the whole match,
+        // except under a selective path selector: there they filter the
+        // matches before the selection, so they stay in the pattern.
+        let selective = pattern
+            .paths
+            .iter()
+            .any(|p| p.selector != HirPathSelector::All);
+        let mut predicates = if selective {
+            Vec::new()
+        } else {
+            std::mem::take(&mut pattern.predicates)
+        };
         if let Some(where_expr) = &m.where_clause {
             predicates.push(self.lower_expr(where_expr));
         }

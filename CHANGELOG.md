@@ -24,6 +24,18 @@ are marked **Breaking** below.
   path pattern.
 - As in Neo4j, a path pattern with a selective selector (`ANY`, `SHORTEST`
   and their forms) must be the only path pattern of its `MATCH`.
+- As in Neo4j, an explicit path mode (`WALK`, `TRAIL`, `ACYCLIC`) cannot be
+  used with a variable-length relationship (`-[*]->`). Under
+  `REPEATABLE ELEMENTS`, every quantifier needs an upper bound, and the
+  path modes `TRAIL` and `ACYCLIC` are errors.
+
+### Changed
+
+- **Breaking:** under a selective path selector, the `WHERE` of a
+  parenthesized path (`SHORTEST 1 ((a)-->+(b) WHERE …)`) stays in
+  `GraphPattern::predicates` instead of moving to `MatchOp::predicates`. It
+  filters the matches before the selection, while the clause `WHERE`
+  filters the selected paths, as in Neo4j.
 
 ## [0.6.1] - 2026-12-15
 

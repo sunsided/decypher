@@ -32,7 +32,10 @@ pub struct GraphPattern {
     /// The `WHERE` predicates of parenthesized groups (`((a)-->(b) WHERE
     /// a.x < b.x)`). In the inner pattern of a [`QuantifiedPattern`] they
     /// hold for each repetition. A `MATCH` moves them to
-    /// [`MatchOp::predicates`](super::ops::MatchOp::predicates).
+    /// [`MatchOp::predicates`](super::ops::MatchOp::predicates), unless a
+    /// path part has a selector other than [`PathSelector::All`]. Then they
+    /// stay here: they filter the matches before the selection, while the
+    /// `WHERE` of the clause filters the selected paths.
     pub predicates: Vec<ExprId>,
 }
 
