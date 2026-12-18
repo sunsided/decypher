@@ -8,6 +8,23 @@ are marked **Breaking** below.
 
 ## [Unreleased]
 
+### Added
+
+- **Breaking:** the HIR `PathPattern` has a new field, `shortest_function`.
+  It is `true` when the selector is written as `shortestPath(…)` or
+  `allShortestPaths(…)`. These forms select different paths than
+  `SHORTEST 1` and `ALL SHORTEST`, which lower to the same `PathSelector`:
+  they keep the shortest paths of the matches that satisfy the clause
+  `WHERE`, while the other selectors select first and filter after.
+
+### Fixed
+
+- As in Neo4j, `shortestPath(…)` and `allShortestPaths(…)` must hold a
+  single relationship with a minimum length of 0 or 1, and no quantified
+  path pattern.
+- As in Neo4j, a path pattern with a selective selector (`ANY`, `SHORTEST`
+  and their forms) must be the only path pattern of its `MATCH`.
+
 ## [0.6.1] - 2026-12-15
 
 Parameter names that start with a digit, such as `$0hello`, now parse as in

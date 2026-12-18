@@ -214,6 +214,7 @@ neo4j25 over-accept-parse 1cabb6bfe2cc296d  # SyntaxError: Invalid use of aggreg
 neo4j25 over-accept-parse 1cec9f899c920911  # SyntaxError: Coercion of list to boolean is not allowed. Please use `NOT isEmpty(...)` instead. (line 1, column 16 (offs… | RETURN [] OR false
 neo4j25 over-accept-parse 1d4ee2b569f375e6  # SyntaxError: Variable `p` already declared (line 1, column 30 (offset: 29)) | MATCH ()-[p]-(), (), p = ()-[]-() RETURN p
 neo4j25 over-accept-parse 1df0d9035ff6e656  # SyntaxError: Variable `a` not defined (line 1, column 17 (offset: 16)) | RETURN (a + (NOT b)) = c AS x
+neo4j25 over-accept-parse 1e2b2fb9406d85a1  # SyntaxError: Multiple path patterns cannot be used in the same clause in combination with a selective path selector. You… | MATCH p = SHORTEST 1 (a)-[*]->(b), (c) RETURN p
 neo4j25 over-accept-parse 1e33b7d2264dc50a  # SyntaxError: Aggregation column contains implicit grouping expressions. For example, in 'RETURN n.a, n.a + n.b + count(*… | MATCH (n) RETURN n.x + count(n)
 neo4j25 over-accept-parse 1e8de4161d1792d8  # SyntaxError: Invalid use of aggregating function count(...) in this context (line 1, column 24 (offset: 23)) | MATCH (a WHERE count(a) > 1) RETURN a
 neo4j25 over-accept-parse 1e9e66ace5934db1  # SyntaxError: Type mismatch: expected Map, Node, Relationship, Point, Duration, Date, Time, LocalTime, LocalDateTime or D… | WITH 123 AS nonGraphElement RETURN nonGraphElement.num
@@ -352,6 +353,7 @@ neo4j25 over-accept-parse 3e014b6ba5718c89  # SyntaxError: Type mismatch: n defi
 neo4j25 over-accept-parse 3e3c7b817b5e3acb  # SyntaxError: Variable `p` already declared (line 2, column 7 (offset: 30)) | WITH 123.4 AS p MATCH p = ()-[]-() RETURN p
 neo4j25 over-accept-parse 3e468c2945e16891  # SyntaxError: Type mismatch: expected Relationship but was Node (line 1, column 58 (offset: 57)) | MATCH p = ()-->() RETURN head(nodes(p)).x + type(head(nodes(p)))
 neo4j25 over-accept-parse 3e86cd51250d5a08  # SyntaxError: Type mismatch: r defined with conflicting type Path (expected Node) (line 2, column 8 (offset: 51)) | MATCH ()-[]-()<-[]-(), r = ()-[]-() MATCH (r) RETURN r
+neo4j25 over-accept-parse 3e9b9e32593349c0  # SyntaxError: shortestPath(...) requires a pattern containing a single relationship (line 1, column 19 (offset: 18)) | MATCH p = shortestPath((a)-->(m)-->(b)) RETURN p
 neo4j25 over-accept-parse 3f5f28b0bf9337af  # SyntaxError: Parameter cannot be used in a VECTOR INDEX clause. (line 1, column 45 (offset: 44)) | MATCH (m) SEARCH m IN (VECTOR INDEX $0 FOR $v LIMIT 1) RETURN m;
 neo4j25 over-accept-parse 3f69b36e55d8c037  # SyntaxError: Variable `a` not defined (line 1, column 16 (offset: 15)) | RETURN a = (NOT b) AS x
 neo4j25 over-accept-parse 3f6a21b23e37dacb  # SyntaxError: Importing WITH should consist only of simple references to outside variables. DISTINCT is not allowed. (lin… | MATCH (n) CALL { WITH DISTINCT * RETURN n.x AS x } RETURN x
@@ -623,6 +625,7 @@ neo4j25 over-accept-parse 8520cb85ac2f56a2  # SyntaxError: Variable `nope` not d
 neo4j25 over-accept-parse 854a308a5839e5cc  # SyntaxError: Juxtaposition is currently only supported for quantified path patterns. | MATCH (x) ((()--()){1,} (c)) RETURN 1;
 neo4j25 over-accept-parse 855c50d38929a9c7  # SyntaxError: Type mismatch: expected Node or Relationship but was Boolean (line 1, column 19 (offset: 18)) | RETURN (x IS NOT NULL):A:B
 neo4j25 over-accept-parse 85d0b3f6f3494430  # SyntaxError: Parameter maps cannot be used in `MATCH` patterns (use a literal map instead, e.g. `{id: $param.id}`) (line… | MATCH (n $param) RETURN n
+neo4j25 over-accept-parse 8636bbe94d438c97  # SyntaxError: Multiple path patterns cannot be used in the same clause in combination with a selective path selector. You… | OPTIONAL MATCH (c), p = ANY (a)-->+(b) RETURN p
 neo4j25 over-accept-parse 863853fc54791b09  # SyntaxError: Coercion of list to boolean is not allowed. Please use `NOT isEmpty(...)` instead. (line 1, column 20 (offs… | RETURN NOT [true, false]
 neo4j25 over-accept-parse 86673dea37cd708e  # SyntaxError: The DEFINE keyword is not available in this implementation of Cypher due to lack of support for local calla… | DEFINE FUNCTION double(x :: INTEGER) :: INTEGER = x * 2 RETURN double(21) AS r
 neo4j25 over-accept-parse 869b024232fe51ff  # SyntaxError: Type mismatch: expected Boolean but was String (line 1, column 20 (offset: 19)) | RETURN NOT 'false'
@@ -784,6 +787,7 @@ neo4j25 over-accept-parse ad33e202b8f9a339  # SyntaxError: Type mismatch: r defi
 neo4j25 over-accept-parse ad54329c012802db  # SyntaxError: Illegal aggregation expression(s) in order by: max(n.num2). If an aggregation expression is used in order b… | MATCH (n) WITH n.num1 AS foo ORDER BY n.num1, max(n.num2) RETURN foo AS foo
 neo4j25 over-accept-parse ad9693cda5f81b0a  # SyntaxError: Invalid input. '1.7' is not a valid value. Must be a non-negative integer. (line 3, column 9 (offset: 35)) | MATCH (n) RETURN n LIMIT 1.7
 neo4j25 over-accept-parse ada0e519be5c103b  # SyntaxError: Type mismatch: r defined with conflicting type Node (expected List<Relationship>) (line 1, column 26 (offse… | MATCH ()-[]-(r)-[r*]-() RETURN r
+neo4j25 over-accept-parse adc1dcc66cc0304c  # SyntaxError: allShortestPaths(...) does not support a minimal length different from 0 or 1 (line 1, column 42 (offset: 4… | MATCH p = allShortestPaths((a)-[*2..]->(b)) RETURN p
 neo4j25 over-accept-parse ae37aff255372dd0  # SyntaxError: Type mismatch: r defined with conflicting type Path (expected Node) (line 2, column 8 (offset: 39)) | MATCH (), r = ()-[]->() MATCH (r) RETURN r
 neo4j25 over-accept-parse ae57ad65709d3cfa  # SyntaxError: Type mismatch: x defined with conflicting type Node (expected Relationship) (line 1, column 41 (offset: 40)… | MATCH (r) WITH r AS x MATCH ()-[x]-() RETURN x
 neo4j25 over-accept-parse ae6828c265a26053  # SyntaxError: Aggregation column contains implicit grouping expressions. For example, in 'RETURN n.a, n.a + n.b + count(*… | MATCH (n) RETURN n.a AS a, count(*) AS c GROUP BY ()
@@ -937,6 +941,7 @@ neo4j25 over-accept-parse d7a744523f355908  # SyntaxError: Variable `x` already 
 neo4j25 over-accept-parse d7e9370bdb9b1dcf  # SyntaxError: Variable `s` not defined (line 1, column 16 (offset: 15)) | RETURN s + 'x'
 neo4j25 over-accept-parse d7ed2e9d9d342dec  # SyntaxError: Multiple result columns with the same name are not supported (line 1, column 44 (offset: 43)) | MATCH (n) RETURN n AS x, n.name AS x
 neo4j25 over-accept-parse d818e711075339aa  # SyntaxError: Variable `p` already declared (line 2, column 7 (offset: 58)) | MATCH (a)-[r]-(s)<-[p]-(b), (t), (t)-[]-(b) MATCH p = ()-[]-() RETURN p
+neo4j25 over-accept-parse d84945c0a2ce2e45  # SyntaxError: shortestPath(...) does not support a minimal length different from 0 or 1 (line 1, column 38 (offset: 37)) | MATCH p = shortestPath((a)-[*3]->(b)) RETURN p
 neo4j25 over-accept-parse d8c5feb64d8b97b5  # SyntaxError: Type mismatch: r defined with conflicting type Node (expected Relationship) (line 2, column 11 (offset: 67)… | MATCH (x), (a)-[q]-(b), (r), (s)-[]->(t)<-[]-(b) MATCH ()-[r]-() RETURN r
 neo4j25 over-accept-parse d8fd014dea3b1222  # SyntaxError: Variable `e` not defined (line 4, column 15 (offset: 80)) | WITH 1 AS a, 'b' AS b, 3 AS c, true AS d WITH a, b WITH a ORDER BY a, e DESC, f RETURN a
 neo4j25 over-accept-parse d972387436c7a0fc  # SyntaxError: Type mismatch: r defined with conflicting type Path (expected Node) (line 2, column 8 (offset: 62)) | MATCH (x), (a)-[q]-(b), r = (s)-[p]-(t)-[]-(b) MATCH (r) RETURN r
@@ -963,6 +968,7 @@ neo4j25 over-accept-parse dda7bb0b725f7a15  # SyntaxError: Type mismatch: r defi
 neo4j25 over-accept-parse ddd7752d04103e5d  # SyntaxError: Variable `s` not defined (line 1, column 47 (offset: 46)) | RETURN trim(LEADING toLower('X') FROM s);
 neo4j25 over-accept-parse ddfdd3a7db60f53a  # SyntaxError: Illegal aggregation expression(s) in order by: max(n.num2). If an aggregation expression is used in order b… | MATCH (n) WITH n.num1 AS foo ORDER BY n.name, n.name2, max(n.num2) RETURN foo AS foo
 neo4j25 over-accept-parse ddfe695f402b162d  # SyntaxError: The DEFINE keyword is not available in this implementation of Cypher due to lack of support for local calla… | MATCH (n) WHERE EXISTS { DEFINE FUNCTION f(x) = x > 1 RETURN f(n.v) AS b } RETURN COUNT { DEFINE FUNCTION g() = 1 RETURN…
+neo4j25 over-accept-parse de971e5448e84e4d  # SyntaxError: shortestPath(...) contains quantified pattern. This is currently not supported. (line 1, column 35 (offset:… | MATCH p = shortestPath((a)-->+(b)) RETURN p
 neo4j25 over-accept-parse de9fce25bc9c46dc  # SyntaxError: Variable `d` not defined (line 4, column 12 (offset: 62)) | MATCH (a:A), (b:B), (c:C) WITH a, b WITH a ORDER BY d ASC RETURN a
 neo4j25 over-accept-parse dec7e9518d7f2a4e  # SyntaxError: Type mismatch: r defined with conflicting type Path (expected Relationship) (line 2, column 11 (offset: 39)… | MATCH r = ()-[p*]-() MATCH ()-[r]-() RETURN r
 neo4j25 over-accept-parse df35ccbb18e0e692  # SyntaxError: Assigning a path in a quantified path pattern is not yet supported. (line 1, column 38 (offset: 37)) | MATCH (p) MATCH SHORTEST 1 ((p = (a)-->(b))+) RETURN p
@@ -998,6 +1004,7 @@ neo4j25 over-accept-parse e977da35e97630b5  # SyntaxError: Type mismatch: r defi
 neo4j25 over-accept-parse e982f2be00fde0f9  # SyntaxError: Variable `v` not defined (line 1, column 30 (offset: 29)) | MATCH (n) RETURN {k: v IN xs, l: n:A|B} AS m;
 neo4j25 over-accept-parse e9fe9eb4916b1f1f  # SyntaxError: shortestPath(...) cannot be used in a CREATE clause, but only in a MATCH clause. (line 1, column 20 (offset… | CREATE p = shortestPath((a)-[:R]->(b))
 neo4j25 over-accept-parse ea0ec5bb070b400f  # SyntaxError: The path count needs to be greater than 0. (line 1, column 28 (offset: 27)) | MATCH p = SHORTEST 0 (a)-[*]-(c) RETURN p
+neo4j25 over-accept-parse ea37fd6152ba0cae  # SyntaxError: shortestPath(...) contains quantified pattern. This is currently not supported. (line 1, column 32 (offset:… | MATCH p = shortestPath(((a)-->(b))+) RETURN p
 neo4j25 over-accept-parse ea42271f870153dc  # SyntaxError: Coercion of list to boolean is not allowed. Please use `NOT isEmpty(...)` instead. (line 1, column 16 (offs… | RETURN [null] XOR null
 neo4j25 over-accept-parse eafe4cd40fa39d82  # SyntaxError: Variable `a` not defined (line 1, column 17 (offset: 16)) | RETURN (a + b) * c AS x;
 neo4j25 over-accept-parse eb0d6f530b872e92  # SyntaxError: Variable `c` not defined (line 4, column 12 (offset: 62)) | MATCH (a:A), (b:B), (c:C) WITH a, b WITH a ORDER BY c ASCENDING RETURN a
@@ -1458,6 +1465,7 @@ neo4j5 over-accept-parse 1cabb6bfe2cc296d  # SyntaxError: Can't use aggregating 
 neo4j5 over-accept-parse 1cec9f899c920911  # SyntaxError: Coercion of list to boolean is not allowed. Please use `NOT isEmpty(...)` instead. (line 1, column 16 (offs… | RETURN [] OR false
 neo4j5 over-accept-parse 1d4ee2b569f375e6  # SyntaxError: Variable `p` already declared (line 1, column 30 (offset: 29)) | MATCH ()-[p]-(), (), p = ()-[]-() RETURN p
 neo4j5 over-accept-parse 1df0d9035ff6e656  # SyntaxError: Variable `a` not defined (line 1, column 17 (offset: 16)) | RETURN (a + (NOT b)) = c AS x
+neo4j5 over-accept-parse 1e2b2fb9406d85a1  # SyntaxError: Multiple path patterns cannot be used in the same clause in combination with a selective path selector. (li… | MATCH p = SHORTEST 1 (a)-[*]->(b), (c) RETURN p
 neo4j5 over-accept-parse 1e33b7d2264dc50a  # SyntaxError: Aggregation column contains implicit grouping expressions. For example, in 'RETURN n.a, n.a + n.b + count(*… | MATCH (n) RETURN n.x + count(n)
 neo4j5 over-accept-parse 1e8de4161d1792d8  # SyntaxError: Invalid use of aggregating function count(...) in this context (line 1, column 24 (offset: 23)) | MATCH (a WHERE count(a) > 1) RETURN a
 neo4j5 over-accept-parse 1e9e66ace5934db1  # SyntaxError: Type mismatch: expected Map, Node, Relationship, Point, Duration, Date, Time, LocalTime, LocalDateTime or D… | WITH 123 AS nonGraphElement RETURN nonGraphElement.num
@@ -1601,6 +1609,7 @@ neo4j5 over-accept-parse 3e014b6ba5718c89  # SyntaxError: Type mismatch: n defin
 neo4j5 over-accept-parse 3e3c7b817b5e3acb  # SyntaxError: Variable `p` already declared (line 2, column 7 (offset: 30)) | WITH 123.4 AS p MATCH p = ()-[]-() RETURN p
 neo4j5 over-accept-parse 3e468c2945e16891  # SyntaxError: Type mismatch: expected Relationship but was Node (line 1, column 58 (offset: 57)) | MATCH p = ()-->() RETURN head(nodes(p)).x + type(head(nodes(p)))
 neo4j5 over-accept-parse 3e86cd51250d5a08  # SyntaxError: Type mismatch: r defined with conflicting type Path (expected Node) (line 2, column 8 (offset: 51)) | MATCH ()-[]-()<-[]-(), r = ()-[]-() MATCH (r) RETURN r
+neo4j5 over-accept-parse 3e9b9e32593349c0  # SyntaxError: shortestPath(...) requires a pattern containing a single relationship (line 1, column 19 (offset: 18)) | MATCH p = shortestPath((a)-->(m)-->(b)) RETURN p
 neo4j5 over-accept-parse 3f5f28b0bf9337af  # SyntaxError: Invalid input 'SEARCH': expected a graph pattern, 'FOREACH', ',', 'ORDER BY', 'CALL', 'CREATE', 'LOAD CSV',… | MATCH (m) SEARCH m IN (VECTOR INDEX $0 FOR $v LIMIT 1) RETURN m;
 neo4j5 over-accept-parse 3f69b36e55d8c037  # SyntaxError: Variable `a` not defined (line 1, column 16 (offset: 15)) | RETURN a = (NOT b) AS x
 neo4j5 over-accept-parse 3f6a21b23e37dacb  # SyntaxError: Importing WITH should consist only of simple references to outside variables. DISTINCT is not allowed. (lin… | MATCH (n) CALL { WITH DISTINCT * RETURN n.x AS x } RETURN x
@@ -1884,6 +1893,7 @@ neo4j5 over-accept-parse 854a308a5839e5cc  # SyntaxError: Juxtaposition is curre
 neo4j5 over-accept-parse 855c50d38929a9c7  # SyntaxError: Variable `x` not defined (line 1, column 17 (offset: 16)) | RETURN (x IS NOT NULL):A:B
 neo4j5 over-accept-parse 858a26bca5ea4df7  # SyntaxError: Invalid input 'WHEN': expected 'FOREACH', 'ALTER', 'ORDER BY', 'CALL', 'USING PERIODIC COMMIT', 'CREATE', '… | WHEN $p > 0 THEN RETURN 1 AS x ELSE RETURN 0 AS x NEXT RETURN x
 neo4j5 over-accept-parse 85d0b3f6f3494430  # SyntaxError: Parameter maps cannot be used in `MATCH` patterns (use a literal map instead, e.g. `{id: $param.id}`) (line… | MATCH (n $param) RETURN n
+neo4j5 over-accept-parse 8636bbe94d438c97  # SyntaxError: Multiple path patterns cannot be used in the same clause in combination with a selective path selector. (li… | OPTIONAL MATCH (c), p = ANY (a)-->+(b) RETURN p
 neo4j5 over-accept-parse 863853fc54791b09  # SyntaxError: Coercion of list to boolean is not allowed. Please use `NOT isEmpty(...)` instead. (line 1, column 20 (offs… | RETURN NOT [true, false]
 neo4j5 over-accept-parse 86673dea37cd708e  # SyntaxError: Invalid input 'DEFINE': expected 'FOREACH', 'ALTER', 'ORDER BY', 'CALL', 'USING PERIODIC COMMIT', 'CREATE',… | DEFINE FUNCTION double(x :: INTEGER) :: INTEGER = x * 2 RETURN double(21) AS r
 neo4j5 over-accept-parse 869b024232fe51ff  # SyntaxError: Type mismatch: expected Boolean but was String (line 1, column 20 (offset: 19)) | RETURN NOT 'false'
@@ -2049,6 +2059,7 @@ neo4j5 over-accept-parse ad33e202b8f9a339  # SyntaxError: Type mismatch: r defin
 neo4j5 over-accept-parse ad54329c012802db  # SyntaxError: Cannot use aggregation in ORDER BY if there are no aggregate expressions in the preceding WITH (line 2, col… | MATCH (n) WITH n.num1 AS foo ORDER BY n.num1, max(n.num2) RETURN foo AS foo
 neo4j5 over-accept-parse ad9693cda5f81b0a  # SyntaxError: Invalid input. '1.7' is not a valid value. Must be a non-negative integer. (line 3, column 9 (offset: 35)) | MATCH (n) RETURN n LIMIT 1.7
 neo4j5 over-accept-parse ada0e519be5c103b  # SyntaxError: Type mismatch: r defined with conflicting type Node (expected List<Relationship>) (line 1, column 26 (offse… | MATCH ()-[]-(r)-[r*]-() RETURN r
+neo4j5 over-accept-parse adc1dcc66cc0304c  # SyntaxError: allShortestPaths(...) does not support a minimal length different from 0 or 1 (line 1, column 42 (offset: 4… | MATCH p = allShortestPaths((a)-[*2..]->(b)) RETURN p
 neo4j5 over-accept-parse ae37aff255372dd0  # SyntaxError: Type mismatch: r defined with conflicting type Path (expected Node) (line 2, column 8 (offset: 39)) | MATCH (), r = ()-[]->() MATCH (r) RETURN r
 neo4j5 over-accept-parse ae57ad65709d3cfa  # SyntaxError: Type mismatch: x defined with conflicting type Node (expected Relationship) (line 1, column 41 (offset: 40)… | MATCH (r) WITH r AS x MATCH ()-[x]-() RETURN x
 neo4j5 over-accept-parse ae6828c265a26053  # SyntaxError: Invalid input 'GROUP': expected 'FOREACH', ',', 'ORDER BY', 'CALL', 'CREATE', 'LOAD CSV', 'DELETE', 'DETACH… | MATCH (n) RETURN n.a AS a, count(*) AS c GROUP BY ()
@@ -2209,6 +2220,7 @@ neo4j5 over-accept-parse d7a744523f355908  # SyntaxError: Invalid input 'LET': e
 neo4j5 over-accept-parse d7e9370bdb9b1dcf  # SyntaxError: Variable `s` not defined (line 1, column 16 (offset: 15)) | RETURN s + 'x'
 neo4j5 over-accept-parse d7ed2e9d9d342dec  # SyntaxError: Multiple result columns with the same name are not supported (line 1, column 26 (offset: 25)) | MATCH (n) RETURN n AS x, n.name AS x
 neo4j5 over-accept-parse d818e711075339aa  # SyntaxError: Variable `p` already declared (line 2, column 7 (offset: 58)) | MATCH (a)-[r]-(s)<-[p]-(b), (t), (t)-[]-(b) MATCH p = ()-[]-() RETURN p
+neo4j5 over-accept-parse d84945c0a2ce2e45  # SyntaxError: shortestPath(...) does not support a minimal length different from 0 or 1 (line 1, column 38 (offset: 37)) | MATCH p = shortestPath((a)-[*3]->(b)) RETURN p
 neo4j5 over-accept-parse d8c5feb64d8b97b5  # SyntaxError: Type mismatch: r defined with conflicting type Node (expected Relationship) (line 2, column 11 (offset: 67)… | MATCH (x), (a)-[q]-(b), (r), (s)-[]->(t)<-[]-(b) MATCH ()-[r]-() RETURN r
 neo4j5 over-accept-parse d8fd014dea3b1222  # SyntaxError: Variable `e` not defined (line 4, column 15 (offset: 80)) | WITH 1 AS a, 'b' AS b, 3 AS c, true AS d WITH a, b WITH a ORDER BY a, e DESC, f RETURN a
 neo4j5 over-accept-parse d972387436c7a0fc  # SyntaxError: Type mismatch: r defined with conflicting type Path (expected Node) (line 2, column 8 (offset: 62)) | MATCH (x), (a)-[q]-(b), r = (s)-[p]-(t)-[]-(b) MATCH (r) RETURN r
@@ -2235,6 +2247,7 @@ neo4j5 over-accept-parse dda7bb0b725f7a15  # SyntaxError: Type mismatch: r defin
 neo4j5 over-accept-parse ddd7752d04103e5d  # SyntaxError: Variable `s` not defined (line 1, column 47 (offset: 46)) | RETURN trim(LEADING toLower('X') FROM s);
 neo4j5 over-accept-parse ddfdd3a7db60f53a  # SyntaxError: Cannot use aggregation in ORDER BY if there are no aggregate expressions in the preceding WITH (line 2, col… | MATCH (n) WITH n.num1 AS foo ORDER BY n.name, n.name2, max(n.num2) RETURN foo AS foo
 neo4j5 over-accept-parse ddfe695f402b162d  # SyntaxError: Invalid input 'FUNCTION': expected an expression (line 1, column 41 (offset: 40)) | MATCH (n) WHERE EXISTS { DEFINE FUNCTION f(x) = x > 1 RETURN f(n.v) AS b } RETURN COUNT { DEFINE FUNCTION g() = 1 RETURN…
+neo4j5 over-accept-parse de971e5448e84e4d  # SyntaxError: shortestPath(...) contains quantified pattern. This is currently not supported. (line 1, column 35 (offset:… | MATCH p = shortestPath((a)-->+(b)) RETURN p
 neo4j5 over-accept-parse de9fce25bc9c46dc  # SyntaxError: Variable `d` not defined (line 4, column 12 (offset: 62)) | MATCH (a:A), (b:B), (c:C) WITH a, b WITH a ORDER BY d ASC RETURN a
 neo4j5 over-accept-parse dec7e9518d7f2a4e  # SyntaxError: Type mismatch: r defined with conflicting type Path (expected Relationship) (line 2, column 11 (offset: 39)… | MATCH r = ()-[p*]-() MATCH ()-[r]-() RETURN r
 neo4j5 over-accept-parse df30d6aed6643bc2  # SyntaxError: Invalid input 'WHEN': expected 'FOREACH', 'ALTER', 'ORDER BY', 'CALL', 'USING PERIODIC COMMIT', 'CREATE', '… | WHEN $p THEN RETURN 1 AS x ELSE RETURN 2 AS x
@@ -2272,6 +2285,7 @@ neo4j5 over-accept-parse e977da35e97630b5  # SyntaxError: Type mismatch: r defin
 neo4j5 over-accept-parse e982f2be00fde0f9  # SyntaxError: Variable `v` not defined (line 1, column 30 (offset: 29)) | MATCH (n) RETURN {k: v IN xs, l: n:A|B} AS m;
 neo4j5 over-accept-parse e9fe9eb4916b1f1f  # SyntaxError: shortestPath(...) cannot be used in a CREATE clause, but only in a MATCH clause. (line 1, column 20 (offset… | CREATE p = shortestPath((a)-[:R]->(b))
 neo4j5 over-accept-parse ea0ec5bb070b400f  # SyntaxError: The path count needs to be greater than 0. (line 1, column 28 (offset: 27)) | MATCH p = SHORTEST 0 (a)-[*]-(c) RETURN p
+neo4j5 over-accept-parse ea37fd6152ba0cae  # SyntaxError: shortestPath(...) contains quantified pattern. This is currently not supported. (line 1, column 32 (offset:… | MATCH p = shortestPath(((a)-->(b))+) RETURN p
 neo4j5 over-accept-parse ea42271f870153dc  # SyntaxError: Coercion of list to boolean is not allowed. Please use `NOT isEmpty(...)` instead. (line 1, column 16 (offs… | RETURN [null] XOR null
 neo4j5 over-accept-parse eafe4cd40fa39d82  # SyntaxError: Variable `a` not defined (line 1, column 17 (offset: 16)) | RETURN (a + b) * c AS x;
 neo4j5 over-accept-parse eb0d6f530b872e92  # SyntaxError: Variable `c` not defined (line 4, column 12 (offset: 62)) | MATCH (a:A), (b:B), (c:C) WITH a, b WITH a ORDER BY c ASCENDING RETURN a

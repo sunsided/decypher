@@ -12,6 +12,10 @@
 //! - `MATCH` and `MERGE` patterns use literal property maps, not parameters
 //!   (`MATCH (n $param)`).
 //! - Aggregates do not call `rand()`.
+//! - `shortestPath(…)` and `allShortestPaths(…)` hold a single relationship,
+//!   not quantified, with a minimum length of 0 or 1.
+//! - A `MATCH` with a selective path selector (`ANY`, `SHORTEST`, …) has
+//!   only one path pattern.
 //! - Pattern expressions are predicates: they appear in `WHERE`, under
 //!   `NOT` / `AND` / `OR` / `XOR`, in `exists(…)` and as `CASE WHEN`
 //!   conditions, not as values (`RETURN size((n)-->())`).
@@ -303,6 +307,27 @@ impl StructureChecker<'_> {
     /// Checks the elements of a juxtaposed path: two neighbours cannot both
     /// be plain paths (`(a)-->(b) (c)`), because only a quantified path
     /// pattern can join them.
+    /// Reports a selective path selector in a pattern of more than one
+    /// part. Neo4j rejects it: the selector would select over the parts
+    /// together.
+    fn check_selective_parts(&mut self, pattern: &Pattern) {
+        if pattern.parts.len() < 2 {
+            return;
+        }
+
+        let selective = pattern
+            .parts
+            .iter()
+            .filter_map(|p| p.selector.as_ref())
+            .filter(|s| selects_some_paths(&s.kind));
+        for selector in selective {
+            self.errors.push(StructuralError::InvalidPattern {
+                reason: "a path pattern with a selective path selector (ANY, SHORTEST, …) must be the only path pattern of its MATCH",
+                span: selector.span,
+            });
+        }
+    }
+
     fn check_juxtaposition(&mut self, elements: &[PatternElement]) {
         for pair in elements.windows(2) {
             let [left, right] = pair else { continue };
@@ -413,6 +438,7 @@ impl<'ast> Visit<'ast> for StructureChecker<'_> {
     // A relationship variable used twice in one `MATCH` pattern is valid:
     // Neo4j accepts it, and relationship uniqueness makes it match nothing.
     fn visit_match(&mut self, node: &'ast Match) {
+        self.check_selective_parts(&node.pattern);
         self.visit_pattern(&node.pattern);
         if let Some(predicate) = &node.where_clause {
             self.visit_predicate(predicate);
@@ -463,6 +489,19 @@ impl<'ast> Visit<'ast> for StructureChecker<'_> {
         {
             self.errors.push(StructuralError::InvalidPattern {
                 reason: "a path count must be a positive integer",
+                span: selector.span,
+            });
+        }
+
+        if let Some(selector) = &node.selector
+            && matches!(
+                selector.kind,
+                PathSelectorKind::ShortestPathFunction | PathSelectorKind::AllShortestPathsFunction
+            )
+            && let Some(reason) = shortest_function_error(&node.anonymous.element)
+        {
+            self.errors.push(StructuralError::InvalidPattern {
+                reason,
                 span: selector.span,
             });
         }
@@ -810,6 +849,46 @@ fn unsupported_subpath_variables(part: &PatternPart) -> Vec<&crate::ast::names::
     }
 
     variables
+}
+
+/// Why `element` cannot be the pattern of `shortestPath(…)` or
+/// `allShortestPaths(…)`, or `None` when it can: it must hold a single
+/// relationship, not quantified, with a minimum length of 0 or 1.
+fn shortest_function_error(element: &PatternElement) -> Option<&'static str> {
+    if has_quantifier(element) {
+        return Some(
+            "shortestPath(…) and allShortestPaths(…) cannot contain a quantified path pattern",
+        );
+    }
+
+    let [relationship] = relationships(element)[..] else {
+        return Some(
+            "shortestPath(…) and allShortestPaths(…) need a pattern with a single relationship",
+        );
+    };
+    let min = relationship
+        .detail
+        .as_ref()
+        .and_then(|d| d.range.as_ref())
+        .and_then(|r| r.start);
+    if min.is_some_and(|m| m > 1) {
+        return Some("shortestPath(…) and allShortestPaths(…) need a minimum length of 0 or 1");
+    }
+
+    None
+}
+
+/// Whether `element` holds a quantified path pattern or a quantified
+/// relationship (`-->+`).
+fn has_quantifier(element: &PatternElement) -> bool {
+    match element {
+        PatternElement::Path { chains, .. } => {
+            chains.iter().any(|c| c.relationship.quantifier.is_some())
+        }
+        PatternElement::Parenthesized { element, .. } => has_quantifier(element),
+        PatternElement::Quantified { .. } => true,
+        PatternElement::Sequence(elements) => elements.iter().any(has_quantifier),
+    }
 }
 
 /// Whether a selector keeps only some of the matching paths, so a subpath

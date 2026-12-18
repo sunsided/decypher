@@ -142,6 +142,16 @@ pub struct PathPattern {
     /// The path mode written with the selector, or `None` for the default
     /// of the match mode.
     pub mode: Option<PathMode>,
+    /// `true` when the selector is written as `shortestPath(…)` or
+    /// `allShortestPaths(…)`.
+    ///
+    /// These forms select different paths than `SHORTEST 1` and
+    /// `ALL SHORTEST`, which lower to the same [`PathSelector`]. They keep
+    /// the shortest paths of the matches that satisfy the clause `WHERE`.
+    /// The other selectors select first, and the clause `WHERE` then filters
+    /// the selected paths. Neo4j also fails at runtime when one of these
+    /// forms with a minimum length of 1 starts and ends at the same node.
+    pub shortest_function: bool,
     /// Ordered node indices that form the path.
     pub nodes: Vec<NodeIndex>,
     /// Ordered relationship indices that form the path.

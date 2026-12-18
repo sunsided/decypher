@@ -4072,6 +4072,13 @@ fn analyze_rejects_invalid_path_selectors() {
         "MATCH p = SHORTEST 0 GROUPS (a)-[*]-(c) RETURN p",
         "CREATE p = shortestPath((a)-[:R]->(b))",
         "MERGE ANY SHORTEST (a)-[:R]->(b)",
+        "MATCH p = shortestPath((a)-->(m)-->(b)) RETURN p",
+        "MATCH p = allShortestPaths((a)-[*2..]->(b)) RETURN p",
+        "MATCH p = shortestPath((a)-[*3]->(b)) RETURN p",
+        "MATCH p = shortestPath((a)-->+(b)) RETURN p",
+        "MATCH p = shortestPath(((a)-->(b))+) RETURN p",
+        "MATCH p = SHORTEST 1 (a)-[*]->(b), (c) RETURN p",
+        "OPTIONAL MATCH (c), p = ANY (a)-->+(b) RETURN p",
     ] {
         let err = analyze(query).unwrap_err();
         check!(
@@ -5224,5 +5231,39 @@ fn analyze_standalone_show() {
             decypher::sema::analyze(&decypher::parse(query).unwrap()).is_ok(),
             "query: {query}"
         );
+    }
+}
+
+/// The forms of a shortest path that Neo4j accepts lower without errors,
+/// and only the function forms set `shortest_function`.
+///
+/// Unit: `analyze()`
+/// Precondition: `shortestPath(…)` and `allShortestPaths(…)` with one
+///               relationship of minimum length 0 or 1, next to other
+///               path patterns, and the GQL selectors.
+/// Expectation: Each query lowers. `shortest_function` is `true` for the
+///              function forms and `false` for the GQL selectors.
+#[test]
+fn lower_marks_shortest_path_functions() {
+    for (query, function) in [
+        ("MATCH (a), p = shortestPath((a)-[*]->(b)) RETURN p", true),
+        ("MATCH p = allShortestPaths((a)-[*0..]->(b)) RETURN p", true),
+        ("MATCH p = shortestPath((a)-[:R]->(b)), (c) RETURN p", true),
+        ("MATCH p = shortestPath((a)-[*1..5]->(b)) RETURN p", true),
+        ("MATCH p = SHORTEST 1 (a)-[*]->(b) RETURN p", false),
+        ("MATCH p = ALL SHORTEST (a)-[*]->(b) RETURN p", false),
+        ("MATCH p = ALL (a)-[*]->(b), (c) RETURN p", false),
+    ] {
+        let hir = analyze(query).unwrap_or_else(|e| panic!("query: {query}, got: {e}"));
+        let Some(decypher::hir::ops::Operation::Match(m)) = hir.parts[0].operations.first() else {
+            panic!("query: {query}, no MATCH");
+        };
+        let path = m
+            .pattern
+            .paths
+            .iter()
+            .find(|p| p.binding.is_some())
+            .expect("the path variable p");
+        check!(path.shortest_function == function, "query: {query}");
     }
 }

@@ -2254,6 +2254,13 @@ impl<'cfg> LoweringContext<'cfg> {
             let selector = self.lower_path_selector(part.selector.as_ref());
             let mut path = builder.path_since(mark, binding, selector);
             path.subpath_binding = subpath_binding;
+            path.shortest_function = part.selector.as_ref().is_some_and(|s| {
+                matches!(
+                    s.kind,
+                    crate::ast::pattern::PathSelectorKind::ShortestPathFunction
+                        | crate::ast::pattern::PathSelectorKind::AllShortestPathsFunction
+                )
+            });
             path.mode = part
                 .selector
                 .as_ref()
@@ -3433,6 +3440,7 @@ impl<'ast> PatternBuilder<'ast> {
             subpath_binding: None,
             selector,
             mode: None,
+            shortest_function: false,
             nodes: (mark.nodes..self.pattern.nodes.len()).collect(),
             relationships: (mark.relationships..self.pattern.relationships.len()).collect(),
             quantified: (mark.quantified..self.pattern.quantified.len()).collect(),
