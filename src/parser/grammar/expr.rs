@@ -1627,9 +1627,7 @@ fn parse_atom(p: &mut Parser) {
                 p.skip_trivia();
                 p.expect(SyntaxKind::L_PAREN);
                 p.skip_trivia();
-                if !p.eat(SyntaxKind::KW_DISTINCT) {
-                    eat_call_all_modifier(p);
-                }
+                eat_call_modifier(p);
                 p.skip_trivia();
                 if !p.at(SyntaxKind::R_PAREN) {
                     expr_bp(p, Prec::MIN);
@@ -1672,9 +1670,7 @@ fn parse_atom(p: &mut Parser) {
                 p.skip_trivia();
                 p.bump(); // L_PAREN
                 p.skip_trivia();
-                if !p.eat(SyntaxKind::KW_DISTINCT) {
-                    eat_call_all_modifier(p);
-                }
+                eat_call_modifier(p);
                 p.skip_trivia();
                 if is_trim {
                     parse_trim_arguments(p);
@@ -4223,6 +4219,19 @@ fn eat_all_modifier(p: &mut Parser) {
     }
 }
 
+/// Eats the `DISTINCT` or `ALL` that opens a call's arguments. `DISTINCT`
+/// needs an argument after it, so `count(DISTINCT)` is an error.
+fn eat_call_modifier(p: &mut Parser) {
+    if p.eat(SyntaxKind::KW_DISTINCT) {
+        p.skip_trivia();
+        if p.at(SyntaxKind::R_PAREN) {
+            p.error_here(&[Expected::Category(Cow::Borrowed("expression"))]);
+        }
+    } else {
+        eat_call_all_modifier(p);
+    }
+}
+
 /// Eats the `ALL` of `count(ALL x)`. Neo4j reads `ALL` as the modifier
 /// wherever that parses: also before a sign (`count(all + 1)` counts `+1`)
 /// and before `)` (`count(all)` is `count()` without arguments).
@@ -4365,13 +4374,7 @@ fn parse_projection_item(p: &mut Parser) {
     if p.at(SyntaxKind::KW_AS) {
         p.bump();
         p.skip_trivia();
-        if at_name(p) {
-            p.start_node(SyntaxKind::VARIABLE);
-            p.start_node(SyntaxKind::SYMBOLIC_NAME);
-            p.bump();
-            p.builder.finish_node();
-            p.builder.finish_node();
-        }
+        parse_required_variable(p);
     }
     p.builder.finish_node();
 }
@@ -4596,6 +4599,8 @@ fn parse_yield_item(p: &mut Parser) {
     p.start_node(SyntaxKind::SYMBOLIC_NAME);
     if at_name(p) {
         p.bump();
+    } else {
+        p.error_here(&[Expected::Category(Cow::Borrowed("procedure result field"))]);
     }
     p.builder.finish_node();
     p.builder.finish_node();
@@ -4604,13 +4609,7 @@ fn parse_yield_item(p: &mut Parser) {
     if p.at(SyntaxKind::KW_AS) {
         p.bump();
         p.skip_trivia();
-        if at_name(p) {
-            p.start_node(SyntaxKind::VARIABLE);
-            p.start_node(SyntaxKind::SYMBOLIC_NAME);
-            p.bump();
-            p.builder.finish_node();
-            p.builder.finish_node();
-        }
+        parse_required_variable(p);
     }
     p.builder.finish_node();
 }

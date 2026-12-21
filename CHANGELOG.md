@@ -20,6 +20,8 @@ are marked **Breaking** below.
 ### Fixed
 
 - A relationship needs a dash on both sides of its detail. `(a)>(b)`, `(a)<(b)`, `(a)->(b)`, `(a)<-(b)`, `(a)-(b)`, `(a)-[r]>(b)` and the other shapes with a missing dash parsed as a relationship; they are now syntax errors at the place where the dash is missing, with a help note that shows `-->`, `-[:T]->` and `<-[:T]-`. Neo4j 5.26 and 2026.10 reject every one of them.
+- `RETURN 1 AS`, `CALL foo() YIELD`, `CALL foo() YIELD a AS` and
+  `count(DISTINCT)` are syntax errors; they parsed and produced empty names.
 - Rendering an error whose column is above 65535 (a very long single-line
   query) no longer panics with `Formatting argument out of range`.
 - As in Neo4j, `shortestPath(…)` and `allShortestPaths(…)` must hold a
