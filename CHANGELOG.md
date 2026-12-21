@@ -8,6 +8,18 @@ are marked **Breaking** below.
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-21
+
+`shortestPath(…)` and `allShortestPaths(…)` are now told apart from
+`SHORTEST 1` and `ALL SHORTEST` in the HIR, since Neo4j selects different
+paths for them. This is a breaking change to the HIR: `PathPattern` has a
+new field, and a path `WHERE` under a selective selector stays in the
+pattern. Several queries that 0.6.1 accepted are now errors, as in
+Neo4j 5.26 and 2026.10: relationships with a missing dash (`(a)-(b)`,
+`(a)->(b)`), a missing alias, `YIELD` field or `DISTINCT` argument, and path
+patterns that break the rules for shortest paths, selective selectors and
+path modes. Rendering an error far into a long line no longer panics.
+
 ### Added
 
 - **Breaking:** the HIR `PathPattern` has a new field, `shortest_function`.
@@ -1350,7 +1362,8 @@ versioning from here on, so there are no breaking changes within 0.2.x
 See the [GitHub releases](https://github.com/sunsided/decypher/releases) for
 0.2.0-alpha.6 and earlier.
 
-[Unreleased]: https://github.com/sunsided/decypher/compare/v0.6.1...HEAD
+[Unreleased]: https://github.com/sunsided/decypher/compare/v0.7.0...HEAD
+[0.7.0]: https://github.com/sunsided/decypher/compare/v0.6.1...v0.7.0
 [0.6.1]: https://github.com/sunsided/decypher/compare/v0.6.0...v0.6.1
 [0.6.0]: https://github.com/sunsided/decypher/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/sunsided/decypher/compare/v0.4.2...v0.5.0
