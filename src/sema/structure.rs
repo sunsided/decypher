@@ -308,9 +308,6 @@ impl StructureChecker<'_> {
         self.read_only = outer;
     }
 
-    /// Checks the elements of a juxtaposed path: two neighbours cannot both
-    /// be plain paths (`(a)-->(b) (c)`), because only a quantified path
-    /// pattern can join them.
     /// Reports a selective path selector in a pattern of more than one
     /// part. Neo4j rejects it: the selector would select over the parts
     /// together.
@@ -332,6 +329,9 @@ impl StructureChecker<'_> {
         }
     }
 
+    /// Checks the elements of a juxtaposed path: two neighbours cannot both
+    /// be plain paths (`(a)-->(b) (c)`), because only a quantified path
+    /// pattern can join them.
     fn check_juxtaposition(&mut self, elements: &[PatternElement]) {
         for pair in elements.windows(2) {
             let [left, right] = pair else { continue };
