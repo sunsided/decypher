@@ -65,5 +65,6 @@ pub fn render_diagnostic(err: &CypherError, source: &str) -> String {
 /// zero-length spans are still visually indicated.
 fn underline(start: usize, end: usize) -> String {
     let len = if end > start { end - start } else { 1 };
-    format!("{: >width$}{}", "", "^".repeat(len), width = start)
+    // A `format!` width is limited to 65535, so pad by hand for very long lines.
+    format!("{}{}", " ".repeat(start), "^".repeat(len))
 }
