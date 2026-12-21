@@ -8,6 +8,40 @@ are marked **Breaking** below.
 
 ## [Unreleased]
 
+### Added
+
+- **Breaking:** the HIR `PathPattern` has a new field, `shortest_function`.
+  It is `true` when the selector is written as `shortestPath(…)` or
+  `allShortestPaths(…)`. These forms select different paths than
+  `SHORTEST 1` and `ALL SHORTEST`, which lower to the same `PathSelector`:
+  they keep the shortest paths of the matches that satisfy the clause
+  `WHERE`, while the other selectors select first and filter after.
+
+### Fixed
+
+- A relationship needs a dash on both sides of its detail. `(a)>(b)`, `(a)<(b)`, `(a)->(b)`, `(a)<-(b)`, `(a)-(b)`, `(a)-[r]>(b)` and the other shapes with a missing dash parsed as a relationship; they are now syntax errors at the place where the dash is missing, with a help note that shows `-->`, `-[:T]->` and `<-[:T]-`. Neo4j 5.26 and 2026.10 reject every one of them.
+- `RETURN 1 AS`, `CALL foo() YIELD`, `CALL foo() YIELD a AS` and
+  `count(DISTINCT)` are syntax errors; they parsed and produced empty names.
+- Rendering an error whose column is above 65535 (a very long single-line
+  query) no longer panics with `Formatting argument out of range`.
+- As in Neo4j, `shortestPath(…)` and `allShortestPaths(…)` must hold a
+  single relationship with a minimum length of 0 or 1, and no quantified
+  path pattern.
+- As in Neo4j, a path pattern with a selective selector (`ANY`, `SHORTEST`
+  and their forms) must be the only path pattern of its `MATCH`.
+- As in Neo4j, an explicit path mode (`WALK`, `TRAIL`, `ACYCLIC`) cannot be
+  used with a variable-length relationship (`-[*]->`). Under
+  `REPEATABLE ELEMENTS`, every quantifier needs an upper bound, and the
+  path modes `TRAIL` and `ACYCLIC` are errors.
+
+### Changed
+
+- **Breaking:** under a selective path selector, the `WHERE` of a
+  parenthesized path (`SHORTEST 1 ((a)-->+(b) WHERE …)`) stays in
+  `GraphPattern::predicates` instead of moving to `MatchOp::predicates`. It
+  filters the matches before the selection, while the clause `WHERE`
+  filters the selected paths, as in Neo4j.
+
 ## [0.6.1] - 2026-12-15
 
 Parameter names that start with a digit, such as `$0hello`, now parse as in
@@ -16,8 +50,6 @@ Neo4j 2026.x. Two forms that 0.6.0 accepted are now errors, as in Neo4j:
 
 ### Fixed
 
-- `RETURN 1 AS`, `CALL foo() YIELD`, `CALL foo() YIELD a AS` and
-  `count(DISTINCT)` are syntax errors; they parsed and produced empty names.
 - A parameter name may start with a digit and go on with letters, as in
   `RETURN $0hello`, which Neo4j 2026.x and GQL accept. It prints as
   `` $`0hello` ``, which Neo4j 5 also accepts, except in a `RETURN` item

@@ -4019,18 +4019,17 @@ fn parse_relationship_pattern(p: &mut Parser) {
         p.bump();
         p.skip_trivia();
     }
-    if p.at(SyntaxKind::MINUS) || p.at(SyntaxKind::DASH) {
-        p.bump();
-        p.skip_trivia();
-    }
+    // A relationship has a dash on both sides of its detail: `--`, `-->`,
+    // `<-[r]-`. A missing dash is reported once, where the first one is
+    // missing, and every token is still consumed so that the chain loops
+    // make progress.
+    let mut reported = false;
+    eat_relationship_dash(p, &mut reported);
     if p.at(SyntaxKind::L_BRACKET) {
         parse_relationship_detail(p);
         p.skip_trivia();
     }
-    if p.at(SyntaxKind::MINUS) || p.at(SyntaxKind::DASH) {
-        p.bump();
-        p.skip_trivia();
-    }
+    eat_relationship_dash(p, &mut reported);
     if p.at(SyntaxKind::GT) || p.at(SyntaxKind::ARROW_RIGHT) {
         p.bump();
         p.skip_trivia();
@@ -4040,6 +4039,22 @@ fn parse_relationship_pattern(p: &mut Parser) {
         p.skip_trivia();
     }
     p.builder.finish_node();
+}
+
+/// Consumes the dash on one side of a relationship's detail. When there is
+/// none, reports it unless `reported` says an earlier dash was already
+/// reported for this relationship.
+fn eat_relationship_dash(p: &mut Parser, reported: &mut bool) {
+    if p.at(SyntaxKind::MINUS) || p.at(SyntaxKind::DASH) {
+        p.bump();
+        p.skip_trivia();
+    } else if !*reported {
+        *reported = true;
+        p.error_here_with_help(
+            &[Expected::Symbol(Cow::Borrowed("-"))],
+            "a relationship has a dash on both sides, as in `-->`, `-[:T]->`, `<-[:T]-` or `--`",
+        );
+    }
 }
 
 /// Whether the parser is at a quantifier of a relationship or a path

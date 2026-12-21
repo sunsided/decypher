@@ -817,9 +817,9 @@ fn analyze_query_hints() {
 /// (#175).
 ///
 /// Unit: `analyze()`
-/// Precondition: `MATCH REPEATABLE ELEMENTS p = SHORTEST $k TRAIL …`, and a
+/// Precondition: `MATCH REPEATABLE ELEMENTS p = SHORTEST $k WALK …`, and a
 ///               plain `MATCH`.
-/// Expectation: `RepeatableElements`, `Trail`, `Shortest(Parameter(_))`;
+/// Expectation: `RepeatableElements`, `Walk`, `Shortest(Parameter(_))`;
 ///              the plain one has the default mode and no path mode.
 #[test]
 fn analyze_match_and_path_modes() {
@@ -837,10 +837,10 @@ fn analyze_match_and_path_modes() {
             })
             .expect("a MATCH")
     };
-    let m = matched("MATCH REPEATABLE ELEMENTS p = SHORTEST $k TRAIL (a)-->(b) RETURN p");
+    let m = matched("MATCH REPEATABLE ELEMENTS p = SHORTEST $k WALK (a)-->(b) RETURN p");
     check!(m.mode == MatchMode::RepeatableElements);
     let path = &m.pattern.paths[0];
-    check!(path.mode == Some(PathMode::Trail));
+    check!(path.mode == Some(PathMode::Walk));
     check!(matches!(
         path.selector,
         PathSelector::Shortest(PathCount::Parameter(_))
@@ -4072,6 +4072,21 @@ fn analyze_rejects_invalid_path_selectors() {
         "MATCH p = SHORTEST 0 GROUPS (a)-[*]-(c) RETURN p",
         "CREATE p = shortestPath((a)-[:R]->(b))",
         "MERGE ANY SHORTEST (a)-[:R]->(b)",
+        "MATCH p = shortestPath((a)-->(m)-->(b)) RETURN p",
+        "MATCH p = allShortestPaths((a)-[*2..]->(b)) RETURN p",
+        "MATCH p = shortestPath((a)-[*3]->(b)) RETURN p",
+        "MATCH p = shortestPath((a)-->+(b)) RETURN p",
+        "MATCH p = shortestPath(((a)-->(b))+) RETURN p",
+        "MATCH p = SHORTEST 1 (a)-[*]->(b), (c) RETURN p",
+        "OPTIONAL MATCH (c), p = ANY (a)-->+(b) RETURN p",
+        "MATCH p = WALK (a)-[*1..4]->(b) RETURN p",
+        "MATCH p = ANY SHORTEST TRAIL (a)-[*]->(b) RETURN p",
+        "MATCH REPEATABLE ELEMENTS (a)-[*]->(b) RETURN a",
+        "MATCH REPEATABLE ELEMENTS (a)-[*2..]->(b) RETURN a",
+        "MATCH REPEATABLE ELEMENTS p = SHORTEST 2 (a)-->+(b) RETURN p",
+        "MATCH REPEATABLE ELEMENTS (a) ((x)-->(y))* (b) RETURN a",
+        "MATCH REPEATABLE ELEMENTS p = TRAIL (a)-->(b)-->(c) RETURN p",
+        "MATCH REPEATABLE ELEMENTS p = WALK (a)-->(b), ACYCLIC (b)-->(c) RETURN p",
     ] {
         let err = analyze(query).unwrap_err();
         check!(
@@ -5225,4 +5240,86 @@ fn analyze_standalone_show() {
             "query: {query}"
         );
     }
+}
+
+/// The forms of a shortest path that Neo4j accepts lower without errors,
+/// and only the function forms set `shortest_function`.
+///
+/// Unit: `analyze()`
+/// Precondition: `shortestPath(…)` and `allShortestPaths(…)` with one
+///               relationship of minimum length 0 or 1, next to other
+///               path patterns, and the GQL selectors.
+/// Expectation: Each query lowers. `shortest_function` is `true` for the
+///              function forms and `false` for the GQL selectors.
+#[test]
+fn lower_marks_shortest_path_functions() {
+    for (query, function) in [
+        ("MATCH (a), p = shortestPath((a)-[*]->(b)) RETURN p", true),
+        ("MATCH p = allShortestPaths((a)-[*0..]->(b)) RETURN p", true),
+        ("MATCH p = shortestPath((a)-[:R]->(b)), (c) RETURN p", true),
+        ("MATCH p = shortestPath((a)-[*1..5]->(b)) RETURN p", true),
+        ("MATCH p = SHORTEST 1 (a)-[*]->(b) RETURN p", false),
+        ("MATCH p = ALL SHORTEST (a)-[*]->(b) RETURN p", false),
+        ("MATCH p = ALL (a)-[*]->(b), (c) RETURN p", false),
+    ] {
+        let hir = analyze(query).unwrap_or_else(|e| panic!("query: {query}, got: {e}"));
+        let Some(decypher::hir::ops::Operation::Match(m)) = hir.parts[0].operations.first() else {
+            panic!("query: {query}, no MATCH");
+        };
+        let path = m
+            .pattern
+            .paths
+            .iter()
+            .find(|p| p.binding.is_some())
+            .expect("the path variable p");
+        check!(path.shortest_function == function, "query: {query}");
+    }
+}
+
+/// Valid path modes and `REPEATABLE ELEMENTS` patterns lower.
+///
+/// Unit: `analyze()`
+/// Precondition: Explicit path modes on quantified relationships, and
+///               bounded quantifiers under `REPEATABLE ELEMENTS`.
+/// Expectation: Each query lowers without an error.
+#[test]
+fn analyze_accepts_bounded_path_modes() {
+    for query in [
+        "MATCH p = WALK (a)-->{1,4}(b) RETURN p",
+        "MATCH p = ACYCLIC (a)-->+(b) RETURN p",
+        "MATCH p = SHORTEST 2 WALK (a)-->+(b) RETURN p",
+        "MATCH REPEATABLE ELEMENTS (a)-[*1..4]->(b) RETURN a",
+        "MATCH REPEATABLE ELEMENTS (a)-->{1,4}(b) RETURN a",
+        "MATCH REPEATABLE ELEMENTS p = WALK (a)-->(b)-->(c) RETURN p",
+        "MATCH REPEATABLE ELEMENTS p = SHORTEST 1 (a)-[*1..9]->(b) RETURN p",
+    ] {
+        check!(analyze(query).is_ok(), "query: {query}");
+    }
+}
+
+/// Under a selective selector, the `WHERE` of a parenthesized path stays in
+/// the pattern; otherwise the `MATCH` takes it.
+///
+/// Unit: `analyze()`
+/// Precondition: `((a)-[rs*]->(b) WHERE …)` with `SHORTEST 1`, and without
+///               a selector.
+/// Expectation: With the selector, the pattern holds the predicate and the
+///              `MATCH` holds only its own `WHERE`. Without, the `MATCH`
+///              holds both.
+#[test]
+fn lower_keeps_group_predicates_under_selectors() {
+    let counts = |query: &str| {
+        let hir = analyze(query).unwrap_or_else(|e| panic!("query: {query}, got: {e}"));
+        let Some(decypher::hir::ops::Operation::Match(m)) = hir.parts[0].operations.first() else {
+            panic!("query: {query}, no MATCH");
+        };
+        (m.pattern.predicates.len(), m.predicates.len())
+    };
+    check!(
+        counts("MATCH p = SHORTEST 1 ((a)-[rs*]->(b) WHERE size(rs) > 1) WHERE a.x = 1 RETURN p")
+            == (1, 1)
+    );
+    check!(
+        counts("MATCH p = ((a)-[rs*]->(b) WHERE size(rs) > 1) WHERE a.x = 1 RETURN p") == (0, 2)
+    );
 }
