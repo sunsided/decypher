@@ -382,30 +382,16 @@ impl<'a> Lexer<'a> {
                         self.bump();
                         if let Some(escaped) = self.peek() {
                             self.bump();
-                            match escaped {
-                                'u' => {
-                                    for _ in 0..4 {
-                                        if let Some(h) = self.peek() {
-                                            if h.is_ascii_hexdigit() {
-                                                self.bump();
-                                            } else {
-                                                break;
-                                            }
+                            if escaped == 'u' {
+                                for _ in 0..4 {
+                                    if let Some(h) = self.peek() {
+                                        if h.is_ascii_hexdigit() {
+                                            self.bump();
+                                        } else {
+                                            break;
                                         }
                                     }
                                 }
-                                'U' => {
-                                    for _ in 0..8 {
-                                        if let Some(h) = self.peek() {
-                                            if h.is_ascii_hexdigit() {
-                                                self.bump();
-                                            } else {
-                                                break;
-                                            }
-                                        }
-                                    }
-                                }
-                                _ => {}
                             }
                         }
                         continue;

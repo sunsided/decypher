@@ -10,37 +10,13 @@ pub fn decode_string_content(content: &str, span: Span) -> (String, Option<Cyphe
                 Some('\\') => result.push('\\'),
                 Some('\'') => result.push('\''),
                 Some('"') => result.push('"'),
-                Some('b') | Some('B') => result.push('\u{0008}'),
-                Some('f') | Some('F') => result.push('\u{000C}'),
-                Some('n') | Some('N') => result.push('\n'),
-                Some('r') | Some('R') => result.push('\r'),
-                Some('t') | Some('T') => result.push('\t'),
-                Some('U') => {
-                    // `\U` takes exactly 8 hex digits.
-                    let hex: String = (0..8)
-                        .map_while(|_| chars.next_if(char::is_ascii_hexdigit))
-                        .collect();
-                    let decoded = (hex.len() == 8)
-                        .then(|| u32::from_str_radix(&hex, 16).ok().and_then(char::from_u32))
-                        .flatten();
-                    match decoded {
-                        Some(c) => result.push(c),
-                        None => {
-                            return (
-                                result,
-                                Some(CypherError {
-                                    kind: ErrorKind::InvalidEscape {
-                                        sequence: format!("\\U{hex}"),
-                                    },
-                                    span,
-                                    source_label: None,
-                                    notes: Vec::new(),
-                                    source: None,
-                                }),
-                            );
-                        }
-                    }
-                }
+                // Neo4j has no `\U` escape and no uppercase `\B \F \N \R \T`:
+                // they stay as written, like any other unknown escape.
+                Some('b') => result.push('\u{0008}'),
+                Some('f') => result.push('\u{000C}'),
+                Some('n') => result.push('\n'),
+                Some('r') => result.push('\r'),
+                Some('t') => result.push('\t'),
                 Some('u') => {
                     // `\u` takes exactly 4 hex digits, so `\u000A0041` is a
                     // newline followed by `0041`. A high surrogate followed
