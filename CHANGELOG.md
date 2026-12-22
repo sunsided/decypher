@@ -8,6 +8,13 @@ are marked **Breaking** below.
 
 ## [Unreleased]
 
+### Changed
+
+- A `\u` escape for a high surrogate followed by `\u` and a low surrogate is
+  one character, as in Neo4j: `'\uD83D\uDE00'` is `😀`. It was an
+  `InvalidEscape` error. A lone or reversed surrogate stays an error, as a
+  Rust `String` cannot hold one (#290).
+
 ## [0.7.0] - 2026-12-21
 
 `shortestPath(…)` and `allShortestPaths(…)` are now told apart from

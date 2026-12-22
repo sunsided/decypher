@@ -3542,6 +3542,12 @@ fn rt_unicode_escape_lengths() {
         (r"RETURN '\u0041BC' AS s", "ABC"),
         (r"RETURN '\u0001b' AS s", "\u{1}b"),
         (r"RETURN '\U0001F600!' AS s", "\u{1F600}!"),
+        (r"RETURN '\uD83D\uDE00!' AS s", "\u{1F600}!"),
+        (
+            r"RETURN '\uD83D\uDE00\uD83D\uDE01' AS s",
+            "\u{1F600}\u{1F601}",
+        ),
+        (r"RETURN '\uDBFF\uDFFF' AS s", "\u{10FFFF}"),
     ] {
         let mut ast = parse(query).unwrap_or_else(|e| panic!("{query}: {e}"));
         check!(

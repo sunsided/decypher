@@ -1187,11 +1187,20 @@ fn test_unicode_escape_lengths() {
     check!(decodes_to(r"RETURN 'A' AS s", "A"));
     check!(decodes_to(r"RETURN '\U0001F600x' AS s", "\u{1F600}x"));
     check!(decodes_to(r"RETURN '\U000000410' AS s", "A0"));
+    // A surrogate pair is one character, as in Neo4j.
+    check!(decodes_to(r"RETURN '\uD83D\uDE00' AS s", "\u{1F600}"));
     for query in [
         r"RETURN '\u12' AS s",
         r"RETURN '\u' AS s",
         r"RETURN '\U0041' AS s",
         r"RETURN '\uD800' AS s",
+        r"RETURN '\uD83D' AS s",
+        r"RETURN '\uD83Dx' AS s",
+        r"RETURN '\uD83D\n' AS s",
+        r"RETURN '\uD83D\u0041' AS s",
+        r"RETURN '\uD83D\uD83D' AS s",
+        r"RETURN '\uDE00' AS s",
+        r"RETURN '\uDE00\uD83D' AS s",
         r"RETURN '\U00110000' AS s",
     ] {
         let err = parse(query).unwrap_err();
