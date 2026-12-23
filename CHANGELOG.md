@@ -8,11 +8,17 @@ are marked **Breaking** below.
 
 ## [Unreleased]
 
+## [0.7.1] - 2026-12-24
+
+String escapes now decode as in Neo4j 5.26 and 2026.10. A surrogate pair
+(`'\uD83D\uDE00'`) is one character instead of an error. `\U` and the
+uppercase `\B \F \N \R \T` are no escapes and stay as written, which changes
+the value of literals that use them. No API changes.
+
 ### Changed
 
-- **Breaking:** `\U` is no longer an escape, and the uppercase `\B \F \N \R
-  \T` no longer decode, as in Neo4j 5.26 and 2026.10: they stay as written,
-  like `\q`. `'\U0001F600'` is the ten characters `\U0001F600` (it decoded to
+- `\U` is no longer an escape, and the uppercase `\B \F \N \R \T` no longer
+  decode, as in Neo4j 5.26 and 2026.10: they stay as written, like `\q`. `'\U0001F600'` is the ten characters `\U0001F600` (it decoded to
   `😀`), `'\U0041'` is `\U0041` (it was an `InvalidEscape` error), and
   `'\N'` is a backslash and an `N` (it was a line break). The 0.6.1 entry
   that said `\U` takes exactly 8 hex digits, as in Neo4j, was wrong (#290).
@@ -1376,7 +1382,8 @@ versioning from here on, so there are no breaking changes within 0.2.x
 See the [GitHub releases](https://github.com/sunsided/decypher/releases) for
 0.2.0-alpha.6 and earlier.
 
-[Unreleased]: https://github.com/sunsided/decypher/compare/v0.7.0...HEAD
+[Unreleased]: https://github.com/sunsided/decypher/compare/v0.7.1...HEAD
+[0.7.1]: https://github.com/sunsided/decypher/compare/v0.7.0...v0.7.1
 [0.7.0]: https://github.com/sunsided/decypher/compare/v0.6.1...v0.7.0
 [0.6.1]: https://github.com/sunsided/decypher/compare/v0.6.0...v0.6.1
 [0.6.0]: https://github.com/sunsided/decypher/compare/v0.5.0...v0.6.0
