@@ -3533,15 +3533,25 @@ fn rt_rewritten_item_ignores_stale_text() {
 /// them.
 ///
 /// Unit: string literal decoding
-/// Precondition: `'\u0041BC'`, `'\u0001b'` and `'\U0001F600!'`.
-/// Expectation: `ABC`, a control character before `b`, and the emoji
-/// before `!`; the first two read more digits and failed before.
+/// Precondition: `'\u0041BC'`, `'\u0001b'`, surrogate pairs, and `\U` and
+/// uppercase `\B \F \N \R \T`, which Neo4j has no escape for.
+/// Expectation: `ABC`, a control character before `b`, one character for a
+/// surrogate pair, and the unknown escapes kept as written.
 #[test]
 fn rt_unicode_escape_lengths() {
     for (query, value) in [
         (r"RETURN '\u0041BC' AS s", "ABC"),
         (r"RETURN '\u0001b' AS s", "\u{1}b"),
-        (r"RETURN '\U0001F600!' AS s", "\u{1F600}!"),
+        (r"RETURN '\U0001F600!' AS s", r"\U0001F600!"),
+        (r"RETURN '\U0041' AS s", r"\U0041"),
+        (r"RETURN '\B\F\N\R\T' AS s", r"\B\F\N\R\T"),
+        (r"RETURN '\b\f\n\r\t' AS s", "\u{8}\u{c}\n\r\t"),
+        (r"RETURN '\uD83D\uDE00!' AS s", "\u{1F600}!"),
+        (
+            r"RETURN '\uD83D\uDE00\uD83D\uDE01' AS s",
+            "\u{1F600}\u{1F601}",
+        ),
+        (r"RETURN '\uDBFF\uDFFF' AS s", "\u{10FFFF}"),
     ] {
         let mut ast = parse(query).unwrap_or_else(|e| panic!("{query}: {e}"));
         check!(
@@ -3549,6 +3559,43 @@ fn rt_unicode_escape_lengths() {
             "query: {query}"
         );
     }
+}
+
+/// A string literal with escapes Neo4j does not have round-trips.
+///
+/// Unit: `ToCypher for StringLiteral`
+/// Precondition: `'\U0001F600'`, `'\B\F\N\R\T'` and a surrogate pair, as
+/// parsed, and the same values without a source form.
+/// Expectation: The printed query parses back to the same value, and a
+/// value with a backslash before `U` prints the backslash doubled.
+#[test]
+fn rt_unknown_escapes_round_trip() {
+    use decypher::ast::expr::{Expression, Literal};
+    for query in [
+        r"RETURN '\U0001F600' AS s",
+        r"RETURN '\B\F\N\R\T' AS s",
+        r"RETURN '\uD83D\uDE00' AS s",
+    ] {
+        roundtrip(&format!("{query};"));
+        let mut ast = parse(query).unwrap();
+        let value = string_value(first_return_item(&mut ast)).to_owned();
+        let Expression::Literal(Literal::String(s)) = first_return_item(&mut ast) else {
+            panic!("not a string");
+        };
+        s.raw = None;
+        let printed = ast.to_cypher();
+        let mut reparsed = parse(&printed).unwrap();
+        check!(
+            string_value(first_return_item(&mut reparsed)) == value,
+            "query: {query}"
+        );
+    }
+    let mut ast = parse(r"RETURN '\U0001F600' AS s").unwrap();
+    let Expression::Literal(Literal::String(s)) = first_return_item(&mut ast) else {
+        panic!("not a string");
+    };
+    s.raw = None;
+    check!(ast.to_cypher() == r"RETURN '\\U0001F600' AS s;");
 }
 
 /// Floats print in their shortest round-trip form, which parses back.

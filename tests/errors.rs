@@ -1169,13 +1169,15 @@ fn test_unterminated_block_comment() {
     check!(parse("RETURN 1 /* a */ AS x").is_ok());
 }
 
-/// `\u` takes exactly 4 hex digits and `\U` exactly 8.
+/// `\u` takes exactly 4 hex digits; `\U` and uppercase `\B \F \N \R \T` are
+/// no escapes, as in Neo4j.
 ///
 /// Unit: `parse()`
-/// Precondition: String literals with `\u` and `\U` escapes of several
-///               lengths.
+/// Precondition: String literals with `\u` escapes of several lengths, and
+///               with `\U` and uppercase `\B \F \N \R \T`.
 /// Expectation: `'\u000A0041'` is a newline then `0041`; too few digits are
-///              an `InvalidEscape` error, never a panic.
+///              an `InvalidEscape` error, never a panic; `\U0001F600`,
+///              `\U0041` and `\B\F\N\R\T` stay as written.
 #[test]
 fn test_unicode_escape_lengths() {
     // The decoded value shows in the AST's debug output.
@@ -1185,14 +1187,24 @@ fn test_unicode_escape_lengths() {
     };
     check!(decodes_to(r"RETURN '\u000A0041' AS s", "\n0041"));
     check!(decodes_to(r"RETURN 'A' AS s", "A"));
-    check!(decodes_to(r"RETURN '\U0001F600x' AS s", "\u{1F600}x"));
-    check!(decodes_to(r"RETURN '\U000000410' AS s", "A0"));
+    check!(decodes_to(r"RETURN '\U0001F600x' AS s", r"\U0001F600x"));
+    check!(decodes_to(r"RETURN '\U000000410' AS s", r"\U000000410"));
+    check!(decodes_to(r"RETURN '\U0041' AS s", r"\U0041"));
+    check!(decodes_to(r"RETURN '\U' AS s", r"\U"));
+    check!(decodes_to(r"RETURN '\B\F\N\R\T' AS s", r"\B\F\N\R\T"));
+    // A surrogate pair is one character, as in Neo4j.
+    check!(decodes_to(r"RETURN '\uD83D\uDE00' AS s", "\u{1F600}"));
     for query in [
         r"RETURN '\u12' AS s",
         r"RETURN '\u' AS s",
-        r"RETURN '\U0041' AS s",
         r"RETURN '\uD800' AS s",
-        r"RETURN '\U00110000' AS s",
+        r"RETURN '\uD83D' AS s",
+        r"RETURN '\uD83Dx' AS s",
+        r"RETURN '\uD83D\n' AS s",
+        r"RETURN '\uD83D\u0041' AS s",
+        r"RETURN '\uD83D\uD83D' AS s",
+        r"RETURN '\uDE00' AS s",
+        r"RETURN '\uDE00\uD83D' AS s",
     ] {
         let err = parse(query).unwrap_err();
         check!(

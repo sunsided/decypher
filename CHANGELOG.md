@@ -8,6 +8,19 @@ are marked **Breaking** below.
 
 ## [Unreleased]
 
+### Changed
+
+- **Breaking:** `\U` is no longer an escape, and the uppercase `\B \F \N \R
+  \T` no longer decode, as in Neo4j 5.26 and 2026.10: they stay as written,
+  like `\q`. `'\U0001F600'` is the ten characters `\U0001F600` (it decoded to
+  `😀`), `'\U0041'` is `\U0041` (it was an `InvalidEscape` error), and
+  `'\N'` is a backslash and an `N` (it was a line break). The 0.6.1 entry
+  that said `\U` takes exactly 8 hex digits, as in Neo4j, was wrong (#290).
+- A `\u` escape for a high surrogate followed by `\u` and a low surrogate is
+  one character, as in Neo4j: `'\uD83D\uDE00'` is `😀`. It was an
+  `InvalidEscape` error. A lone or reversed surrogate stays an error, as a
+  Rust `String` cannot hold one (#290).
+
 ## [0.7.0] - 2026-12-21
 
 `shortestPath(…)` and `allShortestPaths(…)` are now told apart from
@@ -637,9 +650,9 @@ each query part holds one ordered `clauses` list, schema command names are
   literal, or a text run of an interpolated string, whose `raw` no longer
   decodes to its `value` prints from `value`, so a rewrite of `value` alone
   is no longer lost.
-- A `\u` escape in a string takes exactly four hex digits and `\U` eight,
-  as the lexer reads them: `'\u0041BC'` is `ABC`. Both read up to eight
-  digits, so `\u` before a hex digit failed with `InvalidEscape`.
+- A `\u` escape in a string takes exactly four hex digits, as the lexer
+  reads them: `'\u0041BC'` is `ABC`. It read up to eight digits, so `\u`
+  before a hex digit failed with `InvalidEscape`.
 - An empty `CALL { }` or `COLLECT { }` body is a syntax error ("expected
   subquery clause"); it was an internal error, "query is missing clauses".
 - The wasm `parse()` threw "can't be represented as a JavaScript number" on
@@ -754,9 +767,10 @@ each query part holds one ordered `clauses` list, schema command names are
   answers now come from one pass.
 - A block comment without `*/` is an `UnterminatedComment` error at the
   `/*`; `RETURN 1 /* MATCH (n) DELETE n` parsed as `RETURN 1`.
-- `\u` escapes take exactly 4 hex digits and `\U` exactly 8, as in Neo4j:
-  `'\u000A0041'` is a newline then `0041`, not U+A0041. Fewer digits are an
-  `InvalidEscape` error.
+- `\u` escapes take exactly 4 hex digits, as in Neo4j: `'\u000A0041'` is a
+  newline then `0041`, not U+A0041. Fewer digits are an `InvalidEscape`
+  error. (This entry first said that `\U` takes exactly 8 hex digits, as in
+  Neo4j. Neo4j has no `\U` escape; see Unreleased.)
 - Nested `reduce(…)` and quantified path groups (`((a)-->(b)){1,2}`)
   overflowed a 2 MB stack in debug builds about 90 levels deep, below the
   nesting limit. Their AST builders now keep the frames on the recursive

@@ -10,30 +10,43 @@ pub fn decode_string_content(content: &str, span: Span) -> (String, Option<Cyphe
                 Some('\\') => result.push('\\'),
                 Some('\'') => result.push('\''),
                 Some('"') => result.push('"'),
-                Some('b') | Some('B') => result.push('\u{0008}'),
-                Some('f') | Some('F') => result.push('\u{000C}'),
-                Some('n') | Some('N') => result.push('\n'),
-                Some('r') | Some('R') => result.push('\r'),
-                Some('t') | Some('T') => result.push('\t'),
-                Some(u @ ('u' | 'U')) => {
-                    // `\u` takes exactly 4 hex digits and `\U` exactly 8, so
-                    // `\u000A0041` is a newline followed by `0041`.
-                    let want = if u == 'u' { 4 } else { 8 };
-                    let hex: String = (0..want)
-                        .map_while(|_| chars.next_if(char::is_ascii_hexdigit))
-                        .collect();
-                    let decoded = (hex.len() == want)
-                        .then(|| u32::from_str_radix(&hex, 16).ok().and_then(char::from_u32))
-                        .flatten();
+                // Neo4j has no `\U` escape and no uppercase `\B \F \N \R \T`:
+                // they stay as written, like any other unknown escape.
+                Some('b') => result.push('\u{0008}'),
+                Some('f') => result.push('\u{000C}'),
+                Some('n') => result.push('\n'),
+                Some('r') => result.push('\r'),
+                Some('t') => result.push('\t'),
+                Some('u') => {
+                    // `\u` takes exactly 4 hex digits, so `\u000A0041` is a
+                    // newline followed by `0041`. A high surrogate followed
+                    // by `\u` and a low one is a single character, as in
+                    // Neo4j; a lone or reversed surrogate cannot be held by
+                    // a Rust `String` and stays an `InvalidEscape` error.
+                    let mut sequence = String::from("\\u");
+                    let decoded = read_hex4(&mut chars, &mut sequence).and_then(|unit| {
+                        if (0xD800..0xDC00).contains(&unit) {
+                            let mut ahead = chars.clone();
+                            if ahead.next() == Some('\\') && ahead.next() == Some('u') {
+                                let low = read_hex4(&mut ahead, &mut String::new())?;
+                                if (0xDC00..0xE000).contains(&low) {
+                                    chars = ahead;
+                                    let scalar = 0x10000 + ((unit - 0xD800) << 10) + (low - 0xDC00);
+                                    return char::from_u32(scalar);
+                                }
+                            }
+                            None
+                        } else {
+                            char::from_u32(unit)
+                        }
+                    });
                     match decoded {
                         Some(c) => result.push(c),
                         None => {
                             return (
                                 result,
                                 Some(CypherError {
-                                    kind: ErrorKind::InvalidEscape {
-                                        sequence: format!("\\{u}{hex}"),
-                                    },
+                                    kind: ErrorKind::InvalidEscape { sequence },
                                     span,
                                     source_label: None,
                                     notes: Vec::new(),
@@ -56,6 +69,23 @@ pub fn decode_string_content(content: &str, span: Span) -> (String, Option<Cyphe
         }
     }
     (result, None)
+}
+
+/// Reads up to four hex digits into `text` and returns their value if there
+/// are exactly four.
+fn read_hex4(
+    chars: &mut std::iter::Peekable<std::str::Chars<'_>>,
+    text: &mut String,
+) -> Option<u32> {
+    let hex: String = (0..4)
+        .map_while(|_| chars.next_if(char::is_ascii_hexdigit))
+        .collect();
+    text.push_str(&hex);
+    if hex.len() == 4 {
+        u32::from_str_radix(&hex, 16).ok()
+    } else {
+        None
+    }
 }
 
 /// Parse the magnitude of an integer literal: decimal, `0x` hexadecimal,
