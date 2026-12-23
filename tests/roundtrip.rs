@@ -3529,8 +3529,8 @@ fn rt_rewritten_item_ignores_stale_text() {
     }
 }
 
-/// `\u` takes exactly four hex digits and `\U` eight, as the lexer reads
-/// them.
+/// `\u` takes exactly four hex digits, a surrogate pair combines into one
+/// character, and `\U` is no escape, as in Neo4j.
 ///
 /// Unit: string literal decoding
 /// Precondition: `'\u0041BC'`, `'\u0001b'`, surrogate pairs, and `\U` and
