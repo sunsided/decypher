@@ -18,10 +18,11 @@ the value of literals that use them. No API changes.
 ### Changed
 
 - `\U` is no longer an escape, and the uppercase `\B \F \N \R \T` no longer
-  decode, as in Neo4j 5.26 and 2026.10: they stay as written, like `\q`. `'\U0001F600'` is the ten characters `\U0001F600` (it decoded to
-  `😀`), `'\U0041'` is `\U0041` (it was an `InvalidEscape` error), and
-  `'\N'` is a backslash and an `N` (it was a line break). The 0.6.1 entry
-  that said `\U` takes exactly 8 hex digits, as in Neo4j, was wrong (#290).
+  decode, as in Neo4j 5.26 and 2026.10: they stay as written, like `\q`.
+  `'\U0001F600'` is the ten characters `\U0001F600` (it decoded to `😀`),
+  `'\U0041'` is `\U0041` (it was an `InvalidEscape` error), and `'\N'` is a
+  backslash and an `N` (it was a line break). The 0.6.1 entry that said `\U`
+  takes exactly 8 hex digits, as in Neo4j, was wrong (#290).
 - A `\u` escape for a high surrogate followed by `\u` and a low surrogate is
   one character, as in Neo4j: `'\uD83D\uDE00'` is `😀`. It was an
   `InvalidEscape` error. A lone or reversed surrogate stays an error, as a
